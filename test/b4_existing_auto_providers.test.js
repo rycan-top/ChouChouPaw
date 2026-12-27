@@ -27,6 +27,7 @@ const {
   setAccountSecret,
 } = await import("../src/cooperation/providers.js");
 const { discoverLocalAccounts } = await import("../src/cooperation/account_discovery.js");
+const { defaultQuotaEngine } = await import("../src/cooperation/quota_model.js");
 
 try {
   // 1. Claude multi-config dir + Keychain fallback & failure degradation
@@ -65,8 +66,18 @@ try {
     "Keychain read failure must degrade cleanly to empty string",
   );
 
-  // Claude 401 -> login_expired unified state
+  // Claude default OFF (0 network requests) -> opt-in enable -> 401 -> login_expired unified state
   setAccountSecret("keychain:quota:claude-b4", "sk-ant-oat01-expired-tok");
+  assert.equal(defaultQuotaEngine.isChannelEnabled("anthropic"), false, "Claude unofficial channel must default to OFF");
+  let claudeOffReqs = 0;
+  const claudeOff = await fetchQuota(
+    { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" },
+    { id: "claude-b4", label: "work", authRef: "keychain:quota:claude-b4" },
+    async () => { claudeOffReqs += 1; return { ok: true, status: 200, json: async () => ({}) }; },
+  );
+  assert.equal(claudeOffReqs, 0);
+  assert.equal(claudeOff.status, "disabled");
+  defaultQuotaEngine.setChannelEnabled("anthropic", true);
   const claude401 = await fetchQuota(
     { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" },
     { id: "claude-b4", label: "work", authRef: "keychain:quota:claude-b4" },
@@ -89,6 +100,13 @@ try {
   assert.equal(kimiParsed.monthlyUnavailable, true);
 
   setAccountSecret("keychain:quota:kimi-b4", "sk-kimi-b4-redacted");
+  const kimiOffSnap = await fetchQuota(
+    { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
+    { id: "kimi-b4", label: "kimi", authRef: "keychain:quota:kimi-b4" },
+    async () => { throw new Error("must not call network when kimi-code unofficial channel is OFF"); },
+  );
+  assert.equal(kimiOffSnap.unifiedRecord?.status, "disabled");
+  defaultQuotaEngine.setChannelEnabled("kimi-code", true);
   const kimiSnap = await fetchQuota(
     { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
     { id: "kimi-b4", label: "kimi", authRef: "keychain:quota:kimi-b4" },

@@ -2238,4 +2238,181 @@
   } else {
     initHud();
   }
+
+  // Top nav drag-to-reorder (persisted in localStorage with primary/secondary split; right-click resets)
+  (function initNavDragReorder() {
+    const KEY = "gcNavOrderV1";
+    const DEFAULT_PRIMARY = ["quota", "queue", "news", "mcp", "changes"];
+    const DEFAULT_SECONDARY = ["conversations", "prompts", "preview", "hosts"];
+    const DEFAULT_SECONDARY_SET = new Set(DEFAULT_SECONDARY);
+    function allTabs() { return Array.from(document.querySelectorAll(".tabs .tab-btn[data-tab]")); }
+    function primaryTabs() {
+      const bar = document.querySelector(".tabs");
+      if (!bar) return [];
+      return Array.from(bar.children).filter((el) => el.classList?.contains("tab-btn") && el.dataset?.tab);
+    }
+    function secondaryTabs() {
+      const sec = document.getElementById("navSecondaryTabs");
+      if (!sec) return [];
+      return Array.from(sec.children).filter((el) => el.classList?.contains("tab-btn") && el.dataset?.tab);
+    }
+    function syncMoreState() {
+      const more = document.getElementById("navMoreBtn");
+      const sec = document.getElementById("navSecondaryTabs");
+      if (!more || !sec) return;
+      const secBtns = secondaryTabs();
+      const hasActiveSecondary = secBtns.some((b) => b.classList.contains("active"));
+      more.classList.toggle("active", hasActiveSecondary);
+      const names = secBtns.map((b) => (b.firstChild?.textContent || b.textContent || "").trim()).filter(Boolean);
+      const expanded = !sec.hidden;
+      const listTxt = names.length ? names.join("、") : "更多标签";
+      more.title = (expanded ? "收起" : "展开") + listTxt;
+    }
+    function normalizeStoredOrder(raw) {
+      if (!raw) return null;
+      if (Array.isArray(raw)) {
+        // Migrate legacy flat v1 array: preserve relative order while restoring default secondary fold
+        const primary = [];
+        const secondary = [];
+        for (const k of raw) {
+          if (typeof k !== "string") continue;
+          if (DEFAULT_SECONDARY_SET.has(k)) secondary.push(k);
+          else primary.push(k);
+        }
+        return { primary, secondary, migrated: true };
+      }
+      if (typeof raw === "object" && (Array.isArray(raw.primary) || Array.isArray(raw.secondary))) {
+        return {
+          primary: Array.isArray(raw.primary) ? raw.primary : [],
+          secondary: Array.isArray(raw.secondary) ? raw.secondary : [],
+          migrated: false,
+        };
+      }
+      return null;
+    }
+    function applyOrder(orderObj) {
+      const bar = document.querySelector(".tabs");
+      const more = document.getElementById("navMoreBtn");
+      const sec = document.getElementById("navSecondaryTabs");
+      if (!bar || !orderObj) return;
+      const byKey = new Map(allTabs().map((b) => [b.dataset.tab, b]));
+      const seen = new Set();
+      for (const k of orderObj.primary || []) {
+        const b = byKey.get(k);
+        if (b && !seen.has(k)) {
+          bar.insertBefore(b, more || null);
+          seen.add(k);
+        }
+      }
+      for (const k of orderObj.secondary || []) {
+        const b = byKey.get(k);
+        if (b && !seen.has(k)) {
+          if (sec) sec.appendChild(b);
+          else bar.insertBefore(b, more || null);
+          seen.add(k);
+        }
+      }
+      for (const b of allTabs()) {
+        const k = b.dataset.tab;
+        if (seen.has(k)) continue;
+        if (sec && DEFAULT_SECONDARY_SET.has(k)) sec.appendChild(b);
+        else bar.insertBefore(b, more || null);
+        seen.add(k);
+      }
+      syncMoreState();
+    }
+    function save() {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({
+          primary: primaryTabs().map((b) => b.dataset.tab),
+          secondary: secondaryTabs().map((b) => b.dataset.tab),
+        }));
+      } catch {}
+      syncMoreState();
+    }
+    function setup() {
+      const bar = document.querySelector(".tabs");
+      const more = document.getElementById("navMoreBtn");
+      const sec = document.getElementById("navSecondaryTabs");
+      if (!bar || bar.dataset.gcDragBound) return;
+      bar.dataset.gcDragBound = "1";
+      try {
+        const parsed = normalizeStoredOrder(JSON.parse(localStorage.getItem(KEY) || "null"));
+        if (parsed) {
+          applyOrder(parsed);
+          if (parsed.migrated) save();
+        } else {
+          syncMoreState();
+        }
+      } catch {}
+      let dragBtn = null;
+      let dragged = false;
+      for (const btn of allTabs()) {
+        btn.draggable = true;
+        btn.title = (btn.title ? btn.title + " · " : "") + "拖动排序（拖过竖线可折叠/展开到更多），右键恢复默认";
+        btn.addEventListener("dragstart", (e) => {
+          dragBtn = btn;
+          dragged = false;
+          e.dataTransfer.effectAllowed = "move";
+          try { e.dataTransfer.setData("text/plain", btn.dataset.tab); } catch {}
+        });
+        btn.addEventListener("dragend", () => {
+          if (dragged) save();
+          dragBtn = null;
+          setTimeout(() => { dragged = false; }, 0);
+        });
+        btn.addEventListener("dragover", (e) => {
+          if (!dragBtn || dragBtn === btn) return;
+          e.preventDefault();
+          const rect = btn.getBoundingClientRect();
+          const after = e.clientX > rect.left + rect.width / 2;
+          btn.parentNode.insertBefore(dragBtn, after ? btn.nextSibling : btn);
+          dragged = true;
+        });
+        btn.addEventListener("click", (e) => {
+          if (dragged) { e.preventDefault(); e.stopImmediatePropagation(); }
+        }, true);
+        btn.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          try { localStorage.removeItem(KEY); } catch {}
+          applyOrder({ primary: DEFAULT_PRIMARY, secondary: DEFAULT_SECONDARY });
+          if (typeof toast === "function") toast("导航顺序已恢复默认");
+        });
+      }
+      // Allow dragging across the「| / 更多」divider to move tabs into or out of #navSecondaryTabs
+      if (more && sec) {
+        more.addEventListener("dragover", (e) => {
+          if (!dragBtn) return;
+          e.preventDefault();
+          const rect = more.getBoundingClientRect();
+          const toSecondary = sec.hidden || e.clientX > rect.left + rect.width / 2;
+          if (toSecondary) {
+            if (dragBtn.parentNode !== sec || sec.firstChild !== dragBtn) {
+              sec.insertBefore(dragBtn, sec.firstChild || null);
+              dragged = true;
+            }
+          } else {
+            if (dragBtn.parentNode !== bar || dragBtn.nextSibling !== more) {
+              bar.insertBefore(dragBtn, more);
+              dragged = true;
+            }
+          }
+        });
+        sec.addEventListener("dragover", (e) => {
+          if (!dragBtn || e.target !== sec) return;
+          e.preventDefault();
+          if (dragBtn.parentNode !== sec) {
+            sec.appendChild(dragBtn);
+            dragged = true;
+          }
+        });
+        more.addEventListener("click", () => {
+          setTimeout(syncMoreState, 0);
+        });
+      }
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", setup);
+    else setup();
+  })();
+
 })();

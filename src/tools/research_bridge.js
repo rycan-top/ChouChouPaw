@@ -5,7 +5,10 @@ import {
   listResearchJobs,
   waitForResearchJob,
 } from "../research_bridge.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import { textResult, truncateText } from "../utils.js";
+
+const RESEARCH_INLINE_MAX_CHARS = 6_000;
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -80,18 +83,22 @@ export function registerResearchBridgeTools(server) {
         if (shouldWait) {
           const finalSt = await waitForResearchJob(res.job.id, (args.timeout_seconds || 120) * 1000);
           if (finalSt?.job?.status === "completed" && finalSt.job.result_markdown) {
+            const fullMd = String(finalSt.job.result_markdown);
+            const truncated = fullMd.length > RESEARCH_INLINE_MAX_CHARS;
+            const fullResultPath = truncated
+              ? (finalSt.job.output_file || spillOversizedOutput(`research_${res.job.id}`, fullMd))
+              : (finalSt.job.output_file || null);
             return textResult(
-              JSON.stringify(
-                {
-                  ok: true,
-                  job_id: res.job.id,
-                  status: "completed",
-                  target: res.job.target,
-                  result_markdown: truncateText(finalSt.job.result_markdown, 32_000),
-                },
-                null,
-                2,
-              ),
+              JSON.stringify({
+                ok: true,
+                job_id: res.job.id,
+                status: "completed",
+                target: res.job.target,
+                truncated,
+                ...(fullResultPath ? { full_result_path: fullResultPath } : {}),
+                result_markdown: truncateText(fullMd, RESEARCH_INLINE_MAX_CHARS),
+                ...(truncated && fullResultPath ? { hint: `Full research result saved to ${fullResultPath}; inspect via read_file(start_line/end_line).` } : {}),
+              }),
             );
           }
           return textResult(JSON.stringify({ ...res, waited_status: finalSt?.job?.status, error: finalSt?.job?.error || "" }, null, 2));
@@ -119,10 +126,21 @@ export function registerResearchBridgeTools(server) {
       try {
         const res = getResearchJobStatus(job_id);
         if (!res.ok) return textResult(res.error || "Job not found", true);
-        if (!include_markdown && res.job) {
-          res.job = { ...res.job, result_markdown: undefined };
+        if (res.job) {
+          const job = { ...res.job };
+          if (!include_markdown) {
+            job.result_markdown = undefined;
+          } else if (typeof job.result_markdown === "string" && job.result_markdown.length > RESEARCH_INLINE_MAX_CHARS) {
+            const fullMd = job.result_markdown;
+            const fullResultPath = job.output_file || spillOversizedOutput(`research_${job_id}`, fullMd);
+            job.result_markdown = truncateText(fullMd, RESEARCH_INLINE_MAX_CHARS);
+            job.result_truncated = true;
+            job.result_total_chars = fullMd.length;
+            if (fullResultPath) job.full_result_path = fullResultPath;
+          }
+          return textResult(JSON.stringify({ ...res, job }));
         }
-        return textResult(truncateText(JSON.stringify(res, null, 2), 120_000));
+        return textResult(JSON.stringify(res));
       } catch (err) {
         return textResult(`Error reading Gemini research job: ${err.message}`, true);
       }

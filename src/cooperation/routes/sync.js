@@ -159,16 +159,25 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/quota/channel-switches/dismiss-migration" && req.method === "POST") {
+    if (!ctx?.verifyMutationAuth?.(req, res)) return true;
+    const channelSwitches = defaultQuotaEngine.dismissChannelMigrationNotice();
+    sendJson(res, 200, { ok: true, channelSwitches });
+    return true;
+  }
+
   if (pathname === "/api/cooperation/quota/channel-switches" && req.method === "POST") {
     if (!ctx?.verifyMutationAuth?.(req, res)) return true;
     const body = await readJsonBody(req).catch(() => ({}));
     const pid = String(body?.providerId || "").trim().toLowerCase();
-    if (!pid || typeof body?.enabled !== "boolean") {
-      sendJson(res, 400, { ok: false, error: "需要提供 providerId 与 enabled 布尔值" });
+    const aid = String(body?.accountId || "").trim();
+    const isAll = body?.all === true || pid === "all" || pid === "*";
+    if (isAll || !pid || typeof body?.enabled !== "boolean") {
+      sendJson(res, 400, { ok: false, error: "仅支持按单个模型/账号切换非官方通道，需提供 providerId 与 enabled 布尔值" });
       return true;
     }
-    const channelSwitches = defaultQuotaEngine.setChannelEnabled(pid, body.enabled);
-    ctx?.broadcastSse?.("quota_updated", { source: "channel_switch", providerId: pid, enabled: body.enabled });
+    const channelSwitches = defaultQuotaEngine.setChannelEnabled(pid, body.enabled, aid);
+    ctx?.broadcastSse?.("quota_updated", { source: "channel_switch", providerId: pid, accountId: aid, enabled: body.enabled });
     sendJson(res, 200, {
       ok: true,
       channelSwitches,

@@ -20,9 +20,9 @@ export function registerPrompts(server) {
               workspace_dir
                 ? `1. Call do_all_process({ steps: [{ id: "ws", tool: "set_active_workspace", args: { workspace_dir: "${workspace_dir}" } }, { id: "boot", tool: "project_bootstrap", args: {} }] }).`
                 : `1. Call project_bootstrap() once to orient on workspace, git status, HANDOFF.md, PLAN.md, and scripts.`,
-              `2. Research the codebase in ONE batch using batch_read_files / search_files / file_outline (or chain them inside do_all_process) and write a concrete PLAN.md.`,
+              `2. Research the codebase in ONE batch using do_all_process(parallel=true) with file_outline / search_files / ranged batch_read_files (pass start_line/end_line for >120-line files) and write a concrete PLAN.md.`,
               `3. BEFORE invoking Antigravity Desktop or CLI, STOP and explicitly ask the user for approval (show workspace, execution target: Antigravity Desktop preferred or agy CLI fallback, and concise task summary). Only after the user explicitly agrees, call invoke_tool("start_desktop_task", { ..., user_confirmed: true }) first — or invoke_tool("start_antigravity_task", { ..., user_confirmed: true }) only if Desktop is unavailable.`,
-              `4. Poll invoke_tool("get_desktop_task_status") (or get_antigravity_task_status if CLI fallback was used) until finished. If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
+              `4. Call wait_for_task(task_id=...) to wait server-side until finished (NEVER manually poll get_desktop_task_status / get_antigravity_task_status in a loop). If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
               `5. Run get_git_review_summary to audit changes (for a CLI worktree task pass worktree_path); if issues exist, ask the user for confirmation before resuming with the returned conversation_id. For a worktree task, only after the user explicitly approves the reviewed diff, call invoke_tool("manage_antigravity_worktree", { task_id, action: "merge_and_cleanup", confirmed: true }); never merge or clean up automatically.`,
               `6. Update HANDOFF.md via invoke_tool("write_handoff", ...) or as the final step of do_all_process.`,
               ``,

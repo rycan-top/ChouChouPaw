@@ -17,7 +17,7 @@ import { getControlState } from "./control.js";
 import { getDistilledLogsDir } from "./harness.js";
 import { homeDir } from "./platform.js";
 
-function spillOversizedOutput(toolName, fullText) {
+export function spillOversizedOutput(toolName, fullText) {
   try {
     const dir = getDistilledLogsDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -33,58 +33,121 @@ function spillOversizedOutput(toolName, fullText) {
 }
 
 export const GLOBAL_GUARD_LIMITS = {
-  warnThresholdChars: 15_000,
+  warnThresholdChars: 8_000,
   jsonMaxChars: 36_000,
   windowMs: 30 * 60 * 1000,
   windowWarnChars: 80_000,
 };
 
 export const DEFAULT_TOOL_BUDGET = {
-  maxChars: 12_000,
+  maxChars: 8_000,
   mode: "head",
   hint: "Output truncated. Narrow the query or read smaller line ranges.",
 };
 
 export const TOOL_OUTPUT_BUDGETS = {
   read_file: {
-    maxChars: 18_000,
+    maxChars: 10_000,
     mode: "head",
     hint: "Use file_outline, search_files, or read_file(start_line/end_line/tail_lines/filter).",
   },
   batch_read_files: {
-    maxChars: 22_000,
+    maxChars: 14_000,
     mode: "head",
     hint: "Pass tighter start_line/end_line ranges or fewer files per batch.",
   },
   search_files: {
-    maxChars: 10_000,
+    maxChars: 6_000,
     mode: "head",
     hint: "Narrow directory, name_pattern, or content_query.",
   },
   project_tree: {
-    maxChars: 10_000,
+    maxChars: 6_000,
     mode: "head",
     hint: "Specify a narrower directory or lower max_depth.",
   },
   run_shell: {
-    maxChars: 10_000,
+    maxChars: 6_000,
     mode: "head-tail",
     hint: "Middle output omitted; inspect full log via read_file(path, tail_lines/filter).",
   },
   read_shell_job: {
-    maxChars: 10_000,
+    maxChars: 6_000,
     mode: "head-tail",
     hint: "Job output trimmed to head and tail.",
   },
   read_terminal_output: {
-    maxChars: 10_000,
+    maxChars: 6_000,
     mode: "head-tail",
     hint: "Terminal output trimmed to head and tail.",
   },
   get_git_review_summary: {
-    maxChars: 16_000,
+    maxChars: 12_000,
     mode: "head",
     hint: "Diff truncated; pass files=[...] to inspect specific files.",
+  },
+  invoke_tool: {
+    maxChars: 12_000,
+    jsonMaxChars: 16_000,
+    mode: "head",
+    hint: "Output truncated by unified invoke_tool budget. Inspect full_output_path via read_file(start_line/end_line/filter).",
+  },
+  batch_invoke: {
+    maxChars: 16_000,
+    jsonMaxChars: 16_000,
+    mode: "head",
+    hint: "Batch output capped at 16k chars; narrow individual calls or inspect full_output_path.",
+  },
+  do_all_process: {
+    maxChars: 16_000,
+    jsonMaxChars: 16_000,
+    mode: "head",
+    hint: "Pipeline output capped at 16k chars; use return_output='summary'/'on_error' or inspect full_output_path.",
+  },
+  wait_for_task: {
+    maxChars: 8_000,
+    jsonMaxChars: 8_000,
+    mode: "head",
+    hint: "Task result summarized; inspect full_output_path via read_file if needed.",
+  },
+  project_bootstrap: {
+    maxChars: 8_000,
+    jsonMaxChars: 10_000,
+    mode: "head",
+    hint: "Bootstrap summary capped; read specific files via read_file(start_line/end_line).",
+  },
+  read_handoff: {
+    maxChars: 10_000,
+    mode: "head",
+    hint: "Handoff truncated; pass offset or use read_file(start_line/end_line).",
+  },
+  get_gemini_research_status: {
+    maxChars: 10_000,
+    jsonMaxChars: 12_000,
+    mode: "head",
+    hint: "Research output saved to disk; inspect full_result_path via read_file.",
+  },
+  inspect_web_page: {
+    maxChars: 10_000,
+    jsonMaxChars: 12_000,
+    mode: "head",
+    hint: "Page excerpt capped; pass smaller max_text_chars or inspect specific selectors.",
+  },
+  get_clipboard: {
+    maxChars: 6_000,
+    mode: "head",
+    hint: "Clipboard truncated; inspect saved path via read_file if needed.",
+  },
+  run_applescript: {
+    maxChars: 6_000,
+    mode: "head",
+    hint: "AppleScript output truncated; narrow script output or inspect saved log.",
+  },
+  send_terminal_command: {
+    maxChars: 6_000,
+    jsonMaxChars: 8_000,
+    mode: "head-tail",
+    hint: "Terminal output trimmed; inspect full_output_path via read_file.",
   },
 };
 
@@ -249,9 +312,10 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
       const compact = JSON.stringify(parsedJson);
       if (compact.length < text.length) jsonOut = compact;
     }
-    if (jsonOut.length > GLOBAL_GUARD_LIMITS.jsonMaxChars) {
-      const headLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.3);
-      const tailLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.2);
+    const effectiveJsonMax = budget.jsonMaxChars || GLOBAL_GUARD_LIMITS.jsonMaxChars;
+    if (jsonOut.length > effectiveJsonMax) {
+      const headLen = Math.floor(effectiveJsonMax * 0.3);
+      const tailLen = Math.floor(effectiveJsonMax * 0.2);
       const spillPath = spillOversizedOutput(toolName, jsonOut);
       jsonOut = JSON.stringify({
         _truncated: true,
@@ -280,6 +344,8 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
     }
     const spillHint = spillPath ? ` Full output saved: ${spillPath} (inspect via read_file start_line/end_line/filter).` : "";
     out += `\n[MCP-Guard] ${budget.hint}${spillHint}`;
+  } else if (out.length > GLOBAL_GUARD_LIMITS.warnThresholdChars) {
+    out += `\n[Budget: ${(out.length / 1000).toFixed(1)}k chars; pass start_line/end_line or narrower filters on follow-up]`;
   }
 
   const { totalChars, shouldWarnSession } = recordAndCheckWindow(out.length, now);

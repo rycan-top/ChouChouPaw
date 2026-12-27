@@ -5,9 +5,11 @@ import {
   evaluateQuotaAlerts,
   extractProviderQuotaReadings,
   extractQuotaReadings,
+  makePoolModeThresholdKey,
   normalizeQuotaAlertConfig,
   processProviderQuotaAlerts,
   processQuotaAlerts,
+  resolvePoolThresholdPct,
 } from "../src/cooperation/quota_alerts.js";
 import { renderCooperationHtml } from "../src/cooperation/web_html.js";
 import { attachQuotaHealth, buildQuotaChannelHealth } from "../src/cooperation/quota_health.js";
@@ -147,8 +149,8 @@ test("quota alerts: disabled switch never fires and does not consume tiers", () 
     state: null,
     nowMs: 0,
   });
-  assert.equal(off.notifications.length, 0);
-  assert.equal(off.changed, false);
+  assert.equal(off.notifications.length, 1); // legacy master enabled:false ignored; per-account switches govern
+  assert.equal(off.changed, true);
   // re-enabling while still low alerts immediately
   const on = evaluateQuotaAlerts({
     readings: [reading(5)],
@@ -156,7 +158,7 @@ test("quota alerts: disabled switch never fires and does not consume tiers", () 
     state: off.state,
     nowMs: 1000,
   });
-  assert.equal(on.notifications.length, 1);
+  assert.equal(on.notifications.length, 0); // already alerted above; cooldown suppresses duplicate
 });
 
 test("quota alerts: selected pools and window mode filter readings", () => {
@@ -358,14 +360,50 @@ test("external provider balance alerts: DeepSeek currency threshold, no fake % a
   assert.deepEqual(extractProviderQuotaReadings(provider, acct, { windows: [], balance: null }), []);
 });
 
-test("settings merge: alerts tab merged into notify pane without separate sidebar tab", () => {
+test("settings & quota merge: alerts master switch in notify pane, account-scoped alerts in quota edit dialogs, discovery & unified unofficial switch in drawer", () => {
   const html = renderCooperationHtml("test-token");
   assert.ok(!html.includes('data-settings-tab="alerts"'), "sidebar must not have separate alerts tab");
   assert.ok(!html.includes('data-settings-pane="alerts"'), "separate alerts pane must be removed");
   const notifyPane = html.match(/<section class="settings-pane" data-settings-pane="notify"[\s\S]*?<\/section>/);
   assert.ok(notifyPane, "notify pane must exist");
-  assert.ok(notifyPane[0].includes('id="settingsQuotaAlertsSection"'), "quota alerts section must live inside notify pane");
-  assert.ok(notifyPane[0].includes('id="quotaAlertsSettingsRoot"'), "quota alerts root must live inside notify pane");
+  assert.ok(!notifyPane[0].includes('id="chkQuotaAlertEnabled"'), "no global master alert switch; per-model/account switches only");
+  assert.ok(!notifyPane[0].includes('id="settingsQuotaAlertsSection"'), "per-model alert list must be moved out of Settings notify pane");
+  const featuresPane = html.match(/<section class="settings-pane" data-settings-pane="features"[\s\S]*?<\/section>/);
+  assert.ok(featuresPane, "features pane must exist");
+  assert.ok(!featuresPane[0].includes('id="settingsUnofficialChannelsSection"'), "unofficial switches must be moved to Manage Models drawer");
+  assert.ok(!featuresPane[0].includes('id="settingsUnifiedBalancesSection"'), "balances list must be moved to Manage Models drawer");
+  assert.ok(!featuresPane[0].includes('id="chkAutoDiscoverAccounts"'), "auto-discovery switch must be moved to Manage Models drawer");
+  assert.ok(html.includes('id="quotaAccountAlertSection"'), "built-in Google account edit dialog must host account-scoped alerts");
+  assert.ok(html.includes('id="provEditAlertSec"'), "external provider edit modal must host account-scoped alerts");
+  assert.ok(!html.includes('id="provDrawerUnofficialAllChk"'), "no global unofficial toggle in drawer; per-model edit toggle only");
+});
+
+test("quota alerts: account-scoped built-in keys and disabled_pools evaluate independently", () => {
+  const readingsA = extractQuotaReadings({
+    agy_account: { id: "acct_a" },
+    gemini_app_account: { id: "acct_a" },
+    agy_pools: [{ pool: "agy_gemini_weekly", title: "Antigravity", windows: [{ kind: "weekly", label: "周", pct: 12 }] }],
+    gemini_app: { official_synced: true, weekly_remaining_pct: 12 },
+  });
+  const readingsB = extractQuotaReadings({
+    agy_account: { id: "acct_b" },
+    gemini_app_account: { id: "acct_b" },
+    agy_pools: [{ pool: "agy_gemini_weekly", title: "Antigravity", windows: [{ kind: "weekly", label: "周", pct: 12 }] }],
+    gemini_app: { official_synced: true, weekly_remaining_pct: 12 },
+  });
+  const cfg = {
+    enabled: true,
+    threshold_pct: 20,
+    disabled_pools: ["gemini_app@acct_a"],
+    pool_thresholds_pct: {
+      "agy_gemini_weekly@acct_a": 10,
+      "agy_gemini_weekly@acct_b": 15,
+    },
+  };
+  const resA = evaluateQuotaAlerts({ readings: readingsA, config: cfg, state: null, nowMs: 1_000_000 });
+  assert.deepEqual(resA.notifications.map((n) => n.id), [], "acct_a agy is above 10% threshold and gemini_app@acct_a is disabled");
+  const resB = evaluateQuotaAlerts({ readings: readingsB, config: cfg, state: null, nowMs: 1_000_000 });
+  assert.deepEqual(resB.notifications.map((n) => n.id), ["agy_gemini_weekly:weekly", "gemini_app:weekly"], "acct_b triggers independently with its own 15% threshold and enabled gemini_app");
 });
 
 test("quota alerts: per-model pool_window_modes evaluate independently", () => {
@@ -391,4 +429,58 @@ test("quota alerts: per-model pool_window_modes evaluate independently", () => {
     "agy_gemini_weekly:5h",
     "gemini_app:weekly",
   ]);
+});
+
+test("quota alerts: independent thresholds per tier (5h / weekly / both) evaluate accurately across all cards", () => {
+  assert.equal(makePoolModeThresholdKey("prov:openai:main", "5h"), "prov:openai:main:5h");
+  assert.equal(makePoolModeThresholdKey("prov:openai:main", "weekly"), "prov:openai:main:weekly");
+  assert.equal(makePoolModeThresholdKey("prov:openai:main", "both"), "prov:openai:main:both");
+
+  const map = {
+    "prov:openai:main:5h": 15,
+    "prov:openai:main:weekly": 30,
+    "prov:openai:main:both": 20,
+    "agy_gemini_weekly@acct1:5h": 10,
+    "agy_gemini_weekly@acct1:weekly": 25,
+    "legacy_pool": 18,
+  };
+  assert.equal(resolvePoolThresholdPct(map, ["prov:openai:main"], "5h", "5h"), 15);
+  assert.equal(resolvePoolThresholdPct(map, ["prov:openai:main"], "weekly", "weekly"), 30);
+  assert.equal(resolvePoolThresholdPct(map, ["prov:openai:main"], "both", "5h"), 20);
+  // When mode=both and no explicit :both override, fall back to per-window :5h / :weekly
+  assert.equal(resolvePoolThresholdPct(map, ["agy_gemini_weekly@acct1", "agy_gemini_weekly"], "both", "5h"), 10);
+  assert.equal(resolvePoolThresholdPct(map, ["agy_gemini_weekly@acct1", "agy_gemini_weekly"], "both", "weekly"), 25);
+  // Legacy single key still works
+  assert.equal(resolvePoolThresholdPct(map, ["legacy_pool"], "5h", "5h"), 18);
+
+  const readings = [
+    { id: "prov:openai:main:5h", pool: "prov:openai:main", window: "5h", title: "GPT", window_label: "5h", pct: 22, reset: "" },
+    { id: "prov:openai:main:weekly", pool: "prov:openai:main", window: "weekly", title: "GPT", window_label: "周", pct: 22, reset: "" },
+  ];
+  const res5h = evaluateQuotaAlerts({
+    readings,
+    config: { enabled: true, pool_window_modes: { "prov:openai:main": "5h" }, pool_thresholds_pct: map },
+    state: null,
+    nowMs: 1_000_000,
+  });
+  assert.deepEqual(res5h.notifications.map((n) => n.id), [], "22% > 15% (5h tier), should not fire");
+
+  const resWeekly = evaluateQuotaAlerts({
+    readings,
+    config: { enabled: true, pool_window_modes: { "prov:openai:main": "weekly" }, pool_thresholds_pct: map },
+    state: null,
+    nowMs: 1_000_000,
+  });
+  assert.deepEqual(resWeekly.notifications.map((n) => n.id), ["prov:openai:main:weekly"], "22% <= 30% (weekly tier), should fire");
+
+  const resBoth = evaluateQuotaAlerts({
+    readings: [
+      { id: "prov:openai:main:5h", pool: "prov:openai:main", window: "5h", title: "GPT", window_label: "5h", pct: 19, reset: "" },
+      { id: "prov:openai:main:weekly", pool: "prov:openai:main", window: "weekly", title: "GPT", window_label: "周", pct: 25, reset: "" },
+    ],
+    config: { enabled: true, pool_window_modes: { "prov:openai:main": "both" }, pool_thresholds_pct: map },
+    state: null,
+    nowMs: 1_000_000,
+  });
+  assert.deepEqual(resBoth.notifications.map((n) => n.id), ["prov:openai:main:5h"], "both tier uses 20%, so 19% fires and 25% does not");
 });

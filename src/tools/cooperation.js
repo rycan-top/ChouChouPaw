@@ -16,12 +16,20 @@ import {
   listPrompts,
   listQueueItems,
   organizeConversation,
+  claimQueueItemForDispatch,
+  getQueueItemById,
+  getSetting,
+  setQueueItemDeliveryState,
+  settleQueueItemClaim,
   syncPull,
   syncPush,
   upsertFolder,
   upsertPrompt,
 } from "../cooperation/db.js";
+import { deliverQueueItemToGeminiApp } from "../cooperation/gemini_auto_deliver.js";
+import { isQueueAutoForwardOn, resolveQueueForwardChannel } from "../cooperation/forward_channel.js";
 import { openGeminiConversation } from "../cooperation/launcher.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import { textResult } from "../utils.js";
 
 const READ_ONLY = {
@@ -69,17 +77,49 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "prompt_list",
-    "Search and list saved prompts from the local Gemini Cooperation library.",
+    "Search and list saved prompts from the local Gemini Cooperation library (paginated; returns title/preview by default to save tokens).",
     {
       query: z.string().optional().default("").describe("Keyword search across title, tags, category, and content"),
       category: z.string().optional().default("").describe("Filter by exact category"),
       tag: z.string().optional().default("").describe("Filter by exact tag"),
-      limit: z.number().int().min(1).max(500).optional().default(100),
+      limit: z.number().int().min(1).max(100).optional().default(20),
+      offset: z.number().int().min(0).optional().default(0).describe("Pagination offset"),
+      include_content: z.boolean().optional().default(false).describe("Include full prompt content (default false: returns 140-char preview)"),
     },
     READ_ONLY,
-    async (args) => {
-      const prompts = listPrompts(args);
-      return textResult(JSON.stringify({ count: prompts.length, prompts }, null, 2));
+    async ({ query, category, tag, limit = 20, offset = 0, include_content = false }) => {
+      const all = listPrompts({ query, category, tag, limit: 500 });
+      const safeLimit = Math.min(Math.max(1, limit), 100);
+      const safeOffset = Math.max(0, offset);
+      const page = all.slice(safeOffset, safeOffset + safeLimit).map((p) => {
+        const rawContent = String(p.content || "");
+        if (include_content) {
+          const capped = rawContent.length > 2000 ? `${rawContent.slice(0, 2000)}…` : rawContent;
+          return { ...p, content: capped, content_chars: rawContent.length, ...(rawContent.length > 2000 ? { truncated: true } : {}) };
+        }
+        const preview = rawContent.replace(/\s+/g, " ").trim().slice(0, 140);
+        return {
+          id: p.id,
+          slug: p.slug,
+          title: p.title,
+          category: p.category,
+          tags: p.tags,
+          usage_count: p.usage_count,
+          content_chars: rawContent.length,
+          preview: rawContent.length > 140 ? `${preview}…` : preview,
+          updated_at: p.updated_at,
+        };
+      });
+      const hasMore = safeOffset + page.length < all.length;
+      return textResult(JSON.stringify({
+        total: all.length,
+        count: page.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: safeOffset + page.length } : {}),
+        prompts: page,
+      }));
     },
   );
 
@@ -116,12 +156,27 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "folder_list",
-    "List all conversation folders and their conversation counts.",
-    {},
+    "List conversation folders and their conversation counts (paginated).",
+    {
+      limit: z.number().int().min(1).max(200).optional().default(50),
+      offset: z.number().int().min(0).optional().default(0),
+    },
     READ_ONLY,
-    async () => {
-      const folders = listFolders();
-      return textResult(JSON.stringify({ count: folders.length, folders }, null, 2));
+    async ({ limit = 50, offset = 0 } = {}) => {
+      const all = listFolders();
+      const safeLimit = Math.min(Math.max(1, limit), 200);
+      const safeOffset = Math.max(0, offset);
+      const page = all.slice(safeOffset, safeOffset + safeLimit);
+      const hasMore = safeOffset + page.length < all.length;
+      return textResult(JSON.stringify({
+        total: all.length,
+        count: page.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: safeOffset + page.length } : {}),
+        folders: page,
+      }));
     },
   );
 
@@ -160,18 +215,43 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "conv_list",
-    "List and filter organized Gemini conversations by folder, tag, starred status, or keyword.",
+    "List and filter organized Gemini conversations by folder, tag, starred status, or keyword (paginated).",
     {
       folder_name: z.string().optional().default("").describe("Filter by folder name"),
       tag: z.string().optional().default("").describe("Filter by tag"),
       starred_only: z.boolean().optional().default(false).describe("Only return starred conversations"),
       query: z.string().optional().default("").describe("Keyword search"),
-      limit: z.number().int().min(1).max(500).optional().default(100),
+      limit: z.number().int().min(1).max(100).optional().default(20),
+      offset: z.number().int().min(0).optional().default(0),
     },
     READ_ONLY,
-    async (args) => {
-      const conversations = listConversations(args);
-      return textResult(JSON.stringify({ count: conversations.length, conversations }, null, 2));
+    async ({ folder_name, tag, starred_only, query, limit = 20, offset = 0 }) => {
+      const all = listConversations({ folder_name, tag, starred_only, query, limit: 500 });
+      const safeLimit = Math.min(Math.max(1, limit), 100);
+      const safeOffset = Math.max(0, offset);
+      const page = all.slice(safeOffset, safeOffset + safeLimit).map((c) => {
+        const rawSummary = String(c.summary || "");
+        return {
+          id: c.id,
+          title: c.title,
+          gemini_conv_id: c.gemini_conv_id,
+          folder_name: c.folder_name,
+          tags: c.tags,
+          is_starred: c.is_starred,
+          summary: rawSummary.length > 160 ? `${rawSummary.slice(0, 160)}…` : rawSummary,
+          updated_at: c.updated_at,
+        };
+      });
+      const hasMore = safeOffset + page.length < all.length;
+      return textResult(JSON.stringify({
+        total: all.length,
+        count: page.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: safeOffset + page.length } : {}),
+        conversations: page,
+      }));
     },
   );
 
@@ -206,7 +286,14 @@ export function registerCooperationTools(server) {
     WRITE_SAFE,
     async (args) => {
       const result = await exportConversationFile(args);
-      return textResult(JSON.stringify({ ok: true, ...result }, null, 2));
+      // Never echo full content_markdown back to the caller — return file path & metadata only.
+      return textResult(JSON.stringify({
+        ok: true,
+        export_path: result?.export_path || result?.file_path || null,
+        format: args.format || "md",
+        bytes: result?.bytes ?? (args.content_markdown ? Buffer.byteLength(args.content_markdown, "utf8") : undefined),
+        conversation_id: result?.conversation?.id || result?.id || null,
+      }));
     },
   );
 
@@ -251,18 +338,56 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "queue_list",
-    "List tasks in the local Gemini Cooperation shared task queue (filterable by status: pending, in_progress, done, sent, failed). Syncs live with the Cooperation floating panel.",
+    "List tasks in the local Gemini Cooperation shared task queue (paginated; returns title/preview + status by default to save tokens). Syncs live with the Cooperation floating panel.",
     {
       status: z
         .enum(["all", "pending", "in_progress", "done", "sent", "failed"])
         .optional()
         .default("all")
         .describe("Optional status filter"),
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("Max items to return (default 20, max 100)"),
+      offset: z.number().int().min(0).optional().default(0).describe("Pagination offset"),
+      include_content: z.boolean().optional().default(false).describe("Include full task content (default false: returns 120-char preview)"),
     },
     READ_ONLY,
-    async ({ status }) => {
-      const items = listQueueItems(status === "all" ? "" : status);
-      return textResult(JSON.stringify({ ok: true, count: items.length, items }, null, 2));
+    async ({ status, limit = 20, offset = 0, include_content = false }) => {
+      const all = listQueueItems(status === "all" ? "" : status);
+      const safeLimit = Math.min(Math.max(1, limit), 100);
+      const safeOffset = Math.max(0, offset);
+      const page = all.slice(safeOffset, safeOffset + safeLimit).map((item) => {
+        const raw = String(item.content || "");
+        if (include_content) {
+          return {
+            ...item,
+            content: raw.length > 2000 ? `${raw.slice(0, 2000)}…` : raw,
+            content_chars: raw.length,
+            ...(raw.length > 2000 ? { truncated: true } : {}),
+          };
+        }
+        const preview = raw.replace(/\s+/g, " ").trim().slice(0, 120);
+        return {
+          id: item.id,
+          status: item.status,
+          title: raw.length > 120 ? `${preview}…` : preview,
+          content_chars: raw.length,
+          ...(raw.length > 120 ? { truncated: true } : {}),
+          session_key: item.session_key || "",
+          verify_cmd: item.verify_cmd || "",
+          result_summary: item.result_summary ? String(item.result_summary).slice(0, 160) : "",
+          updated_at: item.updated_at,
+        };
+      });
+      const hasMore = safeOffset + page.length < all.length;
+      return textResult(JSON.stringify({
+        ok: true,
+        total: all.length,
+        count: page.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        has_more: hasMore,
+        ...(hasMore ? { next_offset: safeOffset + page.length } : {}),
+        items: page,
+      }));
     },
   );
 
@@ -283,9 +408,13 @@ export function registerCooperationTools(server) {
     },
     WRITE_SAFE,
     async ({ items, verify_cmd, verify_cwd, max_retries, session_key, session_title }) => {
+      const forwardOn = isQueueAutoForwardOn(getSetting)
+        && process.env.GC_DISABLE_AUTO_DELIVER !== "1";
+      const resolved = resolveQueueForwardChannel({ explicit: "", getSetting });
       const created = [];
       for (const content of items) {
         created.push(addQueueItem({
+          target_channel: forwardOn ? resolved.channel : "",
           content,
           updated_by: "Gemini",
           verify_cmd: verify_cmd || "",
@@ -295,7 +424,47 @@ export function registerCooperationTools(server) {
           session_title: session_title || "",
         }));
       }
-      return textResult(JSON.stringify({ ok: true, added: created.length, items: created }, null, 2));
+      // Schedule auto-delivery to Gemini.app for the newly enqueued item(s), matching the panel web POST /api/cooperation/queue entry point.
+      const autoDeliverOn = forwardOn && resolved.channel === "app";
+      let autoDeliveryScheduled = false;
+      if (autoDeliverOn) {
+        const triggerDeliver = (itemId, deferCount = 0) => {
+          const latest = getQueueItemById(itemId);
+          if (!latest || latest.status !== "pending") return Promise.resolve({ ok: true, skipped: true });
+          const composedText = composeQueueItemSendText(latest);
+          return deliverQueueItemToGeminiApp(latest, {
+            composedText,
+            manualRetry: false,
+            autoDeliverEnabled: isQueueAutoForwardOn(getSetting),
+            deferCount,
+            claimFn: claimQueueItemForDispatch,
+            settleFn: (id, tok, outcome) => settleQueueItemClaim(id, tok, outcome),
+            updateDeliveryStateFn: setQueueItemDeliveryState,
+            scheduleRetryFn: (retryId, nextDefer, delayMs) => {
+              const t = setTimeout(() => {
+                triggerDeliver(retryId, nextDefer).catch(() => {});
+              }, delayMs);
+              if (typeof t.unref === "function") t.unref();
+            },
+          });
+        };
+        let deliverTargets = created.filter((item) => item.target_channel !== "web" && !item.is_paused);
+        deliverTargets.forEach((item, idx) => {
+          autoDeliveryScheduled = true;
+          const t = setTimeout(() => {
+            triggerDeliver(item.id, 0).catch(() => {});
+          }, 120 + idx * 1500);
+          if (typeof t.unref === "function") t.unref();
+        });
+      }
+      return textResult(JSON.stringify({
+        ok: true,
+        added: created.length,
+        auto_delivery_scheduled: autoDeliveryScheduled,
+        forward_channel: forwardOn ? resolved.channel : "",
+        forward_fallback: resolved.fallback || "",
+        items: created,
+      }, null, 2));
     },
   );
 
@@ -307,9 +476,31 @@ export function registerCooperationTools(server) {
     async () => {
       const item = claimNextQueueItem("Gemini");
       if (!item) {
-        return textResult(JSON.stringify({ ok: true, item: null, message: "No pending tasks left in queue." }, null, 2));
+        return textResult(JSON.stringify({ ok: true, item: null, message: "No pending tasks left in queue." }));
       }
-      return textResult(JSON.stringify({ ok: true, item: { ...item, send_text: composeQueueItemSendText(item) } }, null, 2));
+      const MAX_QUEUE_TEXT_CHARS = 12_000;
+      const sendText = composeQueueItemSendText(item);
+      let fullContentPath = null;
+      let truncated = false;
+      let clippedSendText = sendText;
+      let clippedContent = String(item.content || "");
+      if (sendText.length > MAX_QUEUE_TEXT_CHARS) {
+        truncated = true;
+        fullContentPath = spillOversizedOutput("queue_next", sendText);
+        clippedSendText = `${sendText.slice(0, MAX_QUEUE_TEXT_CHARS)}\n...[truncated ${sendText.length - MAX_QUEUE_TEXT_CHARS} chars; full text saved to ${fullContentPath || "(disk unavailable)"}]`;
+      }
+      if (clippedContent.length > MAX_QUEUE_TEXT_CHARS) {
+        clippedContent = `${clippedContent.slice(0, MAX_QUEUE_TEXT_CHARS)}…`;
+      }
+      return textResult(JSON.stringify({
+        ok: true,
+        item: {
+          ...item,
+          content: clippedContent,
+          send_text: clippedSendText,
+          ...(truncated ? { truncated: true, full_content_path: fullContentPath } : {}),
+        },
+      }));
     },
   );
 

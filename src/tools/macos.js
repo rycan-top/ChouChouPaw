@@ -13,6 +13,7 @@ import {
   writeClipboard,
 } from "../platform.js";
 import { z } from "zod";
+import { spillOversizedOutput } from "../response_guard.js";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 
 const execFileAsync = promisify(execFile);
@@ -90,13 +91,23 @@ function unsupportedToolResult(feature, hint = "") {
 export function registerMacOSTools(server) {
   server.tool(
     "get_clipboard",
-    "Read the current plain-text contents of the system clipboard (pbpaste on macOS, PowerShell Get-Clipboard on Windows).",
-    {},
+    "Read the current plain-text contents of the system clipboard (capped at 6000 chars by default; full text spilled to disk if longer).",
+    {
+      max_chars: z.number().int().min(200).max(16_000).optional().default(6_000).describe("Max chars to return (default 6000)"),
+    },
     READ_ONLY_ANNOTATIONS,
-    async () => {
+    async ({ max_chars = 6_000 } = {}) => {
       try {
         const text = await readClipboard();
-        return textResult(truncateText(text));
+        const cap = Math.min(Math.max(200, max_chars), 16_000);
+        if (typeof text === "string" && text.length > cap) {
+          const spillPath = spillOversizedOutput("clipboard", text);
+          const pathNote = spillPath ? ` Full clipboard saved: ${spillPath} (inspect via read_file).` : "";
+          return textResult(
+            `${text.slice(0, cap)}\n\n...[truncated ${text.length - cap} chars of ${text.length} total.${pathNote}]`,
+          );
+        }
+        return textResult(text);
       } catch (err) {
         return textResult(`Error reading clipboard: ${err.message}`, true);
       }
@@ -177,7 +188,15 @@ export function registerMacOSTools(server) {
         if (!osaBin) return unsupportedToolResult("applescript");
         const { stdout, stderr } = await runWithStdin(osaBin, args, script, timeout_ms);
         const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
-        return textResult(truncateText(output || "(script completed with no output)"));
+        const APPLE_SCRIPT_MAX_CHARS = 6_000;
+        if (output.length > APPLE_SCRIPT_MAX_CHARS) {
+          const spillPath = spillOversizedOutput("applescript", output);
+          const pathNote = spillPath ? ` Full output saved: ${spillPath} (inspect via read_file).` : "";
+          return textResult(
+            `${output.slice(0, APPLE_SCRIPT_MAX_CHARS)}\n\n...[truncated ${output.length - APPLE_SCRIPT_MAX_CHARS} chars.${pathNote}]`,
+          );
+        }
+        return textResult(output || "(script completed with no output)");
       } catch (err) {
         return textResult(`AppleScript error: ${err.message}`, true);
       }
@@ -205,13 +224,27 @@ export function registerMacOSTools(server) {
         .boolean()
         .optional()
         .default(true)
-        .describe("Return the screenshot inline as a base64 PNG image block"),
+        .describe("Return the screenshot inline as a base64 image block (compressed JPEG by default to save tokens)"),
+      compress: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Resize longest edge <= max_dimension and convert inline image to JPEG q80 (default true, saves ~80-90% tokens)"),
+      max_dimension: z
+        .number()
+        .int()
+        .min(480)
+        .max(2560)
+        .optional()
+        .default(1440)
+        .describe("Max width/height in pixels when compress=true (default 1440)"),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ output_path, main_display_only, region, return_image }) => {
+    async ({ output_path, main_display_only, region, return_image, compress = true, max_dimension = 1440 }) => {
       if (process.platform !== "darwin") {
         return unsupportedToolResult("screenshot", "Windows 请使用系统截图工具（Win+Shift+S）后把图片路径发给协作面板。");
       }
+      let tmpCompressed = "";
       try {
         const outFile = output_path
           ? resolvePath(output_path)
@@ -233,19 +266,44 @@ export function registerMacOSTools(server) {
         args.push(outFile);
 
         await execFileAsync("/usr/sbin/screencapture", args, { timeout: 15_000 });
-        const buf = await fs.readFile(outFile);
+        const origBuf = await fs.readFile(outFile);
+        let inlineBuf = origBuf;
+        let inlineMime = "image/png";
+        let compressedNote = "";
+
+        if (return_image && compress) {
+          tmpCompressed = path.join(os.tmpdir(), `mac-mcp-screenshot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+          try {
+            await execFileAsync(
+              "/usr/bin/sips",
+              ["-Z", String(max_dimension), "-s", "format", "jpeg", "-s", "formatOptions", "80", outFile, "--out", tmpCompressed],
+              { timeout: 10_000 },
+            );
+            const jpgBuf = await fs.readFile(tmpCompressed);
+            if (jpgBuf.length > 0 && jpgBuf.length < origBuf.length) {
+              inlineBuf = jpgBuf;
+              inlineMime = "image/jpeg";
+              compressedNote = ` (inline compressed JPEG <=${max_dimension}px: ${jpgBuf.length} bytes, -${Math.round((1 - jpgBuf.length / origBuf.length) * 100)}%)`;
+            }
+          } catch {
+            // Fall back to original PNG if sips fails
+          } finally {
+            if (tmpCompressed) await fs.unlink(tmpCompressed).catch(() => {});
+          }
+        }
+
         const content = [
           {
             type: "text",
-            text: `Screenshot saved to ${outFile} (${buf.length} bytes).`,
+            text: `Screenshot saved to ${outFile} (${origBuf.length} bytes)${compressedNote}.`,
           },
         ];
 
         if (return_image) {
           content.push({
             type: "image",
-            data: buf.toString("base64"),
-            mimeType: "image/png",
+            data: inlineBuf.toString("base64"),
+            mimeType: inlineMime,
           });
         }
         return { content };
@@ -279,10 +337,12 @@ export function registerMacOSTools(server) {
 
   server.tool(
     "list_running_apps",
-    "List currently running foreground/GUI applications on this Mac.",
-    {},
+    "List currently running foreground/GUI applications on this Mac (capped at limit, default 50).",
+    {
+      limit: z.number().int().min(1).max(200).optional().default(50).describe("Max apps to return (default 50)"),
+    },
     READ_ONLY_ANNOTATIONS,
-    async () => {
+    async ({ limit = 50 } = {}) => {
       try {
         const script = `
           ObjC.import('AppKit');
@@ -302,7 +362,12 @@ export function registerMacOSTools(server) {
         const osaBin = resolveOsascript();
         if (!osaBin) return unsupportedToolResult("list-running-apps");
         const { stdout } = await runWithStdin(osaBin, ["-l", "JavaScript", "-"], script, 10_000);
-        return textResult(stdout.trim() || "No foreground apps detected.");
+        const lines = stdout.trim().split("\n").filter(Boolean);
+        if (!lines.length) return textResult("No foreground apps detected.");
+        const safeLimit = Math.min(Math.max(1, limit), 200);
+        const shown = lines.slice(0, safeLimit);
+        const extra = lines.length > safeLimit ? `\n... [truncated ${lines.length - safeLimit} more apps of ${lines.length} total]` : "";
+        return textResult(shown.join("\n") + extra);
       } catch (err) {
         return textResult(`Error listing running apps: ${err.message}`, true);
       }

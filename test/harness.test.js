@@ -16,14 +16,14 @@ import {
   truncateSymbolLine,
 } from "../src/harness.js";
 
-// dev-coding allowlist: lean 15-tool core coding loop (low-freq tools accessible via invoke_tool)
-for (const name of ["project_bootstrap", "edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "run_shell", "do_all_process", "project_tree", "file_outline", "get_git_review_summary", "diagnose_changes", "find_tools", "invoke_tool", "switch_tool_profile"]) {
+// dev-coding allowlist: lean 16-tool frozen core + switch_tool_profile (low-freq tools accessible via invoke_tool)
+for (const name of ["project_bootstrap", "edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "run_shell", "do_all_process", "wait_for_task", "project_tree", "file_outline", "get_git_review_summary", "diagnose_changes", "find_tools", "invoke_tool", "switch_tool_profile"]) {
   assert.ok(DEV_CODING_TOOLS.has(name), `dev-coding should include ${name}`);
 }
 for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard", "apply_patch", "get_repo_map"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.equal(DEV_CODING_TOOLS.size, 16, "local coding tier is 16 tools (15 frozen core + switch_tool_profile)");
+assert.equal(DEV_CODING_TOOLS.size, 18, "local coding tier is 18 tools (17 frozen core incl. batch_invoke + switch_tool_profile)");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));

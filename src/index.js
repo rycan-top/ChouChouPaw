@@ -8,7 +8,7 @@ import http from "node:http";
 import os from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMacMcpServer, getToolProfile, getMcpServerName } from "./server.js";
+import { APP_VERSION, createMacMcpServer, getToolProfile, getMcpServerName } from "./server.js";
 import { resolveToolProfile } from "./tool_profile.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
@@ -217,7 +217,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       sendJson(res, 200, {
         ok: true,
         server: getMcpServerName(),
-        version: "1.4.0",
+        version: APP_VERSION,
         role: dualPortIsolated ? "mcp-public" : "combined",
         dualPortIsolated,
         localUiPort: effectiveLocalUiPort,
@@ -502,7 +502,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         sendJson(res, 200, {
           ok: true,
           server: getMcpServerName(),
-          version: "1.4.0",
+          version: APP_VERSION,
           role: "local-ui",
           dualPortIsolated: true,
           mcpPort: port,
@@ -596,7 +596,7 @@ async function startCooperationOnly({ port }) {
       sendJson(res, 200, {
         ok: true,
         server: "gemini-cooperation",
-        version: "1.5.1",
+        version: APP_VERSION,
         role: "cooperation-only",
         platform: process.platform,
         arch: process.arch,

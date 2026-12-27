@@ -327,6 +327,8 @@ export function updateFleetQuotaConfig({
   low_quota_notify_enabled,
   low_quota_threshold_pct,
   low_quota_selected_pools,
+  low_quota_disabled_pools,
+  low_quota_pool_enabled,
   low_quota_window_mode,
   low_quota_thresholds_pct,
   low_quota_pool_thresholds_pct,
@@ -398,6 +400,8 @@ export function updateFleetQuotaConfig({
     low_quota_notify_enabled !== undefined ||
     low_quota_threshold_pct !== undefined ||
     low_quota_selected_pools !== undefined ||
+    low_quota_disabled_pools !== undefined ||
+    low_quota_pool_enabled !== undefined ||
     low_quota_window_mode !== undefined ||
     low_quota_thresholds_pct !== undefined ||
     low_quota_pool_thresholds_pct !== undefined ||
@@ -416,6 +420,13 @@ export function updateFleetQuotaConfig({
     }
     let nextPoolThresholds = { ...(prev.pool_thresholds_pct || {}) };
     if (low_quota_pool_thresholds_pct && typeof low_quota_pool_thresholds_pct === "object" && !Array.isArray(low_quota_pool_thresholds_pct)) {
+      for (const [k, v] of Object.entries(low_quota_pool_thresholds_pct)) {
+        const key = String(k || "").trim();
+        if (!key) continue;
+        if (v === null || v === "") {
+          delete nextPoolThresholds[key];
+        }
+      }
       nextPoolThresholds = {
         ...nextPoolThresholds,
         ...normalizeQuotaAlertConfig({ pool_thresholds_pct: low_quota_pool_thresholds_pct }).pool_thresholds_pct,
@@ -435,13 +446,35 @@ export function updateFleetQuotaConfig({
         ...normalizeQuotaAlertConfig({ pool_window_modes: low_quota_pool_window_modes }).pool_window_modes,
       };
     }
+    let nextSelectedPools = low_quota_selected_pools !== undefined ? low_quota_selected_pools : prev.selected_pools;
+    const disabledSet = new Set(
+      Array.isArray(low_quota_disabled_pools) ? low_quota_disabled_pools : (prev.disabled_pools || []),
+    );
+    if (low_quota_pool_enabled && typeof low_quota_pool_enabled === "object" && !Array.isArray(low_quota_pool_enabled)) {
+      const selSet = new Set(Array.isArray(nextSelectedPools) ? nextSelectedPools : []);
+      for (const [k, on] of Object.entries(low_quota_pool_enabled)) {
+        const key = String(k || "").trim();
+        if (!key) continue;
+        if (on) {
+          disabledSet.delete(key);
+          if (selSet.size > 0) selSet.add(key);
+        } else {
+          disabledSet.add(key);
+          if (selSet.size > 0) selSet.delete(key);
+        }
+      }
+      if (Array.isArray(nextSelectedPools) && nextSelectedPools.length > 0) {
+        nextSelectedPools = Array.from(selSet);
+      }
+    }
     const nextCfg = normalizeQuotaAlertConfig({
-      enabled: low_quota_notify_enabled !== undefined ? Boolean(low_quota_notify_enabled) : prev.enabled,
+      enabled: true, // per-account switches only; no master switch
       thresholds_pct: thresholds,
       pool_thresholds_pct: nextPoolThresholds,
       balance_thresholds: nextBalanceThresholds,
       pool_window_modes: nextPoolWindowModes,
-      selected_pools: low_quota_selected_pools !== undefined ? low_quota_selected_pools : prev.selected_pools,
+      selected_pools: nextSelectedPools,
+      disabled_pools: Array.from(disabledSet),
       window_mode: low_quota_window_mode !== undefined ? low_quota_window_mode : prev.window_mode,
       cooldown_minutes: low_quota_cooldown_minutes !== undefined
         ? Math.max(0, Math.min(1440, Number(low_quota_cooldown_minutes) || 0))
@@ -1016,14 +1049,10 @@ export function deleteQuotaAccount(accountId) {
   if (!cleanId || !store.accounts[cleanId]) {
     return { ok: true, deleted: false, active_account_id: store.active_account_id };
   }
-  const keys = Object.keys(store.accounts);
-  if (keys.length <= 1) {
-    throw new Error("至少保留一个账号档案");
-  }
-  if (store.last_live_account_id && cleanId === store.last_live_account_id) {
-    throw new Error("当前 Antigravity 实时登录账号会自动同步，无法删除");
-  }
   delete store.accounts[cleanId];
+  if (store.last_live_account_id === cleanId) {
+    store.last_live_account_id = "";
+  }
   const fallbackId =
     (store.last_live_account_id && store.accounts[store.last_live_account_id])
       ? store.last_live_account_id

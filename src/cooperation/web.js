@@ -20,6 +20,7 @@ import {
   removeExternalMcpServer,
 } from "../mcp_hub.js";
 import { buildCooperationRouteContext } from "./web_router_helpers.js";
+import { createWindowsSpeechBridge } from "./speech_win.js";
 import {
   addQueueItem,
   appendFileToActiveCheckpoint,
@@ -55,6 +56,7 @@ import {
   moveConversationToFolder,
   organizeConversation,
   popNextQueueItem,
+  setQueueItemDeliveryState,
   settleQueueItemClaim,
   readQueueItemImageBase64,
   readQueueItemImagesBase64,
@@ -71,6 +73,8 @@ import {
   upsertPrompt,
 } from "./db.js";
 import { buildConversationUrls, openExportedFile, openGeminiConversation, pasteToGeminiApp } from "./launcher.js";
+import { deliverQueueItemToGeminiApp, hasTargetedExistingSession } from "./gemini_auto_deliver.js";
+import { isQueueAutoForwardOn, resolveQueueForwardChannel } from "./forward_channel.js";
 import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLocalSessions } from "./gemini_store.js";
 import { toolEvents, getRecentToolEvents } from "../audit.js";
 import {
@@ -197,6 +201,8 @@ let lastObservedDataVersion = null;
 let hotUpdatePollTimer = null;
 let hotUpdatePollInFlight = false;
 let lastBroadcastUpdateSig = "";
+let bgUpdateWarmInFlight = false;
+let lastBgUpdateWarmAt = 0;
 
 setNativeNotificationHandler(({ title, body, sound } = {}) => {
   if (!nativeSseClients.size) return { ok: false, reason: "no_native_client" };
@@ -335,6 +341,10 @@ function broadcastSse(eventName, data) {
   }
 }
 
+const windowsSpeechBridge = createWindowsSpeechBridge({
+  emitEvent: (evt) => broadcastSse("speech_event", evt),
+});
+
 cooperationEvents.on("change", (payload) => {
   try {
     lastObservedDataVersion = getDbDataVersion();
@@ -410,13 +420,13 @@ function ensureVersionPolling() {
     } catch {
       // ignore transient lock
     }
-  }, 1000);
+  }, 2500);
   versionPollTimer.unref?.();
 }
 
 function ensureHotUpdatePolling() {
   if (hotUpdatePollTimer || process.env.COOPERATION_DISABLE_HOT_POLL === "1") return;
-  const intervalMs = Math.max(15000, Number(process.env.COOPERATION_HOT_POLL_MS) || 90000);
+  const intervalMs = Math.max(15000, Number(process.env.COOPERATION_HOT_POLL_MS) || 600000);
   hotUpdatePollTimer = setInterval(async () => {
     if (sseClients.size === 0) {
       clearInterval(hotUpdatePollTimer);
@@ -903,7 +913,29 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           await checkForUpdates();
         }
       }
-      sendJson(res, 200, getCachedUpdateStatus());
+      const cached = getCachedUpdateStatus();
+      // When the menubar popover opens (?bg=1) and no recent check is cached yet (or >30m stale),
+      // warm the shell + hot update snapshot asynchronously without blocking the popover response.
+      if (url?.searchParams?.get("bg") === "1" && process.env.COOPERATION_DISABLE_HOT_POLL !== "1") {
+        const checkedMs = cached.checked_at ? Date.parse(cached.checked_at) : 0;
+        const stale = !checkedMs || !Number.isFinite(checkedMs) || (Date.now() - checkedMs > 30 * 60 * 1000);
+        const now = Date.now();
+        if (stale && !bgUpdateWarmInFlight && (now - lastBgUpdateWarmAt > 60 * 1000)) {
+          let autoEnabled = true;
+          try {
+            const settings = getAllSettings();
+            if (settings.auto_check_updates === false) autoEnabled = false;
+          } catch {}
+          if (autoEnabled) {
+            bgUpdateWarmInFlight = true;
+            lastBgUpdateWarmAt = now;
+            Promise.allSettled([checkForUpdates(), checkForHotUpdate()]).finally(() => {
+              bgUpdateWarmInFlight = false;
+            });
+          }
+        }
+      }
+      sendJson(res, 200, cached);
     } catch (err) {
       sendJson(res, 500, {
         ok: false,
@@ -1070,11 +1102,24 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.auto_hot_update !== undefined) {
         setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
-      for (const key of ["auto_write_handoff", "auto_verify_gate", "queue_automation_enabled"]) {
+      for (const key of ["auto_write_handoff", "auto_verify_gate", "auto_deliver_gemini_app", "queue_auto_forward", "queue_automation_enabled"]) {
         if (body[key] !== undefined) setSetting(key, body[key] ? "1" : "0");
       }
       if (body.verify_max_retries !== undefined) {
         setSetting("verify_max_retries", String(Math.max(0, Math.min(10, Math.round(Number(body.verify_max_retries) || 0)))));
+      }
+      if (body.quota_refresh_interval_min !== undefined) {
+        const n = Number(body.quota_refresh_interval_min);
+        const valid = [0, 1, 3, 5, 10].includes(n) ? n : 3;
+        setSetting("quota_refresh_interval_min", String(valid));
+      }
+    if (body.quota_refresh_interval_sec !== undefined) {
+        const n = Math.round(Number(body.quota_refresh_interval_sec));
+        const valid = Number.isFinite(n) && n >= 30 && n <= 3600 ? n : 180;
+        setSetting("quota_refresh_interval_sec", String(valid));
+      }
+    if (body.quota_refresh_enabled !== undefined) {
+        setSetting("quota_refresh_enabled", body.quota_refresh_enabled ? "1" : "0");
       }
       let toolProfileResult = null;
       if (body.tool_profile !== undefined) {
@@ -1293,11 +1338,65 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       return true;
     }
 
+    const runGeminiAutoDelivery = (itemId, { manualRetry = false, deferCount = 0 } = {}) => {
+      const latest = getQueueItemById(itemId);
+      if (!latest || latest.status !== "pending") return Promise.resolve({ ok: true, skipped: true });
+      const enabled = isQueueAutoForwardOn(getSetting);
+      const composedText = composeQueueItemSendText(latest);
+      return deliverQueueItemToGeminiApp(latest, {
+        composedText,
+        manualRetry,
+        autoDeliverEnabled: enabled,
+        deferCount,
+        claimFn: claimQueueItemForDispatch,
+        settleFn: (id, tok, outcome) => {
+          const settled = settleQueueItemClaim(id, tok, outcome);
+          if (settled && outcome === "sent") cleanupQueueItemAttachments(id);
+          return settled;
+        },
+        updateDeliveryStateFn: setQueueItemDeliveryState,
+        scheduleRetryFn: (retryId, nextDefer, delayMs) => {
+          const t = setTimeout(() => {
+            runGeminiAutoDelivery(retryId, { manualRetry: false, deferCount: nextDefer }).catch(() => {});
+          }, delayMs);
+          if (typeof t.unref === "function") t.unref();
+        },
+      });
+    };
+
     // Queue endpoints
     if (pathname === "/api/cooperation/queue" && req.method === "POST") {
       const body = await readJsonBody(req);
+      // Unified forward channel: queue tasks follow the same default channel
+      // (research_default_target) as research delegation; explicit target wins.
+      const forwardOn = isQueueAutoForwardOn(getSetting)
+        && process.env.GC_DISABLE_AUTO_DELIVER !== "1"
+        && !body.skip_auto_deliver && !body.is_paused;
+      const resolved = resolveQueueForwardChannel({ explicit: body.target_channel || "", getSetting });
+      if (forwardOn && !body.target_channel) body.target_channel = resolved.channel;
+      if (forwardOn && resolved.fallback) body.target_channel = resolved.channel;
       const item = addQueueItem(body);
-      sendJson(res, 200, { ok: true, item });
+      const autoDeliverOn = forwardOn && resolved.channel === "app" && !item.is_paused && !hasTargetedExistingSession(item);
+      if (autoDeliverOn) {
+        const t = setTimeout(() => {
+          runGeminiAutoDelivery(item.id, { manualRetry: false, deferCount: 0 }).catch(() => {});
+        }, 120);
+        if (typeof t.unref === "function") t.unref();
+      }
+      sendJson(res, 200, { ok: true, item, auto_delivery_scheduled: Boolean(autoDeliverOn), forward_channel: forwardOn ? resolved.channel : "", forward_fallback: resolved.fallback || "" });
+      return true;
+    }
+
+    const retryDeliverMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/retry-deliver$/);
+    if (retryDeliverMatch && req.method === "POST") {
+      const qId = decodeURIComponent(retryDeliverMatch[1]);
+      const existing = getQueueItemById(qId);
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: "Queue item not found" });
+        return true;
+      }
+      const delivery = await runGeminiAutoDelivery(existing.id, { manualRetry: true, deferCount: 0 });
+      sendJson(res, 200, { ok: true, delivery, item: getQueueItemById(existing.id) });
       return true;
     }
 
@@ -1752,6 +1851,33 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         } catch {}
       }
       sendJson(res, 200, { ok: true, ...delRes });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/speech/status" && req.method === "GET") {
+      sendJson(res, 200, windowsSpeechBridge.getStatus());
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/speech/start" && req.method === "POST") {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const result = windowsSpeechBridge.start({
+        locale: String(body?.locale || "zh-CN"),
+        silenceTimeoutMs: Number(body?.silenceTimeoutMs || 3500),
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/speech/stop" && req.method === "POST") {
+      sendJson(res, 200, windowsSpeechBridge.stop());
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/speech/open-settings" && req.method === "POST") {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const result = windowsSpeechBridge.openSettings(String(body?.target || "microphone"));
+      sendJson(res, result.ok ? 200 : 400, result);
       return true;
     }
 

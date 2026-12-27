@@ -73,17 +73,60 @@ export function normalizePoolThresholds(raw) {
  * via `pool_thresholds_pct`. Explicit multi-tier `thresholds_pct` arrays are still
  * honoured for backward compatibility.
  */
+export const VALID_POOL_WINDOW_MODES = new Set(["5h", "daily", "weekly", "monthly", "both", "all"]);
+
 export function normalizePoolWindowModes(raw) {
   const out = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || "").trim();
     const mode = String(v || "").trim().toLowerCase();
-    if (key && (mode === "5h" || mode === "weekly" || mode === "both")) {
+    if (key && VALID_POOL_WINDOW_MODES.has(mode)) {
       out[key] = mode;
     }
   }
   return out;
+}
+
+export function makePoolModeThresholdKey(poolKey, mode) {
+  const k = String(poolKey || "").trim();
+  const m = String(mode || "").trim().toLowerCase();
+  if (!k) return "";
+  if (VALID_POOL_WINDOW_MODES.has(m)) return `${k}:${m}`;
+  return k;
+}
+
+export function resolvePoolThresholdPct(poolThresholds, keys, effMode = "both", readingWindow = "") {
+  if (!poolThresholds || typeof poolThresholds !== "object") return undefined;
+  const keyList = Array.isArray(keys) ? keys.filter(Boolean) : (keys ? [keys] : []);
+  if (!keyList.length) return undefined;
+  const mode = VALID_POOL_WINDOW_MODES.has(effMode) ? effMode : "both";
+  const win = (readingWindow === "5h" || readingWindow === "daily" || readingWindow === "weekly" || readingWindow === "monthly")
+    ? readingWindow
+    : "";
+  // 1. Exact tier override for the active monitoring mode (5h / daily / weekly / monthly / both / all)
+  for (const k of keyList) {
+    const mk = `${k}:${mode}`;
+    if (Object.prototype.hasOwnProperty.call(poolThresholds, mk) && Number.isFinite(Number(poolThresholds[mk]))) {
+      return Number(poolThresholds[mk]);
+    }
+  }
+  // 2. When active mode is "both"/"all" and no explicit aggregate override exists, honor per-window overrides
+  if ((mode === "both" || mode === "all") && win) {
+    for (const k of keyList) {
+      const wk = `${k}:${win}`;
+      if (Object.prototype.hasOwnProperty.call(poolThresholds, wk) && Number.isFinite(Number(poolThresholds[wk]))) {
+        return Number(poolThresholds[wk]);
+      }
+    }
+  }
+  // 3. Legacy single-value per-pool override
+  for (const k of keyList) {
+    if (Object.prototype.hasOwnProperty.call(poolThresholds, k) && Number.isFinite(Number(poolThresholds[k]))) {
+      return Number(poolThresholds[k]);
+    }
+  }
+  return undefined;
 }
 
 export function normalizeQuotaAlertConfig(raw = {}) {
@@ -103,7 +146,7 @@ export function normalizeQuotaAlertConfig(raw = {}) {
   const windowModeRaw = String(cfg.window_mode || "both").trim().toLowerCase();
   return {
     // Default ON: only an explicit false disables low-quota push.
-    enabled: cfg.enabled !== false,
+    enabled: true, // per-model/account switches only; no master switch
     thresholds_pct: thresholds,
     threshold_pct: thresholds[0],
     pool_thresholds_pct: poolThresholds,
@@ -116,8 +159,11 @@ export function normalizeQuotaAlertConfig(raw = {}) {
       ? Math.max(0, Math.min(30, Number(cfg.hysteresis_pct)))
       : DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT,
     // Empty selection = monitor every pool (default-on behaviour).
-    // A non-empty selection restricts alerts to those pools.
+    // A non-empty selection restricts alerts to those pools (legacy allowlist).
     selected_pools: [...new Set((Array.isArray(cfg.selected_pools) ? cfg.selected_pools : [])
+      .map((x) => String(x || "").trim()).filter(Boolean))],
+    // Per-account / per-pool opt-out list (preferred for account-scoped toggles).
+    disabled_pools: [...new Set((Array.isArray(cfg.disabled_pools) ? cfg.disabled_pools : [])
       .map((x) => String(x || "").trim()).filter(Boolean))],
     window_mode: windowModeRaw === "5h" || windowModeRaw === "weekly" ? windowModeRaw : "both",
   };
@@ -130,12 +176,22 @@ export function normalizeQuotaAlertConfig(raw = {}) {
 export function extractQuotaReadings(snapshot) {
   const readings = [];
   if (!snapshot || typeof snapshot !== "object") return readings;
+  const agyAcctId = String(snapshot.agy_account?.id || snapshot.account?.id || "").trim();
+  const agyAcctName = String(
+    snapshot.agy_account?.email || snapshot.agy_account?.label || snapshot.account?.email || snapshot.account?.label || ""
+  ).trim();
+  const gemAcctId = String(snapshot.gemini_app_account?.id || snapshot.account?.id || "").trim();
+  const gemAcctName = String(
+    snapshot.gemini_app_account?.email || snapshot.gemini_app_account?.label || snapshot.account?.email || snapshot.account?.label || ""
+  ).trim();
+  const withAcct = (baseTitle, acctName) => (acctName && !String(baseTitle).includes(acctName) ? `${baseTitle} (${acctName})` : baseTitle);
   const pools = Array.isArray(snapshot.agy_pools) && snapshot.agy_pools.length
     ? snapshot.agy_pools
     : (Array.isArray(snapshot.pools) ? snapshot.pools : []);
   for (const pool of pools) {
     const poolId = String(pool?.pool || "").trim();
     if (!poolId) continue;
+    const basePoolTitle = withAcct(String(pool.title || poolId), agyAcctName);
     const windows = Array.isArray(pool.windows) ? pool.windows : [];
     if (windows.length) {
       for (const w of windows) {
@@ -146,8 +202,10 @@ export function extractQuotaReadings(snapshot) {
         readings.push({
           id: `${poolId}:${kind}`,
           pool: poolId,
+          ...(agyAcctId ? { account_id: agyAcctId } : {}),
+          ...(agyAcctName ? { account_label: agyAcctName } : {}),
           window: kind,
-          title: String(pool.title || poolId),
+          title: basePoolTitle,
           window_label: String(w?.label || kind),
           pct,
           reset: String(w?.reset || ""),
@@ -157,8 +215,10 @@ export function extractQuotaReadings(snapshot) {
       readings.push({
         id: `${poolId}:pool`,
         pool: poolId,
+        ...(agyAcctId ? { account_id: agyAcctId } : {}),
+        ...(agyAcctName ? { account_label: agyAcctName } : {}),
         window: "pool",
-        title: String(pool.title || poolId),
+        title: basePoolTitle,
         window_label: "",
         pct: Number(pool.pct),
         reset: "",
@@ -167,13 +227,16 @@ export function extractQuotaReadings(snapshot) {
   }
   const gem = snapshot.gemini_app;
   if (gem && gem.official_synced) {
+    const gemTitle = withAcct("Gemini App", gemAcctName);
     if (gem.current_remaining_pct !== null && gem.current_remaining_pct !== undefined
       && Number.isFinite(Number(gem.current_remaining_pct))) {
       readings.push({
         id: "gemini_app:5h",
         pool: "gemini_app",
+        ...(gemAcctId ? { account_id: gemAcctId } : {}),
+        ...(gemAcctName ? { account_label: gemAcctName } : {}),
         window: "5h",
-        title: "Gemini App",
+        title: gemTitle,
         window_label: "5h 滚动窗口",
         pct: Number(gem.current_remaining_pct),
         reset: String(gem.current_reset || ""),
@@ -184,8 +247,10 @@ export function extractQuotaReadings(snapshot) {
       readings.push({
         id: "gemini_app:weekly",
         pool: "gemini_app",
+        ...(gemAcctId ? { account_id: gemAcctId } : {}),
+        ...(gemAcctName ? { account_label: gemAcctName } : {}),
         window: "weekly",
-        title: "Gemini App",
+        title: gemTitle,
         window_label: "每周限额",
         pct: Number(gem.weekly_remaining_pct),
         reset: String(gem.weekly_reset || ""),
@@ -198,7 +263,9 @@ export function extractQuotaReadings(snapshot) {
 function inferProviderWindowKind(label) {
   const s = String(label || "").trim();
   if (/5\s*(h|小时)/i.test(s)) return "5h";
+  if (/30\s*(d|天)|月|month|套餐基础/i.test(s)) return "monthly";
   if (/7\s*(d|天)|周|week/i.test(s)) return "weekly";
+  if (/日|daily|24\s*h/i.test(s)) return "daily";
   return "pool";
 }
 
@@ -259,7 +326,13 @@ export function extractUnifiedQuotaReadings(record, {
     }
     if (w.usedPercent !== null && w.usedPercent !== undefined && Number.isFinite(Number(w.usedPercent))) {
       const rem = Math.max(0, Math.min(100, Math.round((100 - Number(w.usedPercent)) * 10) / 10));
-      const winKind = w.kind === "window_5h" ? "5h" : (w.kind === "window_week" ? "weekly" : "pool");
+      const winKind = w.kind === "window_5h"
+        ? "5h"
+        : (w.kind === "daily"
+          ? "daily"
+          : (w.kind === "window_week"
+            ? "weekly"
+            : ((w.kind === "window_month" || w.kind === "credits_pool") ? "monthly" : "pool")));
       const idSuffix = winKind === "pool" ? `win${i}` : winKind;
       readings.push({
         id: `${poolId}:${idSuffix}`,
@@ -313,16 +386,21 @@ export function extractUnifiedQuotaReadings(record, {
 export function extractProviderQuotaReadings(provider, account, snapshot) {
   const readings = [];
   if (!provider?.id || !account?.id || !snapshot || snapshot.error) return readings;
+  const regionTag = provider.region === "cn" ? "国内版" : (provider.region === "intl" ? "国际版" : "");
+  const rawName = String(provider.name || provider.id);
+  const displayName = regionTag && !rawName.includes(regionTag) && !/Z\.ai/i.test(rawName)
+    ? `${rawName}·${regionTag}`
+    : rawName;
   if (snapshot.unifiedRecord && typeof snapshot.unifiedRecord === "object") {
     return extractUnifiedQuotaReadings(snapshot.unifiedRecord, {
-      providerName: provider.name || provider.id,
+      providerName: displayName,
     });
   }
   const poolId = `prov:${provider.id}:${account.id}`;
   const acctLabel = String(account.label || "").trim();
   const baseTitle = acctLabel && acctLabel !== "主账号"
-    ? `${provider.name || provider.id} (${acctLabel})`
-    : String(provider.name || provider.id);
+    ? `${displayName} (${acctLabel})`
+    : displayName;
 
   const windows = Array.isArray(snapshot.windows) ? snapshot.windows : [];
   for (let i = 0; i < windows.length; i += 1) {
@@ -416,10 +494,26 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
   }
 
   const selected = new Set(cfg.selected_pools);
-  const matchWindow = (poolId, kind) => {
+  const disabled = new Set(cfg.disabled_pools);
+  const poolLookupKeys = (reading) => {
+    const basePool = String(reading?.pool || "").trim();
+    const acctId = String(reading?.account_id || "").trim();
+    if (acctId && basePool && !basePool.startsWith("prov:") && !basePool.includes("@")) {
+      return [`${basePool}@${acctId}`, basePool];
+    }
+    return basePool ? [basePool] : [];
+  };
+  const lookupMapValue = (mapObj, keys) => {
+    if (!mapObj || typeof mapObj !== "object") return undefined;
+    for (const k of keys) {
+      if (Object.prototype.hasOwnProperty.call(mapObj, k)) return mapObj[k];
+    }
+    return undefined;
+  };
+  const matchWindow = (keys, kind) => {
     if (kind === "pool") return true;
-    const effMode = cfg.pool_window_modes?.[poolId] || cfg.window_mode;
-    return effMode === "both" || effMode === kind;
+    const effMode = lookupMapValue(cfg.pool_window_modes, keys) || cfg.window_mode;
+    return effMode === "both" || effMode === "all" || effMode === kind;
   };
 
   for (const reading of Array.isArray(readings) ? readings : []) {
@@ -429,29 +523,35 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
       ? Number(reading?.amount)
       : (isPkgExpiry ? Number(reading?.days_left) : Number(reading?.pct));
     if (!reading?.id || !Number.isFinite(val)) continue;
-    if (selected.size > 0 && !selected.has(reading.pool)) continue;
-    if (!isBalance && !isPkgExpiry && !matchWindow(reading.pool, reading.window)) continue;
+    const keys = poolLookupKeys(reading);
+    if (keys.some((k) => disabled.has(k))) continue;
+    if (selected.size > 0 && !keys.some((k) => selected.has(k))) continue;
+    if (!isBalance && !isPkgExpiry && !matchWindow(keys, reading.window)) continue;
 
-    let entry = next.entries[reading.id];
+    const stateKey = reading.account_id && !String(reading.id).includes("@") && !String(reading.pool || "").startsWith("prov:")
+      ? `${reading.id}@${reading.account_id}`
+      : reading.id;
+    let entry = next.entries[stateKey] || next.entries[reading.id];
     if (!entry) {
       entry = { fired: {}, last_notified_at: null, last_notified_threshold: null, last_pct: null };
-      next.entries[reading.id] = entry;
+      next.entries[stateKey] = entry;
       changed = true;
+    } else if (!next.entries[stateKey]) {
+      next.entries[stateKey] = entry;
     }
     if (entry.last_pct !== val) {
       entry.last_pct = val;
       changed = true;
     }
 
+    const effMode = lookupMapValue(cfg.pool_window_modes, keys) || cfg.window_mode;
+    const balOverride = lookupMapValue(cfg.balance_thresholds, keys);
+    const pctOverride = resolvePoolThresholdPct(cfg.pool_thresholds_pct, keys, effMode, reading.window);
     const readingThresholds = isPkgExpiry
       ? [DEFAULT_PACKAGE_EXPIRY_WARN_DAYS]
       : (isBalance
-        ? [Object.prototype.hasOwnProperty.call(cfg.balance_thresholds, reading.pool)
-          ? cfg.balance_thresholds[reading.pool]
-          : DEFAULT_QUOTA_ALERT_BALANCE]
-        : (Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
-          ? [cfg.pool_thresholds_pct[reading.pool]]
-          : cfg.thresholds_pct));
+        ? [balOverride !== undefined ? balOverride : DEFAULT_QUOTA_ALERT_BALANCE]
+        : (pctOverride !== undefined ? [pctOverride] : cfg.thresholds_pct));
 
     // Re-arm tiers the quota/balance has recovered past (threshold + hysteresis).
     for (const tierKey of Object.keys(entry.fired)) {

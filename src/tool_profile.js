@@ -27,7 +27,7 @@ export const LEGACY_TOOL_PROFILE_MAP = {
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "编程研发", tool_count: 16, desc: "默认冻结 15 核心门面工具（含 project_bootstrap + do_all_process + find_tools/invoke_tool），极致省 Token 且永不漂移" },
+  { value: "coding", label: "编程研发", tool_count: 18, desc: "默认冻结 17 核心门面工具（含 project_bootstrap + do_all_process + batch_invoke + wait_for_task + find_tools/invoke_tool），极致省 Token 且永不漂移" },
   { value: "desktop", label: "桌面与浏览器", tool_count: 14, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务（内部按需路由）" },
   { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell（内部按需路由）" },
   { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接（内部按需路由）" },

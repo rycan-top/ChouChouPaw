@@ -8,6 +8,7 @@ import { resolveGit, homeDir } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import { findTaskMetaByWorktreePath, isRecordedWorktreePath } from "../worktree.js";
 
 const execFileAsync = promisify(execFile);
@@ -275,13 +276,15 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "read_handoff",
-    "Read HANDOFF.md (and optionally PLAN.md) from the workspace.",
+    "Read HANDOFF.md (and optionally PLAN.md) from the workspace with character budget and offset pagination.",
     {
       workspace_dir: z.string().optional(),
       include_plan: z.boolean().optional().default(true),
+      max_chars: z.number().int().min(500).max(16_000).optional().default(8_000).describe("Max chars to return (default 8000, max 16000)"),
+      offset: z.number().int().min(0).optional().default(0).describe("Character offset for pagination"),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ workspace_dir, include_plan }) => {
+    async ({ workspace_dir, include_plan, max_chars = 8_000, offset = 0 }) => {
       try {
         const ws = getEffectiveWorkspaceDir(workspace_dir);
         const handoffPath = path.join(ws, "HANDOFF.md");
@@ -305,7 +308,18 @@ export function registerWorkspaceTools(server) {
           }
         }
 
-        return textResult(truncateText(sections.join("\n\n")));
+        const full = sections.join("\n\n");
+        const safeOffset = Math.min(Math.max(0, Number(offset) || 0), full.length);
+        const cap = Math.min(Math.max(500, Number(max_chars) || 8_000), 16_000);
+        const slice = full.slice(safeOffset, safeOffset + cap);
+        const remaining = full.length - (safeOffset + slice.length);
+        if (remaining > 0) {
+          const nextOffset = safeOffset + slice.length;
+          return textResult(
+            `${slice}\n\n...[truncated: ${remaining} more chars (total ${full.length}); call read_handoff(offset=${nextOffset}, max_chars=${cap}) or read_file(path="${handoffPath}", start_line=...) to continue]`,
+          );
+        }
+        return textResult(slice);
       } catch (err) {
         return textResult(`Error reading handoff files: ${err.message}`, true);
       }
@@ -440,11 +454,14 @@ export function registerWorkspaceTools(server) {
           include_plan ? fsp.readFile(path.join(ws, "PLAN.md"), "utf8").catch(() => "") : Promise.resolve(""),
         ]);
 
-        const topEntries = entries
+        const effectiveDocChars = Math.min(max_doc_chars ?? 1800, 2400);
+        const filteredEntries = entries
           .filter((e) => !e.name.startsWith(".") || e.name === ".env.example")
-          .filter((e) => !["node_modules", "dist", "build", ".git"].includes(e.name))
-          .slice(0, 40)
+          .filter((e) => !["node_modules", "dist", "build", ".git"].includes(e.name));
+        const topEntries = filteredEntries
+          .slice(0, 30)
           .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+        const statusLines = statusShort ? statusShort.split("\n") : [];
 
         let pkgSummary = null;
         if (pkgRaw) {
@@ -464,12 +481,14 @@ export function registerWorkspaceTools(server) {
           ok: true,
           workspace: ws,
           branch: branch || "(not a git repo)",
-          git_status_short: statusShort ? statusShort.split("\n").slice(0, 30) : [],
+          git_status_short: statusLines.slice(0, 20),
+          ...(statusLines.length > 20 ? { git_status_total: statusLines.length, git_status_truncated: true } : {}),
           recent_commits: recentCommits ? recentCommits.split("\n") : [],
           top_level_entries: topEntries,
+          ...(filteredEntries.length > 30 ? { top_level_total: filteredEntries.length, top_level_truncated: true } : {}),
           package: pkgSummary,
-          handoff_summary: handoffRaw ? sliceHeadTail(handoffRaw, max_doc_chars) : "",
-          plan_summary: planRaw ? sliceHeadTail(planRaw, max_doc_chars) : "",
+          handoff_summary: handoffRaw ? sliceHeadTail(handoffRaw, effectiveDocChars) : "",
+          plan_summary: planRaw ? sliceHeadTail(planRaw, effectiveDocChars) : "",
         };
         payload.context_version = crypto
           .createHash("sha256")
@@ -570,6 +589,7 @@ export async function getGitReviewSummary({
     if (logOut) parts.push(`\n--- recent commits ---\n${logOut}`);
   }
 
+  const effectiveDiffCap = Math.min(max_diff_chars ?? 8_000, 12_000);
   const cleanRef = String(commit_ref || "").trim();
   if (cleanRef) {
     if (cleanRef.startsWith("-") || /[\s;&|`]/.test(cleanRef)) {
@@ -579,7 +599,7 @@ export async function getGitReviewSummary({
       ? ["show", "--stat", "--patch", cleanRef, ...pathspecArgs]
       : ["show", "--stat", "--format=medium", cleanRef, ...pathspecArgs];
     const showOut = await runGit(showArgs);
-    if (showOut) parts.push(`\n--- git show ${cleanRef} ---\n${truncateText(showOut, max_diff_chars)}`);
+    if (showOut) parts.push(`\n--- git show ${cleanRef} ---\n${truncateText(showOut, effectiveDiffCap)}`);
   }
 
   if (include_diff) {
@@ -588,18 +608,25 @@ export async function getGitReviewSummary({
       // worktree was cut from (untracked files show in status above).
       const baseDiff = await runGit(["diff", baseSha, ...pathspecArgs]).catch(() => "");
       if (baseDiff) {
-        parts.push(`\n--- git diff vs base ${String(baseSha).slice(0, 12)} ---\n${truncateText(baseDiff, max_diff_chars)}`);
+        parts.push(`\n--- git diff vs base ${String(baseSha).slice(0, 12)} ---\n${truncateText(baseDiff, effectiveDiffCap)}`);
       }
     }
     const diff = await runGit(["diff", ...pathspecArgs]);
     const stagedDiff = await runGit(["diff", "--cached", ...pathspecArgs]);
     if (diff) {
-      parts.push(`\n--- git diff (unstaged) ---\n${truncateText(diff, max_diff_chars)}`);
+      parts.push(`\n--- git diff (unstaged) ---\n${truncateText(diff, effectiveDiffCap)}`);
     }
     if (stagedDiff) {
-      parts.push(`\n--- git diff --cached (staged) ---\n${truncateText(stagedDiff, max_diff_chars)}`);
+      parts.push(`\n--- git diff --cached (staged) ---\n${truncateText(stagedDiff, effectiveDiffCap)}`);
     }
   }
 
-  return parts.join("\n");
+  const combined = parts.join("\n");
+  const totalCap = include_diff ? 12_000 : 8_000;
+  if (combined.length > totalCap) {
+    const spillPath = spillOversizedOutput("git_review_summary", combined);
+    const spillNote = spillPath ? ` Full summary saved: ${spillPath} (inspect via read_file).` : "";
+    return `${combined.slice(0, totalCap)}\n\n...[truncated ${combined.length - totalCap} chars; pass files=[...] to inspect specific files.${spillNote}]`;
+  }
+  return combined;
 }

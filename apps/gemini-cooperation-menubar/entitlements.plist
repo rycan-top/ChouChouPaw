@@ -12,6 +12,9 @@
   <!-- Automation for Gemini.app session switching & prompt sending -->
   <key>com.apple.security.automation.apple-events</key>
   <true/>
+  <!-- Local on-device voice-to-text microphone access (never uploads audio) -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
   <!-- Local HTTP server (127.0.0.1:3848 / optional :3847) & outbound update/news checks -->
   <key>com.apple.security.network.client</key>
   <true/>

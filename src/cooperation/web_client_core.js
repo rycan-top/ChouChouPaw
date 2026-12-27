@@ -121,6 +121,86 @@ export const CLIENT_SCRIPT_PART = `(() => {
   const ICON_PIN = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>';
   const ICON_PACKAGE = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 9.4l-9-5.19"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>';
 
+  function positionMorePopover(detailsEl) {
+    const pop = detailsEl?.querySelector?.(":scope > .more-popover");
+    const summary = detailsEl?.querySelector?.(":scope > summary");
+    if (!pop || !summary) return;
+    if (!detailsEl.open) {
+      pop.style.position = "";
+      pop.style.top = "";
+      pop.style.left = "";
+      pop.style.right = "";
+      pop.style.bottom = "";
+      pop.style.maxHeight = "";
+      pop.style.overflowY = "";
+      return;
+    }
+    const btnRect = summary.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+    const margin = 8;
+    pop.style.position = "fixed";
+    pop.style.right = "auto";
+    pop.style.bottom = "auto";
+    pop.style.top = "0px";
+    pop.style.left = "0px";
+    pop.style.maxHeight = "";
+    pop.style.overflowY = "";
+    const popRect = pop.getBoundingClientRect();
+    const popW = Math.max(popRect.width || 0, 136);
+    const popH = Math.max(popRect.height || 0, 40);
+    const spaceBelow = vh - btnRect.bottom - margin - 6;
+    const spaceAbove = btnRect.top - margin - 6;
+    let top;
+    let maxH = 0;
+    if (spaceBelow >= popH || spaceBelow >= spaceAbove) {
+      top = btnRect.bottom + 6;
+      if (popH > spaceBelow) {
+        maxH = Math.max(120, Math.floor(spaceBelow));
+      }
+    } else {
+      const avail = Math.max(120, Math.floor(spaceAbove));
+      if (popH > spaceAbove) {
+        maxH = avail;
+        top = margin;
+      } else {
+        top = Math.max(margin, btnRect.top - popH - 6);
+      }
+    }
+    let left = btnRect.right - popW;
+    if (left < margin) left = Math.min(btnRect.left, vw - popW - margin);
+    left = Math.max(margin, Math.min(left, vw - popW - margin));
+    pop.style.top = Math.round(top) + "px";
+    pop.style.left = Math.round(left) + "px";
+    if (maxH > 0) {
+      pop.style.maxHeight = maxH + "px";
+      pop.style.overflowY = "auto";
+    }
+  }
+
+  document.addEventListener("toggle", (e) => {
+    const d = e.target;
+    if (!(d instanceof HTMLDetailsElement) || !d.classList.contains("more-menu")) return;
+    if (d.open) {
+      document.querySelectorAll("details.more-menu[open]").forEach((other) => {
+        if (other !== d) other.removeAttribute("open");
+      });
+      positionMorePopover(d);
+    } else {
+      positionMorePopover(d);
+      if (typeof window.__gcFlushDeferredQueueRender === "function") {
+        window.__gcFlushDeferredQueueRender();
+      }
+    }
+  }, true);
+
+  const closeOpenMoreMenus = (ev) => {
+    if (ev?.target instanceof Element && ev.target.closest(".more-popover")) return;
+    document.querySelectorAll("details.more-menu[open]").forEach((d) => d.removeAttribute("open"));
+  };
+  window.addEventListener("scroll", closeOpenMoreMenus, true);
+  window.addEventListener("resize", closeOpenMoreMenus);
+
   document.addEventListener("click", (e) => {
     document.querySelectorAll("details.more-menu[open]").forEach((d) => {
       if (!d.contains(e.target)) d.removeAttribute("open");
@@ -298,6 +378,69 @@ export const CLIENT_SCRIPT_PART = `(() => {
   }
   window.__cooperationToast = toast;
 
+  function showThemeConfirm(message, opts = {}) {
+    return new Promise((resolve) => {
+      const i18n = window.__COOPERATION_I18N__;
+      const tr = (s) => (i18n && typeof i18n.getLang === "function" && i18n.getLang() === "en" && typeof i18n.translateText === "function")
+        ? i18n.translateText(String(s ?? ""))
+        : String(s ?? "");
+      let dlg = document.getElementById("gcThemeConfirmDialog");
+      if (!dlg) {
+        dlg = document.createElement("dialog");
+        dlg.id = "gcThemeConfirmDialog";
+        dlg.className = "gc-theme-confirm-dialog";
+        dlg.innerHTML =
+          '<div class="gc-confirm-card" role="alertdialog" aria-modal="true">' +
+            '<div class="gc-confirm-head">' +
+              '<h3 class="gc-confirm-title" id="gcConfirmTitle"></h3>' +
+            '</div>' +
+            '<div class="gc-confirm-body" id="gcConfirmBody"></div>' +
+            '<div class="gc-confirm-foot">' +
+              '<button type="button" class="btn xs ghost" id="gcConfirmCancelBtn"></button>' +
+              '<button type="button" class="btn xs primary" id="gcConfirmOkBtn"></button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(dlg);
+      }
+      const titleEl = dlg.querySelector("#gcConfirmTitle");
+      const bodyEl = dlg.querySelector("#gcConfirmBody");
+      const cancelBtn = dlg.querySelector("#gcConfirmCancelBtn");
+      const okBtn = dlg.querySelector("#gcConfirmOkBtn");
+      if (titleEl) titleEl.textContent = tr(opts.title || "确认操作");
+      if (bodyEl) bodyEl.textContent = tr(message || "");
+      if (cancelBtn) cancelBtn.textContent = tr(opts.cancelText || "取消");
+      if (okBtn) {
+        okBtn.textContent = tr(opts.confirmText || "确定");
+        okBtn.className = "btn xs " + (opts.danger ? "danger" : "primary");
+      }
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        dlg.removeEventListener("cancel", onCancel);
+        dlg.removeEventListener("click", onBackdrop);
+        if (cancelBtn) cancelBtn.onclick = null;
+        if (okBtn) okBtn.onclick = null;
+        try { if (dlg.open) dlg.close(); } catch { dlg.removeAttribute("open"); }
+        resolve(val);
+      };
+      const onCancel = (e) => { e.preventDefault(); done(false); };
+      const onBackdrop = (e) => { if (e.target === dlg) done(false); };
+      dlg.addEventListener("cancel", onCancel);
+      dlg.addEventListener("click", onBackdrop);
+      if (cancelBtn) cancelBtn.onclick = () => done(false);
+      if (okBtn) okBtn.onclick = () => done(true);
+      try {
+        if (dlg.open) dlg.close();
+        dlg.showModal();
+      } catch {
+        dlg.setAttribute("open", "open");
+      }
+      requestAnimationFrame(() => okBtn?.focus());
+    });
+  }
+  window.__gcConfirm = showThemeConfirm;
+
   function esc(str) {
     return String(str || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -429,6 +572,8 @@ export const CLIENT_SCRIPT_PART = `(() => {
     floatBtn.tabIndex = showFloat ? 0 : -1;
   };
   const syncHeaderTabActions = (tabName) => {
+    const manageModelsBtn = document.getElementById("provDrawerBtn");
+    if (manageModelsBtn) manageModelsBtn.style.display = tabName === "quota" ? "" : "none";
     const refreshBtn = document.getElementById("btnRefreshAllQuota");
     if (refreshBtn) refreshBtn.style.display = tabName === "quota" ? "" : "none";
     document.body.classList.toggle("preview-tab-active", tabName === "preview");
@@ -457,7 +602,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
       document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
       btn.classList.add("active");
       // 当前页在次级区时高亮「更多」入口；展开状态不因选页收起
-      document.getElementById("navMoreBtn")?.classList.toggle("active", SECONDARY_TABS.has(btn.dataset.tab));
+      document.getElementById("navMoreBtn")?.classList.toggle("active", Boolean(btn.closest("#navSecondaryTabs")));
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);

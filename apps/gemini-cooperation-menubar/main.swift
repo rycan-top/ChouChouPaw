@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var longSessionRemindEnabled = true
     var longSessionTurnThreshold = 20
     var sessionTurnCounts: [String: Int] = [:]
+    var sessionTurnUpdatedAt: [String: TimeInterval] = [:]
     var activeSessionBucketKey: String = ""
     var activeSessionBucketTitle: String = ""
     var pendingGenericTurns: Int = 0
@@ -53,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var appDidBecomeActiveObserver: NSObjectProtocol?
     var panelDidBecomeKeyObserver: NSObjectProtocol?
     var axApiDistributedObserver: NSObjectProtocol?
+    var workspaceDidWakeObserver: NSObjectProtocol?
+    var lastPanelWakeNotifyTime: CFAbsoluteTime = 0
     var axGrantPollTimer: Timer?
     var axGrantPollRemaining: Int = 0
     var lastKnownAxTrusted: Bool = AXIsProcessTrusted()
@@ -179,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     func applicationDidFinishLaunching(_ notification: Notification) {
         showDockIcon = UserDefaults.standard.bool(forKey: "showDockIcon")
         NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
-        // Always run unified Collaboration + Mac MCP engine (:3847 + :3848);
+        // Always run unified Collaboration + MCP engine (:3847 + :3848);
         // users control MCP feature visibility directly inside App Settings.
         serverMode = "mcp"
         UserDefaults.standard.set("mcp", forKey: "cooperationServerMode")
@@ -196,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if savedTurnThreshold >= 5 && savedTurnThreshold <= 200 {
             longSessionTurnThreshold = savedTurnThreshold
         }
+        loadPersistedSessionTurnCounts()
         if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
             isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
         }
@@ -217,14 +221,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.pushPermissionsStatusToWeb(reqId: "")
+            guard let self else { return }
+            self.pushPermissionsStatusToWeb(reqId: "")
+            if self.panel?.isVisible == true {
+                self.notifyWebPanelWake(reason: "app_active")
+            }
         }
         panelDidBecomeKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: panel,
             queue: .main
         ) { [weak self] _ in
-            self?.pushPermissionsStatusToWeb(reqId: "")
+            guard let self else { return }
+            self.pushPermissionsStatusToWeb(reqId: "")
+            self.notifyWebPanelWake(reason: "panel_focus")
+        }
+        workspaceDidWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.notifyWebPanelWake(reason: "system_wake")
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self else { return }
+                self.monitorQueue.async {
+                    self.maybePassiveReadGeminiQuota()
+                }
+            }
         }
         axApiDistributedObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.accessibility.api"),
@@ -263,6 +287,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             NotificationCenter.default.removeObserver(obs)
             panelDidBecomeKeyObserver = nil
         }
+        if let obs = workspaceDidWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceDidWakeObserver = nil
+        }
         if let obs = axApiDistributedObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
             axApiDistributedObserver = nil
@@ -271,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         retryLoadTimer?.invalidate()
         monitorTimer?.invalidate()
         quotaPassiveTimer?.invalidate()
+        speechBridgeManager?.shutdown()
         stopEmbeddedServer()
     }
 
@@ -285,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var hotUpdateInProgress = false
     var shellUpdateInProgress = false
     var cachedNodeBinaryURL: URL?
+    var speechBridgeManager: SpeechBridgeManager?
     var didResolveNodeBinary = false
     var lastPassiveQuotaCheckTime: TimeInterval = 0
     var lastPassiveQuotaRefreshClickTime: TimeInterval = 0

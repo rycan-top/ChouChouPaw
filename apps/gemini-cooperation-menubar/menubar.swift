@@ -254,6 +254,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "deleteGeminiConversation")
         config.userContentController.add(self, name: "syncGeminiAppQuota")
         config.userContentController.add(self, name: "syncMuseAppQuota")
+        config.userContentController.add(self, name: "syncWorkBuddyAppQuota")
         config.userContentController.add(self, name: "openGeminiAccountSwitcher")
         config.userContentController.add(self, name: "notifyLowQuota")
         config.userContentController.add(self, name: "setReplyNotifyConfig")
@@ -270,6 +271,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "checkForUpdates")
         config.userContentController.add(self, name: "applyHotUpdate")
         config.userContentController.add(self, name: "installAppUpdate")
+        config.userContentController.add(self, name: "speechBridge")
         config.userContentController.add(self, name: "showNativeUpdateAlert")
         config.userContentController.add(self, name: "openExternalUrl")
         config.userContentController.add(self, name: "getNativeAppPrefs")
@@ -378,7 +380,7 @@ extension AppDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Gemini Cooperation",
             .credits: NSAttributedString(
-                string: "面向 macOS 的 Gemini 桌面协作面板与本地智能工作台\n支持宋韵工笔 / 水墨双美学主题、多平台额度监控、40+ 全球 AI 热点、提示词与会话归档及可选 Mac MCP 协同。",
+                string: "Gemini 桌面协作面板（Mac / Windows）与本地智能工作台\n支持宋韵工笔 / 水墨双美学主题、多平台额度监控、40+ 全球 AI 热点、提示词与会话归档及可选 MCP 协同。",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11),
                     .foregroundColor: NSColor.secondaryLabelColor
@@ -572,10 +574,121 @@ extension AppDelegate {
             self?.pollGeminiReplyCompletion()
         }
         quotaPassiveTimer?.invalidate()
-        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.monitorQueue.async {
                 self.maybePassiveReadGeminiQuota()
+            }
+        }
+    }
+
+    private static let persistedTurnsDefaultsKey = "longSessionTurnRecordsV1"
+    private static let persistedActiveKeyDefaultsKey = "longSessionActiveBucketKey"
+    private static let persistedActiveTitleDefaultsKey = "longSessionActiveBucketTitle"
+    private static let persistedTurnsTTLSeconds: TimeInterval = 7 * 24 * 3600
+    private static let persistedTurnsMaxEntries = 80
+
+    func loadPersistedSessionTurnCounts() {
+        let now = Date().timeIntervalSince1970
+        let raw = UserDefaults.standard.dictionary(forKey: Self.persistedTurnsDefaultsKey) as? [String: [String: Any]] ?? [:]
+        var loadedCounts: [String: Int] = [:]
+        var loadedTimes: [String: TimeInterval] = [:]
+        var pruned = false
+        for (key, entry) in raw {
+            let turns = entry["turns"] as? Int ?? 0
+            let updatedAt = entry["updatedAt"] as? TimeInterval ?? 0
+            if turns <= 0 || (updatedAt > 0 && now - updatedAt > Self.persistedTurnsTTLSeconds) {
+                pruned = true
+                continue
+            }
+            loadedCounts[key] = turns
+            loadedTimes[key] = updatedAt > 0 ? updatedAt : now
+        }
+        if loadedCounts.count > Self.persistedTurnsMaxEntries {
+            let keepKeys = Set(
+                loadedTimes.sorted { $0.value > $1.value }
+                    .prefix(Self.persistedTurnsMaxEntries)
+                    .map { $0.key }
+            )
+            loadedCounts = loadedCounts.filter { keepKeys.contains($0.key) }
+            loadedTimes = loadedTimes.filter { keepKeys.contains($0.key) }
+            pruned = true
+        }
+        sessionTurnCounts = loadedCounts
+        sessionTurnUpdatedAt = loadedTimes
+        if let savedKey = UserDefaults.standard.string(forKey: Self.persistedActiveKeyDefaultsKey),
+           !savedKey.isEmpty,
+           (loadedCounts[savedKey] ?? 0) > 0 {
+            activeSessionBucketKey = savedKey
+            activeSessionBucketTitle = UserDefaults.standard.string(forKey: Self.persistedActiveTitleDefaultsKey) ?? ""
+        }
+        if pruned {
+            savePersistedSessionTurnCounts()
+        }
+    }
+
+    func savePersistedSessionTurnCounts() {
+        let now = Date().timeIntervalSince1970
+        var validKeys: [(String, TimeInterval)] = []
+        for (key, count) in sessionTurnCounts where count > 0 {
+            let ts = sessionTurnUpdatedAt[key] ?? now
+            if now - ts <= Self.persistedTurnsTTLSeconds {
+                validKeys.append((key, ts))
+            }
+        }
+        validKeys.sort { $0.1 > $1.1 }
+        if validKeys.count > Self.persistedTurnsMaxEntries {
+            validKeys = Array(validKeys.prefix(Self.persistedTurnsMaxEntries))
+        }
+        var records: [String: [String: Any]] = [:]
+        var nextCounts: [String: Int] = [:]
+        var nextTimes: [String: TimeInterval] = [:]
+        for (key, ts) in validKeys {
+            if let count = sessionTurnCounts[key], count > 0 {
+                nextCounts[key] = count
+                nextTimes[key] = ts
+                records[key] = ["turns": count, "updatedAt": ts]
+            }
+        }
+        sessionTurnCounts = nextCounts
+        sessionTurnUpdatedAt = nextTimes
+        UserDefaults.standard.set(records, forKey: Self.persistedTurnsDefaultsKey)
+        UserDefaults.standard.set(activeSessionBucketKey, forKey: Self.persistedActiveKeyDefaultsKey)
+        UserDefaults.standard.set(activeSessionBucketTitle, forKey: Self.persistedActiveTitleDefaultsKey)
+    }
+
+    func pushCurrentSessionTurnSnapshot(evaluateAlert: Bool = false) {
+        let key: String
+        let title: String
+        let turns: Int
+        if !activeSessionBucketKey.isEmpty {
+            key = activeSessionBucketKey
+            title = activeSessionBucketTitle.isEmpty ? "当前会话" : activeSessionBucketTitle
+            turns = sessionTurnCounts[key] ?? 0
+        } else if pendingGenericTurns > 0 {
+            key = "default"
+            title = "当前会话"
+            turns = pendingGenericTurns
+        } else {
+            return
+        }
+        pushLongSessionTurnUpdate(sessionKey: key, sessionTitle: title, turns: turns)
+        if evaluateAlert {
+            let isMuted = mutedLongSessionBuckets.contains(key) || mutedLongSessionBuckets.contains("default")
+            let extraSnooze = snoozedLongSessionExtraTurns[key] ?? snoozedLongSessionExtraTurns["default"] ?? 0
+            let effectiveThreshold = max(5, longSessionTurnThreshold) + extraSnooze
+            if longSessionRemindEnabled && !isMuted && turns >= effectiveThreshold {
+                lastNotifiedLongSessionBucket = key
+                lastNotifiedLongSessionTurns = turns
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.showAppIconBanner(
+                        title: self.tr("长会话省 Token 提醒（已 \(turns) 轮）", "Long Session Tip (\(turns) turns)"),
+                        body: self.tr("会话「\(title)」已达 \(effectiveThreshold) 轮，点击打开面板一键压缩交接新开会话", "Chat \"\(title)\" reached \(effectiveThreshold) turns — click to summarize & start a new chat")
+                    ) { [weak self] in
+                        self?.showPanel()
+                    }
+                }
             }
         }
     }
@@ -651,7 +764,11 @@ extension AppDelegate {
                     if prevWasGeneric && self.pendingGenericTurns > 0 {
                         let migrated = (self.sessionTurnCounts[nextKey] ?? 0) + self.pendingGenericTurns
                         self.sessionTurnCounts[nextKey] = migrated
+                        self.sessionTurnUpdatedAt[nextKey] = Date().timeIntervalSince1970
                         self.pendingGenericTurns = 0
+                        self.savePersistedSessionTurnCounts()
+                    } else {
+                        self.savePersistedSessionTurnCounts()
                     }
                     self.pushLongSessionTurnUpdate(
                         sessionKey: nextKey,
@@ -698,8 +815,10 @@ extension AppDelegate {
                         self.pendingGenericTurns = 0
                         updatedTurns = base + 1
                         self.sessionTurnCounts[finishedKey] = updatedTurns
+                        self.sessionTurnUpdatedAt[finishedKey] = Date().timeIntervalSince1970
                         self.activeSessionBucketKey = finishedKey
                         self.activeSessionBucketTitle = finishedTitle
+                        self.savePersistedSessionTurnCounts()
                     }
                     self.pushLongSessionTurnUpdate(
                         sessionKey: finishedKey,
@@ -1002,9 +1121,25 @@ extension AppDelegate {
         }
     }
 
+    func notifyWebPanelWake(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isTerminatingApp, self.serverReadyLoaded else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            if reason != "system_wake" && (now - self.lastPanelWakeNotifyTime) < 1.5 { return }
+            self.lastPanelWakeNotifyTime = now
+            let safeReason = reason.replacingOccurrences(of: "\"", with: "")
+            let js = "window.__gcOnPanelWake && window.__gcOnPanelWake(\"\(safeReason)\");"
+            self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            self.monitorQueue.async { [weak self] in
+                self?.pushCurrentSessionTurnSnapshot(evaluateAlert: false)
+            }
+        }
+    }
+
     func showPanel() {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        notifyWebPanelWake(reason: "panel_show")
     }
 
     func applyWindowPinBehavior() {

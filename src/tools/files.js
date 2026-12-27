@@ -10,6 +10,8 @@ import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { createFileSnapshot, listFileSnapshots, rollbackFileSnapshot } from "../snapshot.js";
 import { toolEvents } from "../audit.js";
+import { currentCaller } from "../caller_context.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
 import { generateRepoMap } from "../repo_map.js";
 import {
@@ -24,6 +26,31 @@ import { allocateWaterFillBudgets } from "./pipeline.js";
 
 const editReceiptLedger = new Map(); // key -> { ts, summary }
 const EDIT_RECEIPT_TTL_MS = 60_000;
+
+const readFileCache = new Map(); // cacheKey -> { fullPath, mtimeMs, size, contentHash, totalLines, outputChars, ts }
+const READ_FILE_CACHE_TTL_MS = 10 * 60 * 1000;
+const READ_FILE_CACHE_MAX_ENTRIES = 200;
+const READ_FILE_STUB_MIN_CHARS = 600;
+
+export function resetReadFileCache() {
+  readFileCache.clear();
+}
+
+function invalidateReadFileCache(fullPath) {
+  if (!fullPath) return;
+  for (const [key, entry] of readFileCache.entries()) {
+    if (entry.fullPath === fullPath) readFileCache.delete(key);
+  }
+}
+
+function recordReadFileCache(cacheKey, entry) {
+  if (readFileCache.has(cacheKey)) readFileCache.delete(cacheKey);
+  readFileCache.set(cacheKey, entry);
+  while (readFileCache.size > READ_FILE_CACHE_MAX_ENTRIES) {
+    const oldest = readFileCache.keys().next().value;
+    readFileCache.delete(oldest);
+  }
+}
 
 function sha256Text(text) {
   return crypto.createHash("sha256").update(String(text ?? ""), "utf8").digest("hex");
@@ -403,12 +430,14 @@ const WRITE_ANNOTATIONS = {
 
 const DEFAULT_READ_FILE_MAX_CHARS = 8_000;
 const RANGE_READ_FILE_MAX_CHARS = 16_000;
-const DEFAULT_BATCH_READ_MAX_CHARS = 10_000;
-const MAX_BATCH_READ_MAX_CHARS = 20_000;
-const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 3_000;
-const DEFAULT_SEARCH_MAX_RESULTS = 15;
-const MAX_SEARCH_LINE_CHARS = 180;
-const MAX_SEARCH_TOTAL_CHARS = 8_000;
+const DEFAULT_BATCH_READ_MAX_CHARS = 7_000;
+const MAX_BATCH_READ_MAX_CHARS = 14_000;
+const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 2_500;
+const DEFAULT_BATCH_UNRANGED_MAX_LINES = 120;
+const DEFAULT_SEARCH_MAX_RESULTS = 12;
+const MAX_SEARCH_MAX_RESULTS = 60;
+const MAX_SEARCH_LINE_CHARS = 160;
+const MAX_SEARCH_TOTAL_CHARS = 5_000;
 
 function resolveRealPathBestEffort(p) {
   let cur = path.resolve(p);
@@ -441,7 +470,11 @@ function clipSearchLine(line) {
 function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.") {
   if (!lines.length) return emptyMsg;
   const shown = lines.slice(0, maxResults).map(clipSearchLine);
-  const extra = lines.length > maxResults ? `\n... (${lines.length - maxResults} more matches; narrow query or raise max_results)` : "";
+  let extra = "";
+  if (lines.length > maxResults) {
+    const fileSet = new Set(lines.map((l) => String(l).split(":")[0]).filter(Boolean));
+    extra = `\n... [还有 ${lines.length - maxResults} 条命中未显示（分布于 ${fileSet.size} 个文件）；请缩小 directory、增加 name_pattern 或细化 content_query]`;
+  }
   return truncateText(shown.join("\n") + extra, MAX_SEARCH_TOTAL_CHARS);
 }
 
@@ -463,7 +496,10 @@ export function registerFileTools(server) {
         const fullPath = resolvePath(inputPath);
         if (!isDistilledLogPath(fullPath)) assertPathAllowed(fullPath);
 
-        const content = await fs.readFile(fullPath, "utf8");
+        const [stat, content] = await Promise.all([
+          fs.stat(fullPath),
+          fs.readFile(fullPath, "utf8"),
+        ]);
         const lines = content.split("\n");
         let start = start_line ? Math.max(1, start_line) : 1;
         let end = end_line ? Math.min(lines.length, end_line) : lines.length;
@@ -475,6 +511,43 @@ export function registerFileTools(server) {
         if (start > end && lines.length > 0) {
           return textResult(`No lines in range ${start}-${end} (file has ${lines.length} lines).`);
         }
+
+        const caller = currentCaller();
+        const callerKey = caller?.clientId || caller?.clientName || "default";
+        const contentHash = sha256Text(content);
+        const cacheKey = `${callerKey}|${fullPath}|${start}|${end}|${tail_lines || ""}|${filter || ""}|${context_lines ?? 2}`;
+        const nowMs = Date.now();
+        if (process.env.MAC_MCP_DISABLE_READ_STUB !== "1") {
+          const cached = readFileCache.get(cacheKey);
+          if (
+            cached &&
+            nowMs - cached.ts <= READ_FILE_CACHE_TTL_MS &&
+            cached.mtimeMs === stat.mtimeMs &&
+            cached.size === stat.size &&
+            cached.contentHash === contentHash &&
+            cached.outputChars >= READ_FILE_STUB_MIN_CHARS
+          ) {
+            cached.ts = nowMs;
+            return textResult(
+              `[Unchanged since last read] ${fullPath} (lines ${start}-${end} of ${lines.length}, ${cached.outputChars} chars, mtime=${new Date(stat.mtimeMs).toISOString()}). Content is already in conversation history; no re-send needed. Pass a different start_line/end_line or filter to read another section.`,
+            );
+          }
+        }
+
+        const finishRead = (outText) => {
+          if (outText.length >= READ_FILE_STUB_MIN_CHARS) {
+            recordReadFileCache(cacheKey, {
+              fullPath,
+              mtimeMs: stat.mtimeMs,
+              size: stat.size,
+              contentHash,
+              totalLines: lines.length,
+              outputChars: outText.length,
+              ts: nowMs,
+            });
+          }
+          return textResult(outText);
+        };
 
         if (filter) {
           let re;
@@ -507,8 +580,8 @@ export function registerFileTools(server) {
           }
           const header = `File: ${fullPath} (${hitIndices.length} filter hit(s) in lines ${start}-${end} of ${lines.length})\n\n`;
           const fullOut = header + outLines.join("\n");
-          if (fullOut.length <= RANGE_READ_FILE_MAX_CHARS) return textResult(fullOut);
-          return textResult(
+          if (fullOut.length <= RANGE_READ_FILE_MAX_CHARS) return finishRead(fullOut);
+          return finishRead(
             `${fullOut.slice(0, RANGE_READ_FILE_MAX_CHARS)}\n\n...[truncated ${fullOut.length - RANGE_READ_FILE_MAX_CHARS} chars; narrow filter or pass start_line/end_line]`,
           );
         }
@@ -521,7 +594,7 @@ export function registerFileTools(server) {
           const symbols = extractOutlineSymbols(content, fullPath, 60);
           if (symbols.length >= 3) {
             const headSlice = lines.slice(0, 30).map((line, i) => `${i + 1}: ${line}`).join("\n");
-            return textResult(
+            return finishRead(
               `File: ${fullPath} (${lines.length} lines — large unranged read auto-summarized to save tokens)\n\n` +
               `--- Top 30 lines ---\n${headSlice}\n\n` +
               `--- Outline (${symbols.length} symbols) ---\n${symbols.join("\n")}\n\n` +
@@ -534,9 +607,9 @@ export function registerFileTools(server) {
         const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
         const cap = hasExplicitRange ? RANGE_READ_FILE_MAX_CHARS : DEFAULT_READ_FILE_MAX_CHARS;
         const fullOut = header + numbered;
-        if (fullOut.length <= cap) return textResult(fullOut);
+        if (fullOut.length <= cap) return finishRead(fullOut);
         const omitted = fullOut.length - cap;
-        return textResult(
+        return finishRead(
           `${fullOut.slice(0, cap)}\n\n...[truncated ${omitted} chars (${lines.length} lines). Pass start_line/end_line, tail_lines, or filter.]`,
         );
       } catch (err) {
@@ -547,7 +620,7 @@ export function registerFileTools(server) {
 
   server.tool(
     "write_file",
-    "Create or overwrite a local file (auto-creates parent dirs and snapshot).",
+    "Create or overwrite a local file (auto-creates parent dirs and snapshot). Read existing files first before overwriting.",
     {
       path: z.string().describe("Target file path"),
       content: z.string().describe("Text content"),
@@ -569,6 +642,7 @@ export function registerFileTools(server) {
         } else {
           await fs.writeFile(fullPath, content, "utf8");
         }
+        invalidateReadFileCache(fullPath);
         const bytes = Buffer.byteLength(content, "utf8");
         return textResult(
           `${append ? "Appended" : "Wrote"} ${bytes} bytes to ${fullPath}`,
@@ -581,7 +655,7 @@ export function registerFileTools(server) {
 
   server.tool(
     "edit_file",
-    "Atomically edit one or more files in a SINGLE call. Prefer `edits: [{ path?, old_text, new_text, replace_all? }]`; validates all matches before writing and auto-snapshots every touched file.",
+    "Atomically edit one or more files in a SINGLE call. ALWAYS read target line range first so old_text matches verbatim. Prefer `edits: [{ path?, old_text, new_text, replace_all? }]`; validates all matches before writing and auto-snapshots every touched file.",
     {
       path: z.string().optional().describe("Default file path"),
       old_text: z.string().min(1).optional().describe("Single-edit find text"),
@@ -696,6 +770,7 @@ export function registerFileTools(server) {
             toolEvents.emit("file_snapshot", { path: fullPath, snapshot: snap, tool: "edit_file" });
           }
           await fs.writeFile(fullPath, entry.current, "utf8");
+          invalidateReadFileCache(fullPath);
           writtenHashes.set(fullPath, sha256Text(entry.current));
           summaries.push(
             `${fullPath} (${entry.replacements} replacement${entry.replacements > 1 ? "s" : ""}; ${(entry.matchNotes || []).join(", ")})`,
@@ -755,12 +830,12 @@ export function registerFileTools(server) {
 
   server.tool(
     "search_files",
-    "Search files by filename glob or text/regex content (30 hits, 8k cap; auto-excludes lock/minified/build files).",
+    "Search files by filename glob or text/regex content (default 12 hits, max 60, 5k cap; auto-excludes lock/minified/build files).",
     {
       directory: z.string().describe("Root directory"),
       name_pattern: z.string().optional().describe("Filename glob (e.g. '*.ts')"),
       content_query: z.string().optional().describe("Content text or regex"),
-      max_results: z.number().int().min(1).max(200).optional().default(DEFAULT_SEARCH_MAX_RESULTS),
+      max_results: z.number().int().min(1).max(MAX_SEARCH_MAX_RESULTS).optional().default(DEFAULT_SEARCH_MAX_RESULTS),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ directory, name_pattern, content_query, max_results }) => {
@@ -775,7 +850,7 @@ export function registerFileTools(server) {
         if (content_query) {
           const rgBin = findRipgrepBinary();
           if (rgBin) {
-            const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "30"];
+            const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "8"];
             for (const g of SEARCH_EXCLUDED_GLOBS) rgArgs.push("--glob", g);
             if (name_pattern) rgArgs.push("--glob", name_pattern);
             rgArgs.push("--", content_query, fullDir);
@@ -922,7 +997,7 @@ export function registerFileTools(server) {
         }
         const fullDir = directory ? resolvePath(directory) : getEffectiveWorkspaceDir(undefined);
         assertPathAllowed(fullDir);
-        const limit = max_results ?? maxResults ?? 30;
+        const limit = Math.min(max_results ?? maxResults ?? 20, 40);
 
         const collected =
           (await collectSymbolMatchesRg(fullDir, name)) ||
@@ -930,9 +1005,12 @@ export function registerFileTools(server) {
         const ranked = rankSymbolMatches(collected.matches, name);
         const shown = ranked.slice(0, limit);
 
-        // Attach +-2 lines of context, reading each shown file once.
+        // Attach +-2 lines of context, reading each shown file once, within an 8k char budget.
+        const MAX_SYMBOL_REFS_CHARS = 8_000;
         const fileLines = new Map();
         const results = [];
+        let approxChars = 240;
+        let budgetTruncated = false;
         for (const match of shown) {
           if (!fileLines.has(match.file)) {
             const content = await fs.readFile(match.file, "utf8").catch(() => "");
@@ -943,34 +1021,39 @@ export function registerFileTools(server) {
           for (let ln = Math.max(1, match.line - 2); ln <= Math.min(lines.length, match.line + 2); ln += 1) {
             context.push({
               line: ln,
-              text: truncateSymbolLine(lines[ln - 1] ?? ""),
+              text: truncateSymbolLine(lines[ln - 1] ?? "", 140),
               is_match: ln === match.line,
             });
           }
-          results.push({
+          const entry = {
             file: match.file,
             line: match.line,
             kind: match.kind,
-            text: truncateSymbolLine(match.text),
+            text: truncateSymbolLine(match.text, 140),
             context,
-          });
+          };
+          const entrySize = JSON.stringify(entry).length + 2;
+          if (results.length > 0 && approxChars + entrySize > MAX_SYMBOL_REFS_CHARS) {
+            budgetTruncated = true;
+            break;
+          }
+          approxChars += entrySize;
+          results.push(entry);
         }
 
+        const isTruncated = collected.capped || ranked.length > results.length || budgetTruncated;
         return textResult(
-          JSON.stringify(
-            {
-              ok: true,
-              symbol: name,
-              directory: fullDir,
-              total: ranked.length,
-              returned: results.length,
-              truncated: collected.capped || ranked.length > results.length,
-              definitions: ranked.filter((m) => m.kind === "definition").length,
-              results,
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            ok: true,
+            symbol: name,
+            directory: fullDir,
+            total: ranked.length,
+            returned: results.length,
+            truncated: isTruncated,
+            ...(isTruncated ? { hint: "Narrow directory or pass smaller max_results to inspect specific files." } : {}),
+            definitions: ranked.filter((m) => m.kind === "definition").length,
+            results,
+          }),
         );
       } catch (err) {
         return textResult(`Error finding symbol refs: ${err.message}`, true);
@@ -1004,6 +1087,7 @@ export function registerFileTools(server) {
         }
 
         const restored = await rollbackFileSnapshot(fullPath, snapshot_id || null);
+        invalidateReadFileCache(fullPath);
         return textResult(
           `Rolled back ${fullPath} to snapshot ${restored.id} (created at ${restored.createdAt}).`,
         );
@@ -1045,7 +1129,7 @@ export function registerFileTools(server) {
 
   server.tool(
     "batch_read_files",
-    "Read up to 20 files in one call (pass start_line/end_line on large files; default 10k, max 20k chars).",
+    "Read up to 20 files in one call (pass start_line/end_line on files >120 lines; default 7k, max 14k chars).",
     {
       files: z
         .array(
@@ -1090,21 +1174,33 @@ export function registerFileTools(server) {
           const content = await fs.readFile(fullPath, "utf8");
           const lines = content.split("\n");
           const hasRange = Boolean(item.start_line || item.end_line);
-          // Token guard: large (>260 lines) unranged files in a batch return header +
-          // outline instead of eating the whole 10k char budget and starving sibling files.
-          if (!hasRange && lines.length > 260) {
-            const symbols = extractOutlineSymbols(content, fullPath, 45);
+          // Token guard: unranged files >120 lines return header + outline (or first 120 lines)
+          // with explicit read_file continuation coordinates so sibling files are never starved.
+          if (!hasRange && lines.length > DEFAULT_BATCH_UNRANGED_MAX_LINES) {
+            const symbols = extractOutlineSymbols(content, fullPath, 35);
             if (symbols.length >= 3) {
-              const head = lines.slice(0, 20).map((line, i) => `${i + 1}: ${line}`).join("\n");
+              const head = lines.slice(0, 40).map((line, i) => `${i + 1}: ${line}`).join("\n");
               rawEntries.push({
+                path: fullPath,
+                totalLines: lines.length,
                 body:
                   `=== File: ${fullPath} (${lines.length} lines — outline-first to save tokens) ===\n` +
                   `${head}\n--- Outline (${symbols.length} symbols) ---\n${symbols.join("\n")}\n` +
-                  `[Pass start_line/end_line to read target sections.]`,
+                  `[已截断：仅显示 L1-L40 + 大纲 / 共 ${lines.length} 行；用 read_file(path="${fullPath}", start_line=41, end_line=${Math.min(lines.length, 160)}) 续读]`,
                 ranged: false,
               });
               continue;
             }
+            const headLines = lines.slice(0, DEFAULT_BATCH_UNRANGED_MAX_LINES).map((line, i) => `${i + 1}: ${line}`).join("\n");
+            rawEntries.push({
+              path: fullPath,
+              totalLines: lines.length,
+              body:
+                `=== File: ${fullPath} (lines 1-${DEFAULT_BATCH_UNRANGED_MAX_LINES} of ${lines.length}) ===\n${headLines}\n` +
+                `[已截断：仅显示 L1-L${DEFAULT_BATCH_UNRANGED_MAX_LINES} / 共 ${lines.length} 行；用 read_file(path="${fullPath}", start_line=${DEFAULT_BATCH_UNRANGED_MAX_LINES + 1}, end_line=${Math.min(lines.length, DEFAULT_BATCH_UNRANGED_MAX_LINES * 2)}) 续读]`,
+              ranged: false,
+            });
+            continue;
           }
 
           const start = item.start_line ? Math.max(1, item.start_line) : 1;
@@ -1144,7 +1240,8 @@ export function registerFileTools(server) {
         let cut = cap;
         const lastNl = entry.body.lastIndexOf("\n", cap);
         if (lastNl > cap * 0.7) cut = lastNl;
-        return `${entry.body.slice(0, cut)}\n...[truncated +${entry.body.length - cut} chars; pass start_line/end_line for targeted lines]`;
+        const pathHint = entry.path ? `path="${entry.path}", ` : "";
+        return `${entry.body.slice(0, cut)}\n...[已截断 +${entry.body.length - cut} chars；用 read_file(${pathHint}start_line=..., end_line=...) 续读]`;
       });
       return textResult(sections.join("\n\n"));
     },
@@ -1180,9 +1277,11 @@ export function registerFileTools(server) {
           }
         }
 
+        const effectiveDepth = Math.min(max_depth ?? 4, 6);
+        const effectiveEntries = Math.min(max_entries ?? 200, 300);
         if (source === "walk") {
           async function walk(dir, depth) {
-            if (depth > max_depth || relFiles.length >= max_entries * 4) return;
+            if (depth > effectiveDepth || relFiles.length >= effectiveEntries * 4) return;
             const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
             for (const ent of entries) {
               if (!include_hidden && ent.name.startsWith(".")) continue;
@@ -1198,10 +1297,11 @@ export function registerFileTools(server) {
           await walk(fullDir, 0);
         }
 
-        const { lines, truncated } = buildIndentedTree(relFiles, { maxDepth: max_depth, maxEntries: max_entries });
-        const header = `Project Tree: ${fullDir} (${relFiles.length} files, source: ${source})`;
-        const footer = truncated ? `\n... (truncated at ${max_entries} entries; increase max_entries or narrow directory)` : "";
-        return textResult(truncateText(`${header}\n\n${lines.join("\n") || "(empty)"}${footer}`));
+        const { lines, truncated } = buildIndentedTree(relFiles, { maxDepth: effectiveDepth, maxEntries: effectiveEntries });
+        const header = `Project Tree: ${fullDir} (${relFiles.length} files, depth<=${effectiveDepth}, source: ${source})`;
+        const footer = truncated ? `\n... [truncated at ${effectiveEntries} entries; pass a narrower directory or lower max_depth]` : "";
+        const fullTree = `${header}\n\n${lines.join("\n") || "(empty)"}${footer}`;
+        return textResult(truncateText(fullTree, 6_000));
       } catch (err) {
         return textResult(`Error building project tree: ${err.message}`, true);
       }
@@ -1222,11 +1322,15 @@ export function registerFileTools(server) {
         assertPathAllowed(fullPath);
         const content = await fs.readFile(fullPath, "utf8");
         const totalLines = content.split("\n").length;
-        const symbols = extractOutlineSymbols(content, fullPath, max_symbols);
-        const header = `Outline: ${fullPath} (${totalLines} lines, ${symbols.length} symbols)`;
+        const effectiveMaxSymbols = Math.min(max_symbols ?? 120, 200);
+        const symbols = extractOutlineSymbols(content, fullPath, effectiveMaxSymbols + 1);
+        const hitCap = symbols.length > effectiveMaxSymbols;
+        const shown = hitCap ? symbols.slice(0, effectiveMaxSymbols) : symbols;
+        const header = `Outline: ${fullPath} (${totalLines} lines, ${shown.length}${hitCap ? "+" : ""} symbols)`;
+        const footer = hitCap ? `\n... [capped at ${effectiveMaxSymbols} symbols; use search_files or read_file(start_line/end_line)]` : "";
         return textResult(
-          symbols.length
-            ? `${header}\n\n${symbols.join("\n")}`
+          shown.length
+            ? truncateText(`${header}\n\n${shown.join("\n")}${footer}`, 8_000)
             : `${header}\n\n(No top-level symbols matched; use read_file directly.)`,
         );
       } catch (err) {
@@ -1332,6 +1436,7 @@ export function registerFileTools(server) {
           timeout: 15_000,
           maxBuffer: 4 * 1024 * 1024,
         });
+        for (const { abs } of resolvedTargets) invalidateReadFileCache(abs);
 
         let verify = null;
         if (verify_cmd) {
@@ -1498,7 +1603,11 @@ export function registerFileTools(server) {
             workspace: ws,
             checked: targets.length,
             total: diagnostics.length,
-            diagnostics: diagnostics.slice(0, 25),
+            truncated: diagnostics.length > 25,
+            diagnostics: diagnostics.slice(0, 25).map((d) => ({
+              ...d,
+              message: String(d.message || "").slice(0, 240),
+            })),
             skipped,
           }),
         );

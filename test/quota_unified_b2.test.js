@@ -101,7 +101,12 @@ try {
 
     const disabled = applyErrorTransition(lastGood, "channel_disabled");
     assert.equal(disabled.status, "disabled");
-    assert.deepEqual(disabled.windows, [], "disabled channel must clear numbers");
+    assert.equal(disabled.stale, true);
+    assert.equal(disabled.windows.length, 1, "disabled channel preserves last-good numbers");
+    assert.equal(disabled.updatedAt, lastGood.updatedAt, "disabled channel preserves last-good updatedAt");
+    const disabledFresh = applyErrorTransition(null, "channel_disabled");
+    assert.equal(disabledFresh.status, "disabled");
+    assert.deepEqual(disabledFresh.windows, [], "never-synced disabled channel has empty windows");
   }
 
   // ===== 3. ADAPTER SKELETON: THROTTLE, RATE_LIMIT BACKOFF, CLI ALLOWLIST, UNOFFICIAL SWITCH, LOG/CACHE REDACTION =====
@@ -305,6 +310,15 @@ try {
       assert.equal(provs.ok, true);
       assert.ok(Array.isArray(provs.unifiedRecords));
       assert.ok(provs.unifiedRecords.some((r) => r.providerId === "deepseek" && r.windows[0]?.remaining === 42.5));
+
+      // Per-account unofficial toggle (global all:true is intentionally removed)
+      const acctOn = defaultQuotaEngine.setChannelEnabled("anthropic", true, "b2-a1");
+      assert.equal(acctOn.anyEnabled, true);
+      assert.equal(defaultQuotaEngine.isChannelEnabled("anthropic", "b2-a1"), true);
+      assert.equal(defaultQuotaEngine.isChannelEnabled("anthropic", "b2-a2"), false);
+      const acctOff = defaultQuotaEngine.setChannelEnabled("anthropic", false, "b2-a1");
+      assert.equal(defaultQuotaEngine.isChannelEnabled("anthropic", "b2-a1"), false);
+      assert.equal(acctOff.anyEnabled, false);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

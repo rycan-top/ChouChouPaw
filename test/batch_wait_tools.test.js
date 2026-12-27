@@ -27,7 +27,7 @@ const mockHandlers = new Map([
     }
     return { content: [{ type: "text", text: JSON.stringify({ ok: true, task_id, status: "completed", result: "all done" }) }] };
   }],
-  ["shell_job_status", async ({ job_id }) => ({
+  ["read_shell_job", async ({ job_id }) => ({
     content: [{ type: "text", text: JSON.stringify({ ok: true, job_id, status: "running", running: true }) }],
   })],
 ]);
@@ -102,8 +102,10 @@ const timeoutRes = await waitForTask({
 });
 const timeoutJson = JSON.parse(timeoutRes.content[0].text);
 assert.equal(timeoutJson.kind, "shell");
+assert.equal(timeoutJson.status_tool, "read_shell_job");
 assert.equal(timeoutJson.timed_out, true);
-assert.equal(timeoutJson.ok, false);
+assert.equal(timeoutJson.ok, true, "still-running wait timeout should not be treated as tool failure");
+assert.ok(timeoutJson.next_hint, "timeout response should guide caller to continue waiting");
 
 // 6. Real McpServer registration check (registered internally without breaking frozen facade)
 const realServer = createMacMcpServer("all");

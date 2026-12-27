@@ -442,8 +442,8 @@
     } catch {}
   }
   pingBackground();
-  setInterval(pingBackground, 2000);
-  // Fast 700ms watcher so flipping generating true->false or URL /app/<id> changes immediately notify & fetch title
+  setInterval(pingBackground, 5000);
+  // Watcher so flipping generating true->false or URL /app/<id> changes immediately notify & fetch title
   setInterval(() => {
     try {
       const g = isGenerating();
@@ -463,5 +463,5 @@
         pingBackground();
       }
     } catch {}
-  }, 700);
+  }, 1500);
 })();

@@ -71,6 +71,36 @@ extension AppDelegate {
         }
     }
 
+    @objc func openMicrophoneSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func openSpeechRecognitionSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func ensureSpeechBridgeManager() -> SpeechBridgeManager {
+        if let existing = speechBridgeManager {
+            return existing
+        }
+        let mgr = SpeechBridgeManager { [weak self] payload in
+            guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let wv = self.webView else { return }
+                guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+                      let jsonStr = String(data: data, encoding: .utf8) else { return }
+                let js = "window.__gcSpeechBridgeEvent && window.__gcSpeechBridgeEvent(\(jsonStr));"
+                wv.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+        speechBridgeManager = mgr
+        return mgr
+    }
+
     @objc func openOnboardingWizardAction() {
         showPanel()
         webView?.evaluateJavaScript("window.__openOnboardingWizard && window.__openOnboardingWizard();", completionHandler: nil)

@@ -245,7 +245,7 @@ try {
   assert.equal(watchedStatus.job.result_source, "output_file_watch");
   assert.ok(watchedStatus.job.result_markdown.includes("Everything looks clean"));
 
-  // 3c. Gemini Web mode (Chrome Extension heartbeat online -> auto routes to gemini_web -> poll claims -> complete writes output)
+  // 3c. Gemini Web mode (explicit gemini_web -> poll claims -> complete writes output)
   const pollEmpty = pollNextWebBridgeJob({ tab_url: "https://gemini.google.com/app", extension_version: "1.0.0" });
   assert.equal(pollEmpty.ok, true);
   assert.equal(pollEmpty.job, null);
@@ -256,7 +256,7 @@ try {
     prompt: "Deep visual review of mockup.png",
     files: [sampleSrc],
     images: [sampleImg],
-    target: "auto",
+    target: "gemini_web",
     workspace_dir: sampleRepo,
     output_file: webOut,
   });

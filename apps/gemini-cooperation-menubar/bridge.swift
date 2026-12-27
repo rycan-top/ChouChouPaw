@@ -28,6 +28,34 @@ extension AppDelegate {
             return
         }
 
+        if message.name == "speechBridge" {
+            let body = message.body as? [String: Any] ?? [:]
+            let action = (body["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == "open_settings" {
+                let target = (body["target"] as? String ?? "microphone").lowercased()
+                DispatchQueue.main.async { [weak self] in
+                    if target == "speech" {
+                        self?.openSpeechRecognitionSettings()
+                    } else {
+                        self?.openMicrophoneSettings()
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let mgr = self.ensureSpeechBridgeManager()
+                if action == "start" {
+                    let locale = (body["locale"] as? String) ?? "zh-CN"
+                    let silenceMs = (body["silenceTimeoutMs"] as? Int) ?? 3500
+                    mgr.start(localeId: locale, silenceTimeoutMs: silenceMs)
+                } else if action == "stop" {
+                    mgr.stop(reason: "user_stop")
+                }
+            }
+            return
+        }
+
         if message.name == "getPermissionsStatus" {
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""
@@ -345,13 +373,31 @@ extension AppDelegate {
                 replyNotifySkipFrontmost = skipFront
                 UserDefaults.standard.set(skipFront, forKey: "replyNotifySkipFrontmost")
             }
-            if let lsEnabled = body["longSessionRemindEnabled"] as? Bool {
+            let incomingLsEnabled = body["longSessionRemindEnabled"] as? Bool
+            let incomingLsTurnsRaw = body["longSessionTurnThreshold"] as? Int
+            let incomingLsTurns = (incomingLsTurnsRaw != nil && incomingLsTurnsRaw! >= 5 && incomingLsTurnsRaw! <= 200) ? incomingLsTurnsRaw : nil
+            if let lsEnabled = incomingLsEnabled {
                 UserDefaults.standard.set(lsEnabled, forKey: "longSessionRemindEnabled")
-                monitorQueue.async { [weak self] in self?.longSessionRemindEnabled = lsEnabled }
             }
-            if let lsTurns = body["longSessionTurnThreshold"] as? Int, lsTurns >= 5, lsTurns <= 200 {
+            if let lsTurns = incomingLsTurns {
                 UserDefaults.standard.set(lsTurns, forKey: "longSessionTurnThreshold")
-                monitorQueue.async { [weak self] in self?.longSessionTurnThreshold = lsTurns }
+            }
+            monitorQueue.async { [weak self] in
+                guard let self else { return }
+                var shouldReevaluate = false
+                if let lsEnabled = incomingLsEnabled {
+                    if lsEnabled && !self.longSessionRemindEnabled {
+                        shouldReevaluate = true
+                    }
+                    self.longSessionRemindEnabled = lsEnabled
+                }
+                if let lsTurns = incomingLsTurns {
+                    if lsTurns != self.longSessionTurnThreshold {
+                        shouldReevaluate = true
+                    }
+                    self.longSessionTurnThreshold = lsTurns
+                }
+                self.pushCurrentSessionTurnSnapshot(evaluateAlert: shouldReevaluate)
             }
             return
         }
@@ -379,18 +425,21 @@ extension AppDelegate {
             monitorQueue.async { [weak self] in
                 guard let self else { return }
                 if !key.isEmpty {
-                    self.sessionTurnCounts[key] = 0
+                    self.sessionTurnCounts.removeValue(forKey: key)
+                    self.sessionTurnUpdatedAt.removeValue(forKey: key)
                     self.mutedLongSessionBuckets.remove(key)
                     self.snoozedLongSessionExtraTurns.removeValue(forKey: key)
                 }
                 if !self.activeSessionBucketKey.isEmpty {
-                    self.sessionTurnCounts[self.activeSessionBucketKey] = 0
+                    self.sessionTurnCounts.removeValue(forKey: self.activeSessionBucketKey)
+                    self.sessionTurnUpdatedAt.removeValue(forKey: self.activeSessionBucketKey)
                     self.mutedLongSessionBuckets.remove(self.activeSessionBucketKey)
                     self.snoozedLongSessionExtraTurns.removeValue(forKey: self.activeSessionBucketKey)
                 }
                 self.pendingGenericTurns = 0
                 self.lastNotifiedLongSessionBucket = ""
                 self.lastNotifiedLongSessionTurns = 0
+                self.savePersistedSessionTurnCounts()
             }
             return
         }
@@ -488,6 +537,20 @@ extension AppDelegate {
                 guard let self else { return }
                 self.syncMuseAppQuota(silentOnly: silentOnly, accountId: accountId) { outcome in
                     self.sendNativeBridgeResult(callbackName: "__onNativeMuseQuotaResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
+        if message.name == "syncWorkBuddyAppQuota" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let silentOnly = body["silentOnly"] as? Bool ?? false
+            let accountId = body["accountId"] as? String ?? ""
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.syncWorkBuddyAppQuota(silentOnly: silentOnly, accountId: accountId) { outcome in
+                    self.sendNativeBridgeResult(callbackName: "__onNativeWorkBuddyQuotaResult", reqId: reqId, payload: outcome)
                 }
             }
             return

@@ -529,6 +529,28 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
       }
     }
 
+    let handoffExcerpt = "";
+    if (wsDir && fs.existsSync(path.join(wsDir, "HANDOFF.md"))) {
+      try {
+        const rawHandoff = fs.readFileSync(path.join(wsDir, "HANDOFF.md"), "utf8");
+        const pickSection = (heading) => {
+          const rx = new RegExp(`^##\\s+${heading}\\s*\\n([\\s\\S]*?)(?=^##\\s+|<!--|$)`, "m");
+          const m = rawHandoff.match(rx);
+          return m ? m[1].trim().replace(/\n{2,}/g, "\n") : "";
+        };
+        const goal = pickSection("Goal").slice(0, 220);
+        const inProg = pickSection("In Progress").slice(0, 180);
+        const nextSteps = pickSection("Next Steps").slice(0, 280);
+        const hParts = [];
+        if (goal) hParts.push(`  - 目标：${goal.replace(/\s+/g, " ")}`);
+        if (inProg && inProg !== "- (none)") hParts.push(`  - 进行中：${inProg.replace(/\s+/g, " ")}`);
+        if (nextSteps && nextSteps !== "- (none)") hParts.push(`  - 下一步：${nextSteps.replace(/\s+/g, " ")}`);
+        if (hParts.length) handoffExcerpt = hParts.join("\n");
+      } catch {
+        // non-fatal
+      }
+    }
+
     const lines = [`[续接历史会话：${effectiveTitle}]`];
     const convSummary = String(conv?.summary || "").trim().replace(/\s+/g, " ");
     if (convSummary) {
@@ -537,6 +559,10 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     const convNotes = String(conv?.notes || "").trim().replace(/\s+/g, " ");
     if (convNotes) {
       lines.push(`- 备注：${convNotes.length > 180 ? convNotes.slice(0, 180) + "…" : convNotes}`);
+    }
+    if (handoffExcerpt) {
+      lines.push("- 工作区 HANDOFF.md 进度：");
+      lines.push(handoffExcerpt);
     }
     if (recentPrompts.length > 0) {
       lines.push("- 最近核心提问：");
@@ -557,6 +583,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
         gitCommits.forEach((c) => lines.push(`    - ${c}`));
       }
     }
+    lines.push("- 续接说明：请结合以上上下文（如有需要可调用 read_handoff 读完整进度）直接继续，无需重复探索已有代码。");
 
     const shortTitle = effectiveTitle.length > 16 ? effectiveTitle.slice(0, 16) + "…" : effectiveTitle;
     sendJson(res, 200, {

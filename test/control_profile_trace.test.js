@@ -241,7 +241,7 @@ try {
     });
     assert.equal(mcpRes.status, 200);
     const listDefaultPayload = parseSseOrJson(await mcpRes.text());
-    assert.equal(listDefaultPayload.result?.tools?.length, 16, "HTTP /mcp defaults to coding (16 tools in local non-frozen mode)");
+    assert.equal(listDefaultPayload.result?.tools?.length, 18, "HTTP /mcp defaults to coding (18 tools in local non-frozen mode)");
 
     // Stateless HTTP switch_tool_profile must retain the switched profile in server memory across requests
     const swRes = await fetch(`http://127.0.0.1:${port}/mcp`, {

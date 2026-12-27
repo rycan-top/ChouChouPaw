@@ -129,12 +129,16 @@ try {
   assert.ok(html1.includes("markHotNotesSeen(getHotSig(hotRes))"), "Viewing hot notes must mark them seen and clear indicator dots");
   assert.ok(html1.includes('title: "发现可用热更新"'), "Hot update dialog title must not include a version number");
 
-  // Case 5: Top-bar update button, fast hot-update SSE/focus sync, cached status, and menubar popover update button
-  assert.ok(html1.includes('id="btnHeaderCheckUpdate"'), "Main top header must include #btnHeaderCheckUpdate button");
-  assert.ok(html1.includes('id="headerUpdateDot"'), "Main top header update button must include #headerUpdateDot");
+  // Case 5: No redundant top-bar update pill in main header; fast hot-update SSE/focus sync, cached status, and menubar popover update button + blue dot
+  assert.equal(html1.includes('id="btnHeaderCheckUpdate"'), false, "Main top header must NOT include redundant #btnHeaderCheckUpdate button");
+  assert.equal(html1.includes('id="headerUpdateDot"'), false, "Main top header must NOT include #headerUpdateDot");
   assert.ok(html1.includes('es.addEventListener("update_available"'), "Client SSE must listen for server update_available pushes");
   assert.ok(html1.includes("async function checkHotUpdateFast("), "Client must expose fast hot-update checker");
-  assert.ok(html1.includes('window.addEventListener("focus", onPageWakeCheckUpdates)'), "Window focus must trigger fast hot-update check");
+  assert.ok(
+    html1.includes('window.addEventListener("focus", onPageWakeCheckUpdates)') ||
+      (html1.includes("window.__gcOnPageWakeCheckUpdates?.()") && html1.includes('window.addEventListener("focus"')),
+    "Window focus must trigger fast hot-update check",
+  );
 
   // Verify getCachedUpdateStatus reflects latest check & clears hot update immediately once disk meta matches
   const cachedAfterShell = getCachedUpdateStatus({ hotMetaPath });
@@ -163,6 +167,7 @@ try {
     "utf8",
   );
   assert.ok(popoverSwift.includes('symbol: "arrow.down.circle"'), "Menubar popover header must include update icon button");
+  assert.ok(popoverSwift.includes("updateBadgeDot"), "Menubar popover update icon button must include blue updateBadgeDot indicator");
   assert.ok(popoverSwift.includes("/api/cooperation/updates/status"), "Menubar popover must read cached update status");
   assert.ok(popoverSwift.includes("onCheckUpdates"), "Menubar popover must expose onCheckUpdates callback");
 

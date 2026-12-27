@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { resolveGit, homeDir, expandTilde } from "../platform.js";
+import { isGeminiAppInstalled, isQueueAutoForwardOn } from "./forward_channel.js";
 import { emitChange, getDb, getDefaultExportDir, listConversations, listFolders, listPrompts, nowIso, organizeConversation, upsertFolder, upsertPrompt } from "./db.js";
 
 const execFileAsync = promisify(execFile);
@@ -392,11 +393,27 @@ export function getAllSettings() {
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",
-    // Queue automation: auto-write HANDOFF & silent Verify Gate default ON.
+    // Queue automation: auto-write HANDOFF, silent Verify Gate & Gemini.app auto-delivery default ON.
     auto_write_handoff: map.auto_write_handoff !== "0",
     auto_verify_gate: map.auto_verify_gate !== "0",
+    auto_deliver_gemini_app: map.auto_deliver_gemini_app !== "0",
+    queue_auto_forward: isQueueAutoForwardOn((k, d) => (map[k] !== undefined ? map[k] : d)),
+    gemini_app_installed: isGeminiAppInstalled(),
     queue_automation_enabled: map.queue_automation_enabled !== "0",
     verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? 3) || 0)),
+    quota_refresh_interval_min: [0, 1, 3, 5, 10].includes(Number(map.quota_refresh_interval_min))
+      ? Number(map.quota_refresh_interval_min)
+      : 3,
+    // Seconds-based interval (30-3600, default 180); migrates legacy minute tiers.
+    quota_refresh_interval_sec: (() => {
+      const sec = Math.round(Number(map.quota_refresh_interval_sec));
+      if (Number.isFinite(sec) && sec >= 30 && sec <= 3600) return sec;
+      const min = Number(map.quota_refresh_interval_min);
+      return [1, 3, 5, 10].includes(min) ? min * 60 : 180;
+    })(),
+    quota_refresh_enabled: map.quota_refresh_enabled !== undefined
+      ? map.quota_refresh_enabled !== "0"
+      : Number(map.quota_refresh_interval_min) !== 0,
   };
 }
 

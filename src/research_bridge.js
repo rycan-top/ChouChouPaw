@@ -7,6 +7,7 @@ import path from "node:path";
 import { toolEvents } from "./audit.js";
 import { currentCaller, normalizeMcpCaller } from "./caller_context.js";
 import { addQueueItem, getSetting, updateQueueItem } from "./cooperation/db.js";
+import { isGeminiAppInstalled } from "./cooperation/forward_channel.js";
 import { getEffectiveWorkspaceDir } from "./tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "./utils.js";
 
@@ -434,14 +435,15 @@ export async function createResearchJob({
     cleanTarget === "gemini_web" || cleanTarget === "gemini_app"
       ? cleanTarget
       : preferredDefault;
+  const geminiAppInstalled = isGeminiAppInstalled();
   const resolvedTarget =
     effectiveChoice === "gemini_web"
       ? "gemini_web"
       : effectiveChoice === "gemini_app"
         ? "gemini_app"
-        : webStatus.online
-          ? "gemini_web"
-          : "gemini_app";
+        : geminiAppInstalled
+          ? "gemini_app"
+          : "gemini_web";
 
   const jobId = `rj_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
   const jobTitle = String(title || "").trim() || cleanPrompt.split("\n")[0].slice(0, 64);
@@ -680,7 +682,13 @@ export async function completeResearchJob(
 export function listResearchJobs({ limit = 20 } = {}) {
   const dir = getResearchDir();
   if (!fs.existsSync(dir)) {
-    return { ok: true, jobs: [], web_bridge: getWebBridgeStatus(), default_target: getDefaultResearchTarget() };
+    return {
+      ok: true,
+      jobs: [],
+      web_bridge: getWebBridgeStatus(),
+      default_target: getDefaultResearchTarget(),
+      gemini_app_installed: isGeminiAppInstalled(),
+    };
   }
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
   const items = [];
@@ -698,6 +706,7 @@ export function listResearchJobs({ limit = 20 } = {}) {
     jobs: items.slice(0, Math.max(1, Math.min(100, Number(limit) || 20))),
     web_bridge: getWebBridgeStatus(),
     default_target: getDefaultResearchTarget(),
+    gemini_app_installed: isGeminiAppInstalled(),
   };
 }
 

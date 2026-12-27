@@ -5,10 +5,12 @@ import path from "node:path";
 import {
   fetchWorkBuddyCredits,
   fetchQuota,
+  isWorkBuddyPoolExpired,
   parseWorkBuddySummary,
   parseWorkBuddyResources,
   setAccountSecret,
 } from "../src/cooperation/providers.js";
+import { defaultQuotaEngine } from "../src/cooperation/quota_model.js";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-wb-test-"));
 const prevDir = process.env.GC_PROVIDERS_DIR;
@@ -102,7 +104,9 @@ try {
   assert.ok(expiredRes.error.includes("过期") || expiredRes.error.includes("401"));
   assert.equal(JSON.stringify(expiredRes).includes(FAKE_TOKEN), false);
 
-  // 5. fetchQuota without token -> honest note, no fake credits
+  // 5. fetchQuota default OFF (opt-in) -> enable -> without token gives honest note, no fake credits
+  assert.equal(defaultQuotaEngine.isChannelEnabled("workbuddy"), false, "WorkBuddy unofficial channel must default to OFF");
+  defaultQuotaEngine.setChannelEnabled("workbuddy", true);
   const noTokSnap = await fetchQuota(
     { id: "workbuddy", name: "WorkBuddy AI", adapter: "manual", baseUrl: "" },
     { id: "wb-no-tok", label: "rycan.top@gmail.com", plan: "", authRef: "keychain:quota:wb-no-tok" },
@@ -126,7 +130,55 @@ try {
   assert.deepEqual(liveSnap.credits.breakdown, { plan: 100, addon: 0, reward: 250 });
   assert.equal(JSON.stringify(liveSnap).includes(FAKE_TOKEN), false);
 
-  console.log("workbuddy_credits.test.js PASS (6/6 checks)");
+  // 7. WorkBuddy panel sync: plan % + unexpired reward % both shown; expired reward pool hidden
+  const nowMs = Date.now();
+  const futureDate = new Date(nowMs + 7 * 86400_000).toISOString().slice(0, 10);
+  const pastDate = new Date(nowMs - 2 * 86400_000).toISOString().slice(0, 10);
+  assert.equal(isWorkBuddyPoolExpired(futureDate, nowMs), false);
+  assert.equal(isWorkBuddyPoolExpired(pastDate, nowMs), true);
+
+  const panelBothSnap = await fetchQuota(
+    { id: "workbuddy", name: "WorkBuddy", adapter: "local_auto", baseUrl: "" },
+    {
+      id: "wb-panel-both",
+      label: "微信已登录",
+      plan: "个人版",
+      workbuddySync: {
+        remaining: 330,
+        total: 400,
+        packages: [
+          { name: "套餐基础积分", pool: "plan", remaining: 80, total: 100, expiresAt: futureDate },
+          { name: "平台奖励积分", pool: "reward", remaining: 250, total: 300, expiresAt: futureDate },
+        ],
+      },
+    },
+  );
+  assert.equal(panelBothSnap.windows.length, 2, "unexpired reward pool must be shown alongside plan pool");
+  assert.equal(panelBothSnap.windows[0].pool, "plan");
+  assert.equal(panelBothSnap.windows[0].remainingPercent, 80);
+  assert.equal(panelBothSnap.windows[1].pool, "reward");
+  assert.equal(Math.round(panelBothSnap.windows[1].remainingPercent * 10) / 10, 83.3);
+
+  const panelExpiredRewardSnap = await fetchQuota(
+    { id: "workbuddy", name: "WorkBuddy", adapter: "local_auto", baseUrl: "" },
+    {
+      id: "wb-panel-expired-reward",
+      label: "微信已登录",
+      plan: "个人版",
+      workbuddySync: {
+        remaining: 80,
+        total: 100,
+        packages: [
+          { name: "套餐基础积分", pool: "plan", remaining: 80, total: 100, expiresAt: futureDate },
+          { name: "平台奖励积分", pool: "reward", remaining: 50, total: 300, expiresAt: pastDate },
+        ],
+      },
+    },
+  );
+  assert.equal(panelExpiredRewardSnap.windows.length, 1, "expired reward pool must be hidden");
+  assert.equal(panelExpiredRewardSnap.windows[0].pool, "plan");
+
+  console.log("workbuddy_credits.test.js PASS (7/7 checks)");
 } finally {
   if (prevDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDir;

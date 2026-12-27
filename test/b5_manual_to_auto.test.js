@@ -85,6 +85,8 @@ try {
   assert.equal(ccParsed.windows.length, 3);
 
   setAccountSecret("keychain:quota:cc-1", "cc_tok_redacted");
+  assert.equal(defaultQuotaEngine.isChannelEnabled("command-code"), false, "Command Code unofficial channel must default to OFF");
+  defaultQuotaEngine.setChannelEnabled("command-code", true);
   const ccSnap = await fetchQuota(
     { id: "command-code", name: "Command Code", adapter: "local_auto", baseUrl: "https://api.commandcode.ai" },
     { id: "cc-1", label: "dev", authRef: "keychain:quota:cc-1" },
@@ -111,6 +113,7 @@ try {
   const wsCache = readWindsurfCachedPlanInfo({ homeOverride: fakeHome, envOverride: {} });
   assert.equal(wsCache.plan, "Windsurf Pro");
   assert.equal(wsCache.windows.length, 2);
+  defaultQuotaEngine.setChannelEnabled("windsurf", true, "ws-1");
   let wsNetCalls = 0;
   const wsSnap = await fetchQuota(
     { id: "windsurf", name: "Windsurf", adapter: "local_auto", baseUrl: "" },

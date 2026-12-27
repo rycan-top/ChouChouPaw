@@ -11,7 +11,8 @@ import {
   discoverImportableKeyConfigs,
   importDiscoveredKeyConfigs,
 } from "../src/cooperation/account_discovery.js";
-import { loadProvidersConfig, saveProvidersConfig, hasAccountSecret } from "../src/cooperation/providers.js";
+import { loadProvidersConfig, saveProvidersConfig, hasAccountSecret, detectZCodeLocalMeta } from "../src/cooperation/providers.js";
+import { CLIENT_SCRIPT_PART } from "../src/cooperation/web_client_providers.js";
 
 function makeFakeJwt(payloadObj) {
   const h = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
@@ -311,7 +312,121 @@ try {
   assert.ok(impExpanded.some((x) => x.providerId === "xai" && x.keyLast4 === "4444"), "Should discover Grok CLI key");
   assert.ok(impExpanded.some((x) => x.providerId === "openrouter" && x.keyLast4 === "3333"), "Should discover OPENROUTER_API_KEY env var");
 
-  console.log("account_discovery.test.js PASS (9/9 checks)");
+  // Test 10: ZCode onboarding userId + zhipu-coding mapping + existingMatched on confirm
+  const SECRET_ZCODE_ENC = "zcode-os-encrypted-secret-blob-9876";
+  fs.mkdirSync(path.join(fakeHome, ".zcode", "v2"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, ".zcode", "v2", "setting.json"),
+    JSON.stringify({ providerFamilyDomain: "bigmodel", providerFamilyConnectionSelections: { bigmodel: { kind: "coding-plan" } } }),
+  );
+  fs.writeFileSync(
+    path.join(fakeHome, ".zcode", "v2", "onboarding-record.json"),
+    JSON.stringify({ version: 2, entries: [{ userId: "07c35d34-460e-49c1-83c4-f5c3c6bf8cc1" }] }),
+  );
+  fs.writeFileSync(
+    path.join(fakeHome, ".zcode", "v2", "credentials.json"),
+    JSON.stringify({ "oauth:zai_cn:access_token": SECRET_ZCODE_ENC, "oauth:linked_bigmodel": SECRET_ZCODE_ENC }),
+  );
+  const zcMeta = detectZCodeLocalMeta({ homeOverride: fakeHome, appsDirOverride: path.join(fakeHome, "Applications") });
+  assert.equal(zcMeta.loggedIn, true);
+  assert.equal(zcMeta.userId, "07c35d34-460e-49c1-83c4-f5c3c6bf8cc1");
+  assert.equal(zcMeta.uidLast4, "8cc1");
+
+  const discZcode = discoverLocalAccounts({
+    homeOverride: fakeHome,
+    envOverride: { HOME: fakeHome },
+    installedItems: [],
+    allowKeychain: false,
+    getSettingFn,
+  });
+  assert.equal(JSON.stringify(discZcode).includes(SECRET_ZCODE_ENC), false, "ZCode encrypted blob must never leak");
+  const zcCand = discZcode.candidates.find((c) => c.sourceTool === "ZCode");
+  assert.ok(zcCand, "Should discover ZCode login");
+  assert.equal(zcCand.providerId, "zcode", "Domestic ZCode login must map to zcode");
+  assert.equal(zcCand.brand, "zcode", "ZCode login must belong to zcode dual-region brand");
+  assert.ok(zcCand.identityLabel.includes("8cc1"), "ZCode identityLabel should include uidLast4");
+
+  const zcConfirm = await confirmDiscoveredAccounts(
+    { candidateIds: [zcCand.candidateId] },
+    { homeOverride: fakeHome, envOverride: { HOME: fakeHome }, fetchImpl: fakeFetch, getSettingFn },
+  );
+  assert.equal(zcConfirm.ok, true);
+  const discAfterZcode = discoverLocalAccounts({
+    homeOverride: fakeHome,
+    envOverride: { HOME: fakeHome },
+    installedItems: [],
+    allowKeychain: false,
+    getSettingFn,
+  });
+  assert.ok(
+    discAfterZcode.existingMatched.some((c) => c.providerId === "zcode" && c.alreadyAdded === true),
+    "Confirmed ZCode account should appear in existingMatched on rescan",
+  );
+
+  // Test 11: Newly added subscription scanners (Bailian, SuperGrok, Windsurf, Kiro, Qoder, Amp, Kimi Intl, Muse + Muse Code) with ZERO secret leak
+  const SECRET_NEW_SCANNERS = [
+    "bl-secret-token-1111",
+    "supergrok-secret-token-2222",
+    "kiro-secret-token-3333",
+    "qoder-secret-pat-4444",
+    "amp-secret-token-5555",
+    "kimi-intl-secret-6666",
+    "muse-code-secret-7777",
+  ];
+  fs.mkdirSync(path.join(fakeHome, ".bailian"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".bailian", "auth.json"), JSON.stringify({ account: "dev@aliyun.test", access_token: SECRET_NEW_SCANNERS[0] }));
+  fs.writeFileSync(path.join(fakeHome, ".grok", "auth.json"), JSON.stringify({ email: "grok@x.test", access_token: SECRET_NEW_SCANNERS[1], plan: "SuperGrok" }));
+  fs.mkdirSync(path.join(fakeHome, ".codeium", "windsurf"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".codeium", "windsurf", "cached_plan_info.json"), JSON.stringify({ planName: "Pro", daily: { usedPercent: 25 } }));
+  fs.writeFileSync(path.join(fakeHome, ".codeium", "windsurf", "user_settings.json"), JSON.stringify({ email: "ws@codeium.test" }));
+  fs.mkdirSync(path.join(fakeHome, ".kiro"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".kiro", "auth.json"), JSON.stringify({ email: "kiro@aws.test", accessToken: SECRET_NEW_SCANNERS[2] }));
+  fs.mkdirSync(path.join(fakeHome, ".qoder"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".qoder", "auth.json"), JSON.stringify({ username: "qoder-dev", token: SECRET_NEW_SCANNERS[3] }));
+  fs.mkdirSync(path.join(fakeHome, ".amp"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".amp", "auth.json"), JSON.stringify({ email: "amp@sourcegraph.test", token: SECRET_NEW_SCANNERS[4] }));
+  fs.mkdirSync(path.join(fakeHome, ".kimi"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".kimi", "credentials.json"), JSON.stringify({ email: "kimi@global.test", base_url: "https://api.kimi.ai/coding/v1", access_token: SECRET_NEW_SCANNERS[5] }));
+  fs.mkdirSync(path.join(fakeHome, "Library", "Application Support", "Muse"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".muse"), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".muse", "auth.json"), JSON.stringify({ email: "muse@meta.test", access_token: SECRET_NEW_SCANNERS[6] }));
+
+  const discNew = discoverLocalAccounts({
+    homeOverride: fakeHome,
+    envOverride: { HOME: fakeHome },
+    installedItems: [],
+    allowKeychain: false,
+    getSettingFn,
+  });
+  const discNewText = JSON.stringify(discNew);
+  for (const s of SECRET_NEW_SCANNERS) {
+    assert.equal(discNewText.includes(s), false, `Secret ${s} must NEVER leak in discovery output`);
+  }
+  for (const [pid, expectedLabel] of [
+    ["bailian-plan", "dev@aliyun.test"],
+    ["supergrok", "grok@x.test"],
+    ["windsurf", "ws@codeium.test"],
+    ["kiro", "kiro@aws.test"],
+    ["qoder", "qoder-dev"],
+    ["amp", "amp@sourcegraph.test"],
+    ["kimi-code-intl", "kimi@global.test"],
+    ["muse", "Muse.app 本机客户端"],
+    ["muse-code", "muse@meta.test"],
+  ]) {
+    const hit = discNew.candidates.find((c) => c.providerId === pid);
+    assert.ok(hit, `Expected discovery candidate for ${pid}`);
+    assert.equal(hit.identityLabel, expectedLabel);
+  }
+
+  // Test 12: Add-provider modal subscription mode uses auto-scan (no manual subscription account input)
+  new Function(CLIENT_SCRIPT_PART);
+  assert.ok(CLIENT_SCRIPT_PART.includes("自动扫描登录账号"), "Step 2 should use auto-scan title for subscription mode");
+  assert.ok(CLIENT_SCRIPT_PART.includes("provAddModalRefreshScan"), "Step 2 should include refresh scan button");
+  assert.ok(CLIENT_SCRIPT_PART.includes("data-prov-open-app"), "Step 2 should support launching desktop apps to sign in");
+  assert.equal(CLIENT_SCRIPT_PART.includes("填写订阅账号"), false, "Manual subscription account step title must be removed");
+  assert.equal(CLIENT_SCRIPT_PART.includes("请填写订阅账号（邮箱或用户名）"), false, "Manual subscription account validation must be removed");
+
+  console.log("account_discovery.test.js PASS (12/12 checks)");
 } finally {
   if (prevDataDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDataDir;

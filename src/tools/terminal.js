@@ -5,6 +5,7 @@ import path from "node:path";
 import { resolveOsascript, homeDir } from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import {
   closeKittySession,
   closeTmuxSession,
@@ -1240,7 +1241,7 @@ function resolveTargetDescriptor(sessionId, app = "auto") {
   return { app: "auto" };
 }
 
-export async function listTerminalSessions({ app = "all" } = {}, deps = {}) {
+export async function listTerminalSessions({ app = "all", limit = 20 } = {}, deps = {}) {
   const wantJxa = app === "all" || app === "iterm2" || app === "terminal";
   const wantTmux = app === "all" || app === "tmux";
   const wantWezterm = app === "all" || app === "wezterm";
@@ -1317,10 +1318,14 @@ export async function listTerminalSessions({ app = "all" } = {}, deps = {}) {
       throw new Error(warnings.join("; "));
     }
   }
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+  const shown = sessions.slice(0, safeLimit);
   return {
     running,
-    count: sessions.length,
-    sessions,
+    total: sessions.length,
+    count: shown.length,
+    truncated: sessions.length > shown.length,
+    sessions: shown,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -1473,6 +1478,18 @@ export async function readTerminalOutput(
     trimTrailingBlankLines: trim_trailing_blank_lines,
   });
 
+  const TERMINAL_OUTPUT_MAX_CHARS = 4_000;
+  let finalOutput = extracted.text;
+  let charTruncated = false;
+  let fullOutputPath = null;
+  if (typeof finalOutput === "string" && finalOutput.length > TERMINAL_OUTPUT_MAX_CHARS) {
+    charTruncated = true;
+    fullOutputPath = spillOversizedOutput("terminal_output", finalOutput);
+    const omitted = finalOutput.length - TERMINAL_OUTPUT_MAX_CHARS;
+    const pathNote = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+    finalOutput = `...[omitted ${omitted} leading chars${pathNote}]\n${finalOutput.slice(-TERMINAL_OUTPUT_MAX_CHARS)}`;
+  }
+
   return {
     app: data.app,
     session_id: data.session_id,
@@ -1482,8 +1499,9 @@ export async function readTerminalOutput(
     source,
     total_lines: extracted.total_lines,
     returned_lines: extracted.returned_lines,
-    truncated: extracted.truncated,
-    output: truncateText(extracted.text),
+    truncated: extracted.truncated || charTruncated,
+    ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+    output: finalOutput,
   };
 }
 
@@ -1665,19 +1683,20 @@ const TERMINAL_APP_TARGET_ENUM = ["auto", "iterm2", "terminal", "tmux", "wezterm
 export function registerTerminalTools(server) {
   server.tool(
     "list_terminal_sessions",
-    "List all open windows, tabs, and sessions across running iTerm2, macOS Terminal.app, tmux (universal for Ghostty/Warp/Alacritty/etc.), WezTerm, and Kitty instances (including session_id, title, tty, busy state, and active state).",
+    "List open windows, tabs, and sessions across running iTerm2, macOS Terminal.app, tmux, WezTerm, and Kitty instances (capped at limit, default 20).",
     {
       app: z
         .enum(TERMINAL_APP_LIST_ENUM)
         .optional()
         .default("all")
         .describe("Terminal backend filter: 'all' (default), 'iterm2', 'terminal', 'tmux', 'wezterm', or 'kitty'"),
+      limit: z.number().int().min(1).max(100).optional().default(20).describe("Max sessions to return (default 20)"),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ app }) => {
+    async ({ app, limit = 20 }) => {
       try {
-        const res = await listTerminalSessions({ app });
-        return textResult(JSON.stringify(res, null, 2));
+        const res = await listTerminalSessions({ app, limit });
+        return textResult(JSON.stringify(res));
       } catch (err) {
         return textResult(`Error listing terminal sessions: ${formatOsascriptError(err, app)}`, true);
       }

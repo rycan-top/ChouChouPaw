@@ -274,7 +274,7 @@ async function testHttp() {
     const auditPageRes = await fetchRetry(`http://127.0.0.1:${port}/audit`);
     assert.equal(auditPageRes.status, 200);
     const auditHtml = await auditPageRes.text();
-    assert.ok(auditHtml.includes("Mac MCP 审计日志"), "Audit page HTML should render");
+    assert.ok(auditHtml.includes("MCP 审计日志"), "Audit page HTML should render");
 
     const auditApiRes = await fetchRetry(`http://127.0.0.1:${port}/api/dashboard/audit?limit=10`);
     assert.equal(auditApiRes.status, 200);

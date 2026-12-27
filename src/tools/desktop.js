@@ -6,6 +6,7 @@ import path from "node:path";
 import { homeDir, sendNotification } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
 import {
   TASK_IMAGES_SCHEMA,
@@ -701,7 +702,7 @@ export async function runStartDesktopTask(
   }
 }
 
-export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 6000 } = {}, deps = {}) {
+export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 4000 } = {}, deps = {}) {
   const tasksRoot = deps.tasksRoot || DESKTOP_TASKS_ROOT;
   const brainRoot = deps.brainRoot || BRAIN_ROOT;
   const getPort = deps.readDevToolsPort || readDevToolsPort;
@@ -920,10 +921,10 @@ export function registerDesktopTools(server) {
         .number()
         .int()
         .min(200)
-        .max(30_000)
+        .max(16_000)
         .optional()
-        .default(6000)
-        .describe("Max characters of response text to return"),
+        .default(4000)
+        .describe("Max characters of response text to return (default 4000)"),
     },
     READ_ONLY_ANNOTATIONS,
     async (args) => {
@@ -932,7 +933,10 @@ export function registerDesktopTools(server) {
       }
       try {
         const res = await runGetDesktopTaskStatus(args);
-        return textResult(JSON.stringify(res, null, 2));
+        if (typeof res?.response === "string" && res.response.includes("[truncated ")) {
+          res.response_truncated = true;
+        }
+        return textResult(JSON.stringify(res));
       } catch (err) {
         return textResult(`Error checking Antigravity Desktop task status: ${err.message}`, true);
       }

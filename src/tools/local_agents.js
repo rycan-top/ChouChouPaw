@@ -157,6 +157,11 @@ export const AGENT_DICTIONARY = [
     binNames: ["dsh"], providerId: "deepseek", timeoutMs: 300_000,
     buildArgs: (prompt) => [prompt],
   },
+  {
+    id: "zcode-cli", label: "ZCode CLI", kind: "cli", channel: "cli",
+    binNames: ["zcode"], providerId: "zhipu", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
+  },
   // ---- Top mainstream Desktop agents (20) ----
   {
     id: "antigravity-desktop", label: "Antigravity 桌面版", kind: "desktop", channel: "cdp",
@@ -238,6 +243,12 @@ export const AGENT_DICTIONARY = [
     id: "workbuddy", label: "WorkBuddy AI", kind: "desktop", channel: "none",
     bundleNames: ["WorkBuddy AI.app", "WorkBuddy.app"], winExePaths: ["WorkBuddy AI/WorkBuddy AI.exe", "WorkBuddy/WorkBuddy.exe"],
     providerId: "workbuddy", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "zcode", label: "ZCode", kind: "desktop", channel: "none",
+    bundleNames: ["ZCode.app"], winExePaths: ["ZCode/ZCode.exe"],
+    providerId: "zhipu", timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
@@ -408,15 +419,16 @@ async function loadQuotaByProvider() {
 }
 
 function quotaSummary(preset, quotaByProvider) {
-  if (!preset.providerId) return null;
-  const q = quotaByProvider?.[preset.providerId];
+  const effectivePid = preset.id === "gemini-app" ? "gemini-app" : preset.providerId;
+  if (!effectivePid) return null;
+  const q = quotaByProvider?.[effectivePid];
   if (!q) return null;
   if (q.status === "unavailable" || q.status === "disabled" || q.status === "not_installed" || q.status === "not_logged_in") {
-    return { provider: preset.providerId, plan: null, windows: [], source: q.source || "unavailable", status: q.status };
+    return { provider: effectivePid, plan: null, windows: [], source: q.source || "unavailable", status: q.status };
   }
   if (!q.plan && !(q.windows || []).length) return null;
   return {
-    provider: preset.providerId,
+    provider: effectivePid,
     plan: q.plan || null,
     windows: q.windows || [],
     ...(q.source ? { source: q.source } : {}),
@@ -806,13 +818,133 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
   return discovered;
 }
 
-// Display grouping (magpie-style, fact-only): first 2 installed pinned,
-// the rest folded behind "显示其余 N 个". Uninstalled agents are omitted.
-export function displayGroups(agents) {
-  const installed = agents.filter((a) => a.installed);
+const CLI_INSTALL_GUIDES = Object.freeze({
+  "chatgpt-desktop": {
+    cliName: "Codex CLI",
+    note: "建议安装 Codex CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 OpenAI Codex CLI：\n1. 安装命令：npm install -g @openai/codex\n2. 登录步骤：运行 codex login 完成浏览器授权\n3. 验证命令：运行 codex --version 并确认返回版本号",
+  },
+  "codex-desktop": {
+    cliName: "Codex CLI",
+    note: "建议安装 Codex CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 OpenAI Codex CLI：\n1. 安装命令：npm install -g @openai/codex\n2. 登录步骤：运行 codex login 完成浏览器授权\n3. 验证命令：运行 codex --version 并确认返回版本号",
+  },
+  "claude-desktop": {
+    cliName: "Claude Code CLI",
+    note: "建议安装 CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 Claude Code CLI：\n1. 安装命令：npm install -g @anthropic-ai/claude-code\n2. 登录步骤：运行 claude login 完成账号登录\n3. 验证命令：运行 claude --version 确认安装成功",
+  },
+  cursor: {
+    cliName: "Cursor CLI",
+    note: "建议安装 CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 Cursor CLI：\n1. 安装命令：curl https://cursor.com/install -fsS | bash\n2. 登录步骤：运行 cursor-agent login 完成登录\n3. 验证命令：运行 cursor-agent --version 确认可用",
+  },
+  zcode: {
+    cliName: "ZCode CLI",
+    note: "建议安装 CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 ZCode CLI（智谱）：\n1. 在 ZCode 桌面版设置中开启「安装命令行工具 (zcode)」或按官方文档安装 zcode CLI\n2. 登录步骤：确认 ZCode 已登录智谱账号或运行 zcode login\n3. 验证命令：运行 which zcode && zcode --version 确认命令可用",
+  },
+  "kimi-desktop": {
+    cliName: "Kimi Code CLI",
+    note: "建议安装 CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 Kimi Code CLI：\n1. 安装命令：按官方文档安装 kimi CLI（pip/uv tool install kimi-cli）\n2. 登录步骤：运行 kimi login 完成登录\n3. 验证命令：运行 kimi --version 确认可用",
+  },
+  kiro: {
+    cliName: "Kiro CLI",
+    note: "建议安装 CLI，装好才能派单",
+    prompt: "请帮我在本机安装并配置 Kiro CLI：\n1. 安装命令：brew install kiro-cli（或按 Kiro 官网安装）\n2. 登录步骤：运行 kiro-cli login 完成登录\n3. 验证命令：运行 kiro-cli --version 确认可用",
+  },
+  workbuddy: {
+    cliName: "",
+    note: "只能看额度，暂不支持派单",
+    prompt: "",
+  },
+});
+
+export function buildInstallGuideForAgent(agent) {
+  if (!agent) return { note: "建议安装 CLI，装好才能派单", prompt: "" };
+  if (agent.id === "workbuddy" || agent.provider_id === "workbuddy") {
+    return CLI_INSTALL_GUIDES.workbuddy;
+  }
+  const preset = CLI_INSTALL_GUIDES[agent.id];
+  if (preset) return preset;
+  const name = agent.label || agent.id;
+  return {
+    cliName: `${name} CLI`,
+    note: "建议安装 CLI，装好才能派单",
+    prompt: `请帮我查一下 ${name} 是否有官方命令行工具（CLI）：\n1. 给出官方安装命令并帮我安装\n2. 引导我完成本机登录\n3. 运行 --version 或 which 命令验证安装成功`,
+  };
+}
+
+// Display grouping (magpie-style, fact-only):
+// Preserves legacy `pinned`/`folded` arrays AND adds 2 semantic groups:
+//   - dispatchable (已就绪): installed CLI/CDP/Queue agents ready to dispatch
+//   - install_cli (待补齐): desktop Apps without CLI or CLI not logged in
+//   模型 API 不进派单清单；可派单通道（cli/cdp/queue）全部保留，仅对同厂商已有 CLI 的纯检测桌面壳（channel==="none"）去重。
+export function displayGroups(agents, modelApiItems = []) {
+  const allInstalled = agents.filter((a) => a.installed);
+  const isCallableChannel = (x) => x.channel === "cli" || x.channel === "cdp" || x.channel === "queue";
+  const providersWithCli = new Set(
+    allInstalled
+      .filter((a) => a.channel === "cli" || a.kind === "cli")
+      .map((a) => String(a.provider_id || a.providerId || a.id || ""))
+  );
+  const seenNonCallableProvider = new Set();
+  const installed = [];
+  for (const a of allInstalled) {
+    if (isCallableChannel(a)) {
+      installed.push(a);
+      continue;
+    }
+    const key = String(a.provider_id || a.providerId || a.id || "");
+    if (providersWithCli.has(key)) continue;
+    if (seenNonCallableProvider.has(key)) continue;
+    seenNonCallableProvider.add(key);
+    installed.push(a);
+  }
+  const dispatchable = [];
+  const install_cli = [];
+  for (const a of installed) {
+    const isQueue = a.channel === "queue";
+    const isDisp = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
+    const loggedInExplicitFalse = a.auth_status && a.auth_status.loggedIn === false;
+    if (isQueue) {
+      dispatchable.push({
+        ...a,
+        group: "dispatchable",
+        next_step: a.channel_note || "走合作队列派单",
+      });
+    } else if (isDisp && !loggedInExplicitFalse) {
+      dispatchable.push({
+        ...a,
+        group: "dispatchable",
+        next_step: a.enabled ? "已开启，可直接派单" : "可直接派单",
+      });
+    } else if (isDisp && loggedInExplicitFalse) {
+      install_cli.push({
+        ...a,
+        group: "install_cli",
+        next_step: "去原工具登录后自动可用",
+        install_prompt: "",
+      });
+    } else {
+      const guide = buildInstallGuideForAgent(a);
+      install_cli.push({
+        ...a,
+        group: "install_cli",
+        next_step: guide.note,
+        install_prompt: guide.prompt || "",
+      });
+    }
+  }
+  // 模型 API 不进派单清单（只在额度管理出现），此处不再生成 model_api 组。
   return {
     pinned: installed.slice(0, 2).map((a) => a.id),
     folded: installed.slice(2).map((a) => a.id),
+    groups: {
+      dispatchable,
+      install_cli,
+    },
   };
 }
 

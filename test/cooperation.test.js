@@ -78,7 +78,7 @@ async function runTests() {
   );
 
   const conv1 = organizeConversation({
-    title: "Mac MCP 协作面板架构设计",
+    title: "MCP 协作面板架构设计",
     gemini_conv_id: ["https:", "", "gemini.google.com", "app", "c_abc1234567"].join("/"),
     folder_name: "AI 工具研发",
     tags: ["MCP", "SQLite"],

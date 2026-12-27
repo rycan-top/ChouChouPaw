@@ -1,6 +1,7 @@
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   AGENT_DICTIONARY,
+  displayGroups,
   listAgentsView,
   setAgentEnabled,
   upsertCustomAgent,
@@ -8,17 +9,22 @@ import {
   probeEnabledCliAgents,
 } from "../../tools/local_agents.js";
 import { getLocalAuthStatusByProvider } from "../account_discovery.js";
+import { getQuotaSupportedProviderIds, publicProvidersView } from "../providers.js";
 
 const AGENT_PROVIDER_FALLBACK = {
   codex: "openai",
   "codex-desktop": "openai",
+  "chatgpt-desktop": "openai",
   claude: "anthropic",
   "claude-desktop": "anthropic",
   opencode: "opencode",
   "opencode-desktop": "opencode",
   kimi: "kimi-code",
+  "kimi-desktop": "moonshot",
   grok: "xai",
-  muse: "muse",
+  amp: "amp",
+  droid: "factory-droid",
+  "gemini-app": "gemini-app",
   gemini: "gemini",
 };
 const DICT_PROVIDER_BY_ID = new Map(
@@ -35,20 +41,39 @@ function enrichAgentsWithAuthStatus(view) {
   } catch {
     authMap = {};
   }
+  const quotaUniverse = getQuotaSupportedProviderIds({ includeUnavailable: false });
+  const enriched = [];
+  for (const a of view.agents) {
+    const rawPid = a.id === "gemini-app"
+      ? "gemini-app"
+      : (a?.provider_id || a?.providerId || DICT_PROVIDER_BY_ID.get(a.id) || AGENT_PROVIDER_FALLBACK[a.id] || "");
+    const pid = String(rawPid).trim().toLowerCase();
+    // Strict subset rule: MCP only displays tools belonging to the Home Quota supported universe (plus user custom CLIs).
+    if (a.source !== "custom" && (!pid || !quotaUniverse.has(pid))) {
+      continue;
+    }
+    const out = pid ? { ...a, provider_id: pid } : { ...a };
+    // Antigravity CLI/Desktop & Gemini.app use their own built-in OAuth, not personal Gemini CLI
+    if (a.id === "agy" || a.id === "antigravity-desktop" || a.id === "gemini-desktop" || a.id === "gemini-app") {
+      enriched.push(out);
+      continue;
+    }
+    const st = pid && authMap[pid] ? authMap[pid] : null;
+    enriched.push(st ? { ...out, auth_status: st } : out);
+  }
+  let modelApiItems = [];
+  try {
+    const pv = publicProvidersView();
+    modelApiItems = (pv?.providers || [])
+      .filter((p) => p && p.id !== "gemini" && p.adapter === "balance_api" && Array.isArray(p.accounts) && p.accounts.some((a) => a.hasKey))
+      .map((p) => ({ id: p.id, name: p.name, brand: p.brand || p.id, region: p.region || "" }));
+  } catch {
+    modelApiItems = [];
+  }
   return {
     ...view,
-    agents: view.agents.map((a) => {
-      const pid = String(
-        a?.provider_id || a?.providerId || DICT_PROVIDER_BY_ID.get(a.id) || AGENT_PROVIDER_FALLBACK[a.id] || "",
-      ).trim().toLowerCase();
-      const out = pid ? { ...a, provider_id: pid } : { ...a };
-      // Antigravity CLI/Desktop & Gemini.app use their own built-in OAuth, not personal Gemini CLI
-      if (a.id === "agy" || a.id === "antigravity-desktop" || a.id === "gemini-desktop" || a.id === "gemini-app") {
-        return out;
-      }
-      const st = pid && authMap[pid] ? authMap[pid] : null;
-      return st ? { ...out, auth_status: st } : out;
-    }),
+    agents: enriched,
+    display: displayGroups(enriched, modelApiItems),
   };
 }
 

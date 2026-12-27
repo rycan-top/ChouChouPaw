@@ -37,10 +37,9 @@ chrome.runtime.onMessage.addListener((msg) => {
 async function triggerSilentGeminiQuotaRefresh() {
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-    for (const tab of tabs) {
-      if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, { type: "gwb_refresh_gemini_quota" }).catch(() => {});
-      }
+    const bestTab = await pickBestGeminiTab(tabs);
+    if (bestTab?.id) {
+      chrome.tabs.sendMessage(bestTab.id, { type: "gwb_refresh_gemini_quota" }).catch(() => {});
     }
   } catch {}
 }
@@ -260,13 +259,15 @@ chrome.runtime.onStartup.addListener(() => {
   pollOnce();
 });
 
-// Keep lightweight heartbeat + SSE stream + 1-min alarm wake & silent quota sync
+// Keep lightweight SSE stream reconnect (only poll when stream is down) + 3-min single-tab silent quota sync
 setInterval(() => {
-  if (!streamActive) connectBridgeStream();
-  pollOnce();
+  if (!streamActive) {
+    connectBridgeStream();
+    pollOnce();
+  }
 }, 4000);
 chrome.alarms.create("gwb_poll_keepalive", { periodInMinutes: 1 });
-chrome.alarms.create("gwb_quota_refresh", { periodInMinutes: 1 });
+chrome.alarms.create("gwb_quota_refresh", { periodInMinutes: 3 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "gwb_poll_keepalive") {
     connectBridgeStream();

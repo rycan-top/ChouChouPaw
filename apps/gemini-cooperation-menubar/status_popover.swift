@@ -403,14 +403,35 @@ final class MenubarStatusPopoverViewController: NSViewController {
         if isViewLoaded {
             view.effectiveAppearance.performAsCurrentDrawingAppearance {
                 updateBadgeDot?.layer?.backgroundColor = PopoverPalette.blue.cgColor
+                updateBadgeDot?.layer?.borderColor = PopoverPalette.canvas.cgColor
             }
         }
-        updateIconBtn?.contentTintColor = hasPendingUpdate ? PopoverPalette.blue : PopoverPalette.secondaryText
+        updateIconBtn?.contentTintColor = PopoverPalette.secondaryText
         if let tip = pendingUpdateTooltip, !tip.isEmpty, hasPendingUpdate {
             updateIconBtn?.toolTip = tip
         } else {
             updateIconBtn?.toolTip = tr("检查应用更新", "Check for Updates")
         }
+    }
+
+    private func applyUpdateStatusDict(_ dict: [String: Any]) -> (hasUpdate: Bool, checkedAt: String) {
+        let hasAppUpdate = (dict["has_update"] as? Bool) == true
+        let updateKind = (dict["kind"] as? String) ?? "none"
+        let updateLatestVer = (dict["latest_version"] as? String) ?? ""
+        let checkedAt = (dict["checked_at"] as? String) ?? ""
+        self.hasPendingUpdate = hasAppUpdate
+        if hasAppUpdate {
+            if updateKind == "shell" && !updateLatestVer.isEmpty {
+                self.pendingUpdateTooltip = self.tr("发现新版本 v\(updateLatestVer)，点击更新", "Update v\(updateLatestVer) available — click to update")
+            } else if updateKind == "hot" {
+                self.pendingUpdateTooltip = self.tr("发现可用热更新，点击立即更新", "Hot update available — click to update")
+            } else {
+                self.pendingUpdateTooltip = self.tr("发现可用更新，点击查看", "Update available — click to check")
+            }
+        } else {
+            self.pendingUpdateTooltip = nil
+        }
+        return (hasAppUpdate, checkedAt)
     }
 
     init(
@@ -496,16 +517,21 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
         let updateBtn = NSButton()
         configureIconButton(updateBtn, symbol: "arrow.down.circle", fallback: "↓", toolTip: "检查应用更新", action: #selector(handleCheckUpdates))
+        updateBtn.wantsLayer = true
+        updateBtn.layer?.masksToBounds = false
         let updDot = NSView()
         updDot.wantsLayer = true
-        updDot.layer?.cornerRadius = 3
+        updDot.layer?.cornerRadius = 4
+        updDot.layer?.borderWidth = 1.5
         updDot.layer?.backgroundColor = PopoverPalette.blue.cgColor
+        updDot.layer?.borderColor = PopoverPalette.canvas.cgColor
+        updDot.layer?.zPosition = 10
         updDot.translatesAutoresizingMaskIntoConstraints = false
         updDot.isHidden = true
         updateBtn.addSubview(updDot)
         NSLayoutConstraint.activate([
-            updDot.widthAnchor.constraint(equalToConstant: 6),
-            updDot.heightAnchor.constraint(equalToConstant: 6),
+            updDot.widthAnchor.constraint(equalToConstant: 8),
+            updDot.heightAnchor.constraint(equalToConstant: 8),
             updDot.topAnchor.constraint(equalTo: updateBtn.topAnchor, constant: 1),
             updDot.trailingAnchor.constraint(equalTo: updateBtn.trailingAnchor, constant: -1),
         ])
@@ -731,18 +757,12 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var uiLang = "zh"
             var schemaNeedsResync = false
             var tunnelAlertMsg: String?
-            var hasAppUpdate = false
-            var updateKind = "none"
-            var updateLatestVer = ""
+            var updateStatusDict: [String: Any]?
 
             // 1. Check whether MCP / Hosts features are enabled + lightweight schema & tunnel health probes
             group.enter()
-            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/updates/status", timeout: 1.2) { obj in
-                if let dict = obj {
-                    hasAppUpdate = (dict["has_update"] as? Bool) == true
-                    updateKind = (dict["kind"] as? String) ?? "none"
-                    updateLatestVer = (dict["latest_version"] as? String) ?? ""
-                }
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/updates/status?bg=1", timeout: 1.2) { obj in
+                updateStatusDict = obj
                 group.leave()
             }
             group.enter()
@@ -865,19 +885,32 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 self.isRefreshing = false
                 self.refreshBtn.isEnabled = true
                 self.isEnglish = uiLang.hasPrefix("en")
-                self.hasPendingUpdate = hasAppUpdate
-                if hasAppUpdate {
-                    if updateKind == "shell" && !updateLatestVer.isEmpty {
-                        self.pendingUpdateTooltip = self.tr("发现新版本 v\(updateLatestVer)，点击更新", "Update v\(updateLatestVer) available — click to update")
-                    } else if updateKind == "hot" {
-                        self.pendingUpdateTooltip = self.tr("发现可用热更新，点击立即更新", "Hot update available — click to update")
-                    } else {
-                        self.pendingUpdateTooltip = self.tr("发现可用更新，点击查看", "Update available — click to check")
-                    }
+                var updateCheckedAt = ""
+                var hasAppUpdate = false
+                if let dict = updateStatusDict {
+                    let parsed = self.applyUpdateStatusDict(dict)
+                    hasAppUpdate = parsed.hasUpdate
+                    updateCheckedAt = parsed.checkedAt
                 } else {
+                    self.hasPendingUpdate = false
                     self.pendingUpdateTooltip = nil
                 }
                 self.applyStaticLanguageLabels()
+                // If cache was cold (first popover open before main window), poll once after warm-up finishes
+                if updateCheckedAt.isEmpty && !hasAppUpdate {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        guard let self, self.isViewLoaded, self.view.window != nil else { return }
+                        let p = self.basePortProvider()
+                        self.fetchJSON(urlString: "http://127.0.0.1:\(p)/api/cooperation/updates/status", timeout: 1.2) { obj in
+                            guard let dict = obj else { return }
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self else { return }
+                                _ = self.applyUpdateStatusDict(dict)
+                                self.applyUpdateButtonIndicator()
+                            }
+                        }
+                    }
+                }
 
                 let fmt = DateFormatter()
                 fmt.dateFormat = "HH:mm:ss"
@@ -978,8 +1011,115 @@ final class MenubarStatusPopoverViewController: NSViewController {
         let lower = s.lowercased()
         if lower.contains("5h") || s.contains("5 小时") || s.contains("5小时") || s.contains("当前") { return "5h" }
         if lower.contains("7d") || s.contains("7 天") || s.contains("7天") || s.contains("周") || lower.contains("week") { return "7d" }
-        if s.contains("月") || lower.contains("month") { return "本月" }
+        if s.contains("套餐") { return tr("套餐", "Plan") }
+        if s.contains("奖励") || s.contains("赠送") { return tr("奖励", "Bonus") }
+        if s.contains("月") || lower.contains("month") { return tr("本月", "Mo") }
         return String(s.prefix(4))
+    }
+
+    private func parseResetDate(_ raw: String, endOfDay: Bool = false) -> Date? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return nil }
+        // 1) ISO8601 with fractional seconds or standard
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = isoFrac.date(from: s) { return d }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: s) { return d }
+        // 2) Date-only YYYY-MM-DD
+        if let rx = try? NSRegularExpression(pattern: #"(\d{4})-(\d{1,2})-(\d{1,2})"#),
+           let m = rx.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+           let yrR = Range(m.range(at: 1), in: s),
+           let moR = Range(m.range(at: 2), in: s),
+           let dyR = Range(m.range(at: 3), in: s),
+           let yr = Int(s[yrR]), let mo = Int(s[moR]), let dy = Int(s[dyR]) {
+            var comps = DateComponents()
+            comps.year = yr; comps.month = mo; comps.day = dy
+            comps.hour = endOfDay ? 23 : 0
+            comps.minute = endOfDay ? 59 : 0
+            comps.second = endOfDay ? 59 : 0
+            return Calendar.current.date(from: comps)
+        }
+        // 3) Chinese "1月1日" / "1月1号" / "12月30日 18:58"
+        if let rx = try? NSRegularExpression(pattern: #"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?:\s*(\d{1,2}):(\d{2}))?"#),
+           let m = rx.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+           let moR = Range(m.range(at: 1), in: s),
+           let dyR = Range(m.range(at: 2), in: s),
+           let mo = Int(s[moR]), let dy = Int(s[dyR]) {
+            let now = Date()
+            let cal = Calendar.current
+            var comps = cal.dateComponents([.year], from: now)
+            comps.month = mo; comps.day = dy
+            if let hR = Range(m.range(at: 3), in: s), let mR = Range(m.range(at: 4), in: s) {
+                comps.hour = Int(s[hR]) ?? 0
+                comps.minute = Int(s[mR]) ?? 0
+            } else {
+                comps.hour = endOfDay ? 23 : 0
+                comps.minute = endOfDay ? 59 : 0
+            }
+            if var dt = cal.date(from: comps) {
+                if dt.timeIntervalSince(now) < -43200 {
+                    comps.year = (comps.year ?? 2026) + 1
+                    dt = cal.date(from: comps) ?? dt
+                }
+                return dt
+            }
+        }
+        // 4) "HH:MM"
+        if let rx = try? NSRegularExpression(pattern: #"^(\d{1,2}):(\d{2})$"#),
+           let m = rx.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+           let hR = Range(m.range(at: 1), in: s), let mR = Range(m.range(at: 2), in: s),
+           let hh = Int(s[hR]), let mi = Int(s[mR]) {
+            let now = Date()
+            let cal = Calendar.current
+            var comps = cal.dateComponents([.year, .month, .day], from: now)
+            comps.hour = hh; comps.minute = mi; comps.second = 0
+            if var dt = cal.date(from: comps) {
+                if dt <= now { dt = cal.date(byAdding: .day, value: 1, to: dt) ?? dt }
+                return dt
+            }
+        }
+        return nil
+    }
+
+    private func formatResetCountdown(resetAt: String, resetLabel: String = "", isExpiry: Bool = false) -> String {
+        let rawLbl = resetLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawLbl.isEmpty && (rawLbl.hasSuffix("后重置") || rawLbl.hasSuffix("后到期") || rawLbl.hasSuffix("后")) {
+            return rawLbl
+        }
+        let targetDate = parseResetDate(resetAt, endOfDay: isExpiry) ?? parseResetDate(rawLbl, endOfDay: isExpiry)
+        guard let dt = targetDate else {
+            return rawLbl
+        }
+        let diff = dt.timeIntervalSinceNow
+        if diff <= 0 {
+            return isExpiry ? tr("已到期", "Expired") : tr("已到重置", "Resetting")
+        }
+        let totalMin = max(1, Int(diff / 60.0))
+        let days = totalMin / 1440
+        let hours = (totalMin % 1440) / 60
+        let mins = totalMin % 60
+        if isEnglish {
+            let verb = isExpiry ? "expires in " : "resets in "
+            if days > 0 { return "\(verb)\(days)d" + (hours > 0 ? " \(hours)h" : "") }
+            if hours > 0 { return "\(verb)\(hours)h" + (mins > 0 ? " \(mins)m" : "") }
+            return "\(verb)\(mins)m"
+        }
+        let suffix = isExpiry ? "后到期" : "后重置"
+        if days > 0 { return "\(days)天" + (hours > 0 ? "\(hours)小时" : "") + suffix }
+        if hours > 0 { return "\(hours)小时" + (mins > 0 ? "\(mins)分钟" : "") + suffix }
+        return "\(mins)分钟" + suffix
+    }
+
+    private func isRewardWindowExpired(_ w: [String: Any]) -> Bool {
+        let pool = (w["pool"] as? String ?? "").lowercased()
+        let lbl = (w["label"] as? String ?? "")
+        let isReward = pool == "reward" || (pool.isEmpty && (lbl.contains("奖励") || lbl.contains("赠送")))
+        if !isReward { return false }
+        let raw = (w["expiresAt"] as? String ?? w["resetAt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let exp = parseResetDate(raw, endOfDay: true) else { return false }
+        return Date() > exp
     }
 
     private func parseExternalProviderRow(id: String, name: String, snapshot: [String: Any]?, history: [[String: Any]]) -> PopoverQuotaRow {
@@ -1001,15 +1141,26 @@ final class MenubarStatusPopoverViewController: NSViewController {
         if let wins = snap["windows"] as? [[String: Any]], !wins.isEmpty {
             var rings: [PopoverRingItem] = []
             var resets: [String] = []
-            for (idx, w) in wins.prefix(4).enumerated() {
-                guard let used = (w["usedPercent"] as? NSNumber)?.doubleValue else { continue }
-                let rem = max(0, min(100, 100.0 - used))
+            let activeWins = wins.filter { !isRewardWindowExpired($0) }
+            for (idx, w) in activeWins.prefix(4).enumerated() {
+                let rem: Double
+                if let remPct = (w["remainingPercent"] as? NSNumber)?.doubleValue {
+                    rem = max(0, min(100, remPct))
+                } else if let used = (w["usedPercent"] as? NSNumber)?.doubleValue {
+                    rem = max(0, min(100, 100.0 - used))
+                } else {
+                    continue
+                }
+                let pool = (w["pool"] as? String ?? "").lowercased()
                 let fullLbl = (w["label"] as? String ?? "周期").trimmingCharacters(in: .whitespacesAndNewlines)
                 let lbl = shortWindowLabel(fullLbl)
-                let rl = (w["resetLabel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                rings.append(PopoverRingItem(label: lbl, fullLabel: fullLbl, pct: rem, resetText: rl, accentIndex: idx))
-                if !rl.isEmpty {
-                    resets.append(rl)
+                let isReward = pool == "reward" || (pool.isEmpty && (fullLbl.contains("奖励") || fullLbl.contains("赠送")))
+                let resetIso = (w["resetAt"] as? String ?? w["expiresAt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rlRaw = (w["resetLabel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cd = formatResetCountdown(resetAt: resetIso, resetLabel: rlRaw, isExpiry: isReward)
+                rings.append(PopoverRingItem(label: lbl, fullLabel: fullLbl, pct: rem, resetText: cd, accentIndex: idx))
+                if !cd.isEmpty {
+                    resets.append(cd)
                 }
             }
             // Extract per-window remaining % history
@@ -1038,14 +1189,18 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var rings: [PopoverRingItem] = []
             var resets: [String] = []
             if let curRem = (gApp["current_remaining_pct"] as? NSNumber)?.doubleValue {
-                let r = (gApp["current_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                rings.append(PopoverRingItem(label: "5h", fullLabel: "5 小时窗口", pct: curRem, resetText: r.isEmpty ? "" : "\(r) 重置", accentIndex: 0))
-                if !r.isEmpty { resets.append("5h \(r)") }
+                let rIso = (gApp["current_reset_iso"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rLbl = (gApp["current_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cd = formatResetCountdown(resetAt: rIso, resetLabel: rLbl, isExpiry: false)
+                rings.append(PopoverRingItem(label: "5h", fullLabel: "5 小时窗口", pct: curRem, resetText: cd, accentIndex: 0))
+                if !cd.isEmpty { resets.append("5h \(cd)") }
             }
             if let wkRem = (gApp["weekly_remaining_pct"] as? NSNumber)?.doubleValue {
-                let r = (gApp["weekly_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                rings.append(PopoverRingItem(label: "7d", fullLabel: "周限额", pct: wkRem, resetText: r.isEmpty ? "" : "\(r) 重置", accentIndex: 1))
-                if !r.isEmpty { resets.append("周 \(r)") }
+                let rIso = (gApp["weekly_reset_iso"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rLbl = (gApp["weekly_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cd = formatResetCountdown(resetAt: rIso, resetLabel: rLbl, isExpiry: false)
+                rings.append(PopoverRingItem(label: "7d", fullLabel: "周限额", pct: wkRem, resetText: cd, accentIndex: 1))
+                if !cd.isEmpty { resets.append("周 \(cd)") }
             }
             if !rings.isEmpty {
                 rows.append(PopoverQuotaRow(
@@ -1077,9 +1232,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
                         let ringLbl = isClaude ? "C \(wl)" : "G \(wl)"
                         let fullLbl = isClaude ? "Claude \(wl)" : "Gemini \(wl)"
                         let accentIdx = isClaude ? (idx == 0 ? 1 : 3) : (idx == 0 ? 0 : 2)
-                        let r = (w["reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        agyRings.append(PopoverRingItem(label: ringLbl, fullLabel: fullLbl, pct: p, resetText: r, accentIndex: accentIdx))
-                        if !r.isEmpty && agyResets.count < 2 { agyResets.append(r) }
+                        let rIso = (w["reset_iso"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rLbl = (w["reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cd = formatResetCountdown(resetAt: rIso, resetLabel: rLbl, isExpiry: false)
+                        agyRings.append(PopoverRingItem(label: ringLbl, fullLabel: fullLbl, pct: p, resetText: cd, accentIndex: accentIdx))
+                        if !cd.isEmpty && agyResets.count < 2 { agyResets.append(cd) }
                     }
                 }
             }
@@ -1612,7 +1769,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 axisRow.translatesAutoresizingMaskIntoConstraints = false
                 let aStart = NSTextField(labelWithString: tr("周期开始", "Start"))
                 let aNow = NSTextField(labelWithString: tr("现在", "Now"))
-                let aEnd = NSTextField(labelWithString: tr("下次重置", "Reset"))
+                let primaryResetEnd = row.rings.first(where: { !$0.resetText.isEmpty })?.resetText ?? tr("下次重置", "Reset")
+                let aEnd = NSTextField(labelWithString: primaryResetEnd)
                 for l in [aStart, aNow, aEnd] {
                     l.font = NSFont.systemFont(ofSize: 9)
                     l.textColor = PopoverPalette.tertiaryText

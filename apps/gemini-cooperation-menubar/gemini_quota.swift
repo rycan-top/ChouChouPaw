@@ -981,11 +981,11 @@ extension AppDelegate {
             let valStr = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
             let combined = [title, desc, valStr].filter { !$0.isEmpty }.joined(separator: " ")
 
-            if role == "AXHeading" {
+            if role == "AXHeading" || (role == (kAXStaticTextRole as String) && (combined == "使用情况" || combined.lowercased() == "usage")) {
                 let lower = combined.lowercased()
                 if combined.contains("使用情况") || lower.contains("usage") {
                     seenUsageHeading = true
-                } else if seenUsageHeading {
+                } else if seenUsageHeading && role == "AXHeading" {
                     // Reached the next Settings section (e.g. 外观 / Appearance) -> done!
                     break
                 }
@@ -1111,63 +1111,98 @@ extension AppDelegate {
 
     func syncMuseAppQuota(silentOnly: Bool = true, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard AXIsProcessTrusted() else {
-            completion(["ok": false, "hint": "需要辅助功能权限才能自动读取 Muse.app 设置里的用量"])
+            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
             return
         }
-        guard let museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first else {
-            completion(["ok": false, "hint": "Muse.app 未运行，请先打开 Muse.app"])
+        var museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first
+        if museApp == nil {
+            if silentOnly {
+                completion(["ok": false, "silent_skip": true, "reason": "app_not_running", "hint": "Muse.app 没打开（后台不自动拉起）"])
+                return
+            }
+            // Explicit user click: launch Muse.app so we can read Settings -> Usage
+            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.meta.endo")
+                ?? (FileManager.default.fileExists(atPath: "/Applications/Muse.app") ? URL(fileURLWithPath: "/Applications/Muse.app") : nil) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                let sem = DispatchSemaphore(value: 0)
+                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in sem.signal() }
+                _ = sem.wait(timeout: .now() + 4.0)
+                for _ in 0..<25 {
+                    if let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first {
+                        museApp = running
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.15)
+                }
+            }
+        }
+        guard let museApp else {
+            completion(["ok": false, "reason": "app_not_running", "hint": "Muse.app 没打开，也未找到已安装的 Muse.app"])
             return
         }
         let appEl = AXUIElementCreateApplication(museApp.processIdentifier)
-        var winsRef: CFTypeRef?
-        AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef)
-        guard let win = ((winsRef as? [AXUIElement]) ?? []).first else {
-            completion(["ok": false, "hint": "未找到 Muse.app 窗口"])
+        var wins: [AXUIElement] = []
+        for _ in 0..<(silentOnly ? 1 : 20) {
+            var winsRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef)
+            wins = (winsRef as? [AXUIElement]) ?? []
+            if !wins.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        guard let primaryWin = wins.first else {
+            completion(["ok": false, "reason": "no_window", "hint": "Muse.app 没有可见窗口，请先打开 Muse.app 主窗口"])
             return
         }
 
-        // Fast zero-UI path: if Settings -> Usage is ALREADY open, read it silently without touching any UI!
-        if let direct = readMuseUsageSnapshotFromWindow(win) {
-            postMuseQuotaToServer(direct, accountId: accountId)
-            logPaste("syncMuseAppQuota directHit used=\(direct["used_pct"] ?? "?") plan=\(direct["plan"] ?? "")")
-            completion(direct)
-            return
+        // Fast zero-UI path: if Settings -> Usage is ALREADY open in any window, read silently!
+        for w in wins {
+            if let direct = readMuseUsageSnapshotFromWindow(w) {
+                postMuseQuotaToServer(direct, accountId: accountId)
+                logPaste("syncMuseAppQuota directHit used=\(direct["used_pct"] ?? "?") plan=\(direct["plan"] ?? "")")
+                completion(direct)
+                return
+            }
         }
 
-        // Strict silent mode: NEVER click Muse's menu bar or pop Muse out in the background!
-        // Muse's Settings is an in-window modal sheet; pressing it raises Muse's main window.
-        // Passive background ticks strictly wait for directHit so the user is NEVER interrupted.
+        // During background auto-refresh (silentOnly), NEVER click menus or pop open windows — zero interruption!
         if silentOnly {
-            completion(["ok": false, "silent_skip": true, "hint": "无感模式：后台仅静默监听，不弹出 Muse 窗口"])
+            completion(["ok": false, "silent_skip": true, "hint": "后台自动刷新仅在 Muse 已打开用量页时静默读取，不自动弹窗打断"])
             return
         }
-
-        // Explicit user-triggered sync: record current window/focus state, read fast, and restore immediately
         let prevFrontApp = NSWorkspace.shared.frontmostApplication
+
+        // Record current window/focus state, read fast via AX, close overlay, and restore immediately
         let wasMuseHidden = museApp.isHidden
-        let wasMuseMinimized = axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false)
+        let wasMuseMinimized = axBoolAttr(primaryWin, kAXMinimizedAttribute as String, defaultValue: false)
         var wasCoopVisible = false
         DispatchQueue.main.sync { [weak self] in
             wasCoopVisible = self?.panel?.isVisible ?? false
         }
 
         guard openMuseSettingsViaMenuBar(appEl) else {
-            completion(["ok": false, "hint": "未能通过菜单栏打开 Muse.app 设置"])
+            completion(["ok": false, "reason": "settings_open_failed", "hint": "未能通过菜单栏打开 Muse.app 设置，请手动打开 Muse 设置页后重试"])
             return
         }
         var found: [String: Any]? = nil
-        for _ in 0..<24 {
-            Thread.sleep(forTimeInterval: 0.045)
-            if let snap = readMuseUsageSnapshotFromWindow(win) {
-                found = snap
-                break
+        for _ in 0..<28 {
+            Thread.sleep(forTimeInterval: 0.05)
+            var curWinsRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &curWinsRef)
+            let curWins = (curWinsRef as? [AXUIElement]) ?? wins
+            for w in curWins {
+                if let snap = readMuseUsageSnapshotFromWindow(w) {
+                    found = snap
+                    break
+                }
             }
+            if found != nil { break }
         }
-        closeMuseSettingsOverlay(win)
+        closeMuseSettingsOverlay(primaryWin)
 
         // Restore Muse hidden/minimized state and previous foreground app focus immediately
         if wasMuseMinimized {
-            _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+            _ = AXUIElementSetAttributeValue(primaryWin, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         }
         if wasMuseHidden {
             _ = museApp.hide()
@@ -1187,15 +1222,439 @@ extension AppDelegate {
             logPaste("syncMuseAppQuota manualSyncOk used=\(snap["used_pct"] ?? "?") plan=\(snap["plan"] ?? "") reset=\(snap["reset_label"] ?? "")")
             completion(snap)
         } else {
-            completion(["ok": false, "hint": "已打开 Muse 设置但未读到使用情况数据，请确认 Muse 已登录"])
+            completion(["ok": false, "reason": "usage_not_found", "hint": "已打开 Muse 设置但未读到使用情况百分比，请确认 Muse 已登录"])
         }
     }
 
     func maybePassiveReadMuseQuota() {
         let now = Date().timeIntervalSince1970
-        // Pure read-only AX check (<5ms, zero clicks, zero popups): captures usage silently whenever user opens Muse Settings
-        if now - lastPassiveMuseQuotaTime < 10.0 { return }
+        // Pure read-only AX check (<5ms, zero clicks, zero popups, never opens Muse Settings):
+        // captures usage silently ONLY when the user already has Muse Settings -> Usage open.
+        // Scheduled background sync is governed by the frontend 5x panel-sync interval.
+        if now - lastPassiveMuseQuotaTime < 30.0 { return }
         lastPassiveMuseQuotaTime = now
-        syncMuseAppQuota(silentOnly: true) { _ in }
+        guard AXIsProcessTrusted(),
+              let museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first else {
+            return
+        }
+        let appEl = AXUIElementCreateApplication(museApp.processIdentifier)
+        var winsRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef)
+        let wins = (winsRef as? [AXUIElement]) ?? []
+        for w in wins {
+            if let direct = readMuseUsageSnapshotFromWindow(w) {
+                postMuseQuotaToServer(direct)
+                logPaste("maybePassiveReadMuseQuota directHit used=\(direct["used_pct"] ?? "?") plan=\(direct["plan"] ?? "")")
+                return
+            }
+        }
+    }
+
+    // MARK: - WorkBuddy (com.tencent.workbuddy.mac) C-Route Read-Only Credits Panel AX Sync
+
+    private func parseWbNumber(_ raw: String) -> Double? {
+        let cleaned = raw.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let v = Double(cleaned), v >= 0 else { return nil }
+        return v
+    }
+
+    private func parseWbDateIso(_ raw: String) -> String {
+        let pattern = #"\d{4}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?"#
+        guard let r = raw.range(of: pattern, options: .regularExpression) else { return "" }
+        let matched = String(raw[r]).replacingOccurrences(of: "/", with: "-")
+        let parts = matched.split(separator: " ")
+        if parts.count == 2 { return "\(parts[0])T\(parts[1])+08:00" }
+        return "\(parts[0])T00:00:00+08:00"
+    }
+
+    func readWorkBuddyCreditsFromWindow(_ win: AXUIElement) -> [String: Any]? {
+        var texts: [String] = []
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 4500 {
+            let (el, d) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXStaticTextRole as String) || role == "AXHeading" {
+                let v = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let s = !v.isEmpty ? v : t
+                if !s.isEmpty && s.count <= 140 { texts.append(s) }
+            }
+            if d < 26 {
+                for k in axChildren(el).reversed() { stack.append((k, d + 1)) }
+            }
+        }
+        guard !texts.isEmpty else { return nil }
+
+        var totalAvail: Double? = nil
+        var planLabel = ""
+        var resetAt = ""
+        var packages: [[String: Any]] = []
+        var planSum: Double = 0
+        var rewardSum: Double = 0
+        var addonSum: Double = 0
+        var hasPlan = false
+        var hasReward = false
+        var hasAddon = false
+
+        // Parse "已使用 8.35/500 剩余98%" style lines near a pool heading.
+        func parsePoolUsage(near idx: Int) -> (used: Double?, total: Double?, pct: Double?) {
+            var used: Double? = nil
+            var total: Double? = nil
+            var pct: Double? = nil
+            for j in idx..<min(texts.count, idx + 8) {
+                let t = texts[j]
+                if j > idx && (t == "套餐基础积分" || t == "平台奖励积分" || t.contains("加购") || t.contains("加油包")) {
+                    break
+                }
+                if let m = t.range(of: #"已使用\s*([0-9][0-9,]*\.?[0-9]*)\s*/\s*([0-9][0-9,]*\.?[0-9]*)"#, options: .regularExpression) {
+                    let seg = String(t[m])
+                    let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." && $0 != "," }).compactMap { parseWbNumber(String($0)) }
+                    if nums.count >= 2 { used = nums[0]; total = nums[1] }
+                }
+                if let m = t.range(of: #"剩余\s*([0-9]+\.?[0-9]*)\s*%"#, options: .regularExpression) {
+                    let seg = String(t[m])
+                    let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double(String($0)) }
+                    if let v = nums.first { pct = v }
+                }
+            }
+            return (used, total, pct)
+        }
+
+        func parsePoolDate(near idx: Int, keywords: [String]) -> String {
+            for j in (idx + 1)..<min(texts.count, idx + 7) {
+                let t = texts[j]
+                if t == "套餐基础积分" || t == "平台奖励积分" || t.contains("加购") || t.contains("加油包") { break }
+                if keywords.contains(where: { t.lowercased().contains($0) }) {
+                    let iso = parseWbDateIso(t)
+                    if !iso.isEmpty { return iso }
+                }
+            }
+            return ""
+        }
+
+        for (idx, txt) in texts.enumerated() {
+            if planLabel.isEmpty && (txt == "体验版" || txt == "个人版" || txt == "免费版" || txt == "标准版" || txt == "专业版" || txt == "企业版" || txt == "Pro" || txt == "Free" || txt == "Standard") {
+                planLabel = txt
+            }
+            if totalAvail == nil && (txt == "可用积分" || txt.lowercased() == "available credits") {
+                if idx > 0, let prev = parseWbNumber(texts[idx - 1]) {
+                    totalAvail = prev
+                } else if idx + 1 < texts.count, let next = parseWbNumber(texts[idx + 1]) {
+                    totalAvail = next
+                }
+            }
+            if txt == "套餐基础积分" || txt.contains("套餐基础") {
+                let usage = parsePoolUsage(near: idx)
+                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
+                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
+                if let rem = remOpt {
+                    let dt = parsePoolDate(near: idx, keywords: ["下次刷新", "刷新", "reset"])
+                    if !dt.isEmpty && resetAt.isEmpty { resetAt = dt }
+                    var pkg: [String: Any] = ["name": "套餐基础积分", "remaining": rem, "expiresAt": dt, "pool": "plan"]
+                    if let t = usage.total { pkg["total"] = t }
+                    if let u = usage.used { pkg["used"] = u }
+                    if let pc = usage.pct { pkg["remainingPct"] = pc }
+                    packages.append(pkg)
+                    planSum += rem
+                    hasPlan = true
+                }
+            } else if txt == "平台奖励积分" || txt.contains("奖励积分") || txt.contains("赠送积分") {
+                let usage = parsePoolUsage(near: idx)
+                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
+                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
+                if let rem = remOpt {
+                    let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                    var pkg: [String: Any] = ["name": "平台奖励积分", "remaining": rem, "expiresAt": dt, "pool": "reward"]
+                    if let t = usage.total { pkg["total"] = t }
+                    if let u = usage.used { pkg["used"] = u }
+                    if let pc = usage.pct { pkg["remainingPct"] = pc }
+                    packages.append(pkg)
+                    rewardSum += rem
+                    hasReward = true
+                }
+            } else if txt.contains("加购") || txt.contains("加油包") || txt.lowercased().contains("add-on") {
+                let usage = parsePoolUsage(near: idx)
+                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
+                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
+                if let rem = remOpt {
+                    let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                    var pkg: [String: Any] = ["name": "加购积分", "remaining": rem, "expiresAt": dt, "pool": "addon"]
+                    if let t = usage.total { pkg["total"] = t }
+                    if let u = usage.used { pkg["used"] = u }
+                    if let pc = usage.pct { pkg["remainingPct"] = pc }
+                    packages.append(pkg)
+                    addonSum += rem
+                    hasAddon = true
+                }
+            }
+        }
+
+        let hasAnyPool = hasPlan || hasReward || hasAddon
+        let poolRemainingSum = (planSum + rewardSum + addonSum)
+        let remaining: Double
+        if hasAnyPool {
+            remaining = (poolRemainingSum * 100).rounded() / 100
+        } else if let t = totalAvail {
+            remaining = t
+        } else {
+            return nil
+        }
+
+        var breakdown: [String: Double] = [:]
+        if hasPlan { breakdown["plan"] = (planSum * 100).rounded() / 100 }
+        if hasAddon && addonSum > 0 { breakdown["addon"] = (addonSum * 100).rounded() / 100 }
+        if hasReward && rewardSum > 0 { breakdown["reward"] = (rewardSum * 100).rounded() / 100 }
+
+        let totalSum = packages.reduce(0.0) { acc, pk in
+            acc + ((pk["total"] as? Double) ?? 0)
+        }
+
+        var result: [String: Any] = [
+            "ok": true,
+            "remaining": remaining,
+            "total": totalSum > 0 ? totalSum : NSNull(),
+            "plan": planLabel,
+            "breakdown": breakdown,
+            "packages": packages,
+            "reset_at": resetAt,
+            "region": "cn",
+            "source": "workbuddy_panel_ax",
+        ]
+        if let rawTotal = totalAvail {
+            result["reported_remaining"] = rawTotal
+        }
+        return result
+    }
+
+    @discardableResult
+    func openWorkBuddySettingsViaMenuBar(_ appEl: AXUIElement) -> Bool {
+        var mbRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &mbRef) == .success,
+              let mb = mbRef else {
+            return false
+        }
+        for item in axChildren(mb as! AXUIElement).dropFirst().prefix(2) {
+            for sub in axChildren(item) {
+                for mi in axChildren(sub) {
+                    let t = axStringAttr(mi, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let low = t.lowercased()
+                    if t.contains("系统") || low.contains("system") { continue }
+                    if t.hasPrefix("设置") || t.contains("偏好") || low.hasPrefix("settings") || low.hasPrefix("preferences") {
+                        AXUIElementSetMessagingTimeout(mi, 0.5)
+                        if AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    func clickWorkBuddyCreditsNavTab(_ win: AXUIElement) -> Bool {
+        // Strictly read-only navigation tab ("套餐和积分" / "套餐与积分") — NEVER click purchase/redeem/check-in buttons.
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 1800 {
+            let (el, d) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXButtonRole as String) || role == "AXRadioButton" || role == "AXTab" || role == "AXStaticText" || role == "AXRow" || role == "AXGroup" {
+                let title = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let val = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = !title.isEmpty ? title : val
+                let low = label.lowercased()
+                let isCreditsTab = label == "套餐和积分" || label == "套餐与积分"
+                    || label.contains("套餐和积分") || label.contains("套餐与积分")
+                    || (low.contains("plan") && low.contains("credit"))
+                if isCreditsTab {
+                    AXUIElementSetMessagingTimeout(el, 0.5)
+                    if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                        return true
+                    }
+                    // Fallback: try pressing parent element if the label was a nested AXStaticText
+                    var parentRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+                       let p = parentRef {
+                        let parentEl = p as! AXUIElement
+                        AXUIElementSetMessagingTimeout(parentEl, 0.5)
+                        if AXUIElementPerformAction(parentEl, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+            }
+            if d < 24 {
+                for k in axChildren(el).reversed() { stack.append((k, d + 1)) }
+            }
+        }
+        return false
+    }
+
+    func postWorkBuddyQuotaToServer(_ payload: [String: Any], accountId: String = "") {
+        guard !cooperationToken.isEmpty else { return }
+        guard let url = URL(string: "http://127.0.0.1:3848/api/cooperation/providers/workbuddy-sync") else { return }
+        var body: [String: Any] = [
+            "remaining": payload["remaining"] ?? 0,
+            "plan": payload["plan"] ?? "",
+            "breakdown": payload["breakdown"] ?? [:],
+            "packages": payload["packages"] ?? [],
+            "resetAt": payload["reset_at"] ?? "",
+            "region": payload["region"] ?? "cn",
+            "source": "workbuddy_panel_ax",
+        ]
+        if !accountId.isEmpty { body["accountId"] = accountId }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cooperationToken, forHTTPHeaderField: "X-Cooperation-Token")
+        req.httpBody = jsonData
+        req.timeoutInterval = 4.0
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    func syncWorkBuddyAppQuota(silentOnly: Bool = true, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
+            return
+        }
+        let wbBundleId = "com.tencent.workbuddy.mac"
+        var wbApp = NSRunningApplication.runningApplications(withBundleIdentifier: wbBundleId).first
+        if wbApp == nil {
+            if silentOnly {
+                completion(["ok": false, "silent_skip": true, "reason": "app_not_running", "hint": "WorkBuddy 没打开（后台不自动拉起）"])
+                return
+            }
+            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: wbBundleId)
+                ?? (FileManager.default.fileExists(atPath: "/Applications/WorkBuddy.app") ? URL(fileURLWithPath: "/Applications/WorkBuddy.app") : nil) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                let sem = DispatchSemaphore(value: 0)
+                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in sem.signal() }
+                _ = sem.wait(timeout: .now() + 4.0)
+                for _ in 0..<25 {
+                    if let running = NSRunningApplication.runningApplications(withBundleIdentifier: wbBundleId).first {
+                        wbApp = running
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.15)
+                }
+            }
+        }
+        guard let wbApp else {
+            completion(["ok": false, "reason": "app_not_running", "hint": "WorkBuddy 没打开，也未找到已安装的 WorkBuddy.app"])
+            return
+        }
+
+        let appEl = AXUIElementCreateApplication(wbApp.processIdentifier)
+        AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+        var winsRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef)
+        var wins = (winsRef as? [AXUIElement]) ?? []
+
+        // Fast zero-UI path: if 套餐与积分 is already visible, read directly
+        for w in wins {
+            if let direct = readWorkBuddyCreditsFromWindow(w) {
+                postWorkBuddyQuotaToServer(direct, accountId: accountId)
+                completion(direct)
+                return
+            }
+        }
+        // During background auto-refresh (silentOnly), NEVER click menus or pop open windows — zero interruption!
+        if silentOnly {
+            completion(["ok": false, "silent_skip": true, "hint": "后台自动刷新仅在 WorkBuddy 已打开积分页时静默读取，不自动弹窗打断"])
+            return
+        }
+        let prevFrontApp = NSWorkspace.shared.frontmostApplication
+
+        let wasHidden = wbApp.isHidden
+        let wasMinimized = wins.first.map { axBoolAttr($0, kAXMinimizedAttribute as String, defaultValue: false) } ?? false
+        var wasCoopVisible = false
+        DispatchQueue.main.sync { [weak self] in
+            wasCoopVisible = self?.panel?.isVisible ?? false
+        }
+
+        _ = openWorkBuddySettingsViaMenuBar(appEl)
+        // Wait until the settings navigation tab ("套餐和积分" / "套餐与积分") appears and can be clicked across any open window.
+        var clickedTab = false
+        for _ in 0..<25 {
+            Thread.sleep(forTimeInterval: 0.12)
+            var curRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &curRef)
+            wins = (curRef as? [AXUIElement]) ?? []
+            for w in wins {
+                if clickWorkBuddyCreditsNavTab(w) {
+                    clickedTab = true
+                    break
+                }
+            }
+            if clickedTab { break }
+        }
+        guard !wins.isEmpty else {
+            completion(["ok": false, "reason": "no_window", "hint": "WorkBuddy 窗口未打开，请先打开 WorkBuddy 后重试"])
+            return
+        }
+
+        var found: [String: Any]? = nil
+        for _ in 0..<25 {
+            Thread.sleep(forTimeInterval: 0.12)
+            for w in wins {
+                if let snap = readWorkBuddyCreditsFromWindow(w) {
+                    found = snap
+                    break
+                }
+            }
+            if found != nil { break }
+        }
+        // Retry once if the tab switch didn't finish rendering before reading credits
+        if found == nil {
+            var curRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &curRef)
+            wins = (curRef as? [AXUIElement]) ?? wins
+            for w in wins {
+                if clickWorkBuddyCreditsNavTab(w) { break }
+            }
+            for attempt in 0..<48 {
+                if attempt == 16 || attempt == 32 {
+                    for w in wins { if clickWorkBuddyCreditsNavTab(w) { break } }
+                }
+                Thread.sleep(forTimeInterval: 0.25)
+                for w in wins {
+                    if let snap = readWorkBuddyCreditsFromWindow(w) {
+                        found = snap
+                        break
+                    }
+                }
+                if found != nil { break }
+            }
+        }
+
+        if wasMinimized, let firstWin = wins.first {
+            _ = AXUIElementSetAttributeValue(firstWin, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        }
+        if wasHidden { _ = wbApp.hide() }
+        DispatchQueue.main.async { [weak self] in
+            if wasCoopVisible {
+                self?.showPanel()
+            } else if let prev = prevFrontApp,
+                      prev.bundleIdentifier != wbBundleId,
+                      prev.bundleIdentifier != Bundle.main.bundleIdentifier {
+                prev.activate(options: [])
+            }
+        }
+
+        if let snap = found {
+            postWorkBuddyQuotaToServer(snap, accountId: accountId)
+            logPaste("syncWorkBuddyAppQuota ok remaining=\(snap["remaining"] ?? "?") plan=\(snap["plan"] ?? "")")
+            completion(snap)
+        } else {
+            completion(["ok": false, "reason": "credits_not_found", "hint": "这次没读到积分（页面可能还没加载完），已保留上次数字。点「打开 WorkBuddy 查看积分」等页面显示后，再点刷新即可"])
+        }
     }
 }

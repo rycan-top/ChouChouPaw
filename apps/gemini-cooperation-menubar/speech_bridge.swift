@@ -1,0 +1,408 @@
+import AVFoundation
+import Cocoa
+import Speech
+import WebKit
+
+/// Native macOS on-device Speech Recognition bridge for WKWebView.
+/// Protocol (unified with Windows):
+///   Web -> Native: { action: "start" | "stop" | "open_settings", locale?: "zh-CN", silenceTimeoutMs?: 3500, target?: "microphone" | "speech" }
+///   Native -> Web: window.__gcSpeechBridgeEvent({ type: "state" | "partial" | "final" | "error", ... })
+/// Privacy: Strictly on-device (`requiresOnDeviceRecognition = true`), never uploads audio.
+final class SpeechBridgeManager {
+    private let emitHandler: ([String: Any]) -> Void
+    private var speechRecognizer: SFSpeechRecognizer?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private let audioEngine = AVAudioEngine()
+
+    private var isListening = false
+    private var isStopping = false
+    private var hasEmittedFinal = false
+    private var sessionSeq: UInt64 = 0
+    private var lastTranscript: String = ""
+    private var pendingStopReason: String = "user_stop"
+    private var hasHeardSpeech = false
+    private var lastRmsResetTime: CFAbsoluteTime = 0
+
+    private var silenceTimer: Timer?
+    private var finalizeFallbackTimer: Timer?
+    private var silenceTimeoutSec: TimeInterval = 3.5
+    private let initialSilenceTimeoutSec: TimeInterval = 8.0
+    private let rmsSpeechThreshold: Float = 0.015
+
+    init(emitHandler: @escaping ([String: Any]) -> Void) {
+        self.emitHandler = emitHandler
+    }
+
+    func start(localeId: String = "zh-CN", silenceTimeoutMs: Int = 3500) {
+        DispatchQueue.main.async { [weak self] in
+            self?.startOnMain(localeId: localeId, silenceTimeoutMs: silenceTimeoutMs)
+        }
+    }
+
+    func stop(reason: String = "user_stop") {
+        DispatchQueue.main.async { [weak self] in
+            self?.stopOnMain(reason: reason)
+        }
+    }
+
+    func shutdown() {
+        DispatchQueue.main.async { [weak self] in
+            self?.teardownOnMain(emitStopped: false)
+        }
+    }
+
+    private func startOnMain(localeId: String, silenceTimeoutMs: Int) {
+        if isListening && !isStopping {
+            stopOnMain(reason: "user_stop")
+            return
+        }
+        teardownOnMain(emitStopped: false)
+        sessionSeq &+= 1
+        let seq = sessionSeq
+        lastTranscript = ""
+        hasHeardSpeech = false
+        hasEmittedFinal = false
+        isStopping = false
+        pendingStopReason = "user_stop"
+        let clampedMs = max(1500, min(15000, silenceTimeoutMs))
+        silenceTimeoutSec = TimeInterval(clampedMs) / 1000.0
+
+        checkMicrophonePermission(seq: seq, localeId: localeId)
+    }
+
+    private func checkMicrophonePermission(seq: UInt64, localeId: String) {
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch micStatus {
+        case .authorized:
+            checkSpeechPermission(seq: seq, localeId: localeId)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self, self.sessionSeq == seq else { return }
+                    if granted {
+                        self.checkSpeechPermission(seq: seq, localeId: localeId)
+                    } else {
+                        self.emitMicDenied()
+                    }
+                }
+            }
+        case .denied, .restricted:
+            emitMicDenied()
+        @unknown default:
+            emitMicDenied()
+        }
+    }
+
+    private func checkSpeechPermission(seq: UInt64, localeId: String) {
+        let authStatus = SFSpeechRecognizer.authorizationStatus()
+        switch authStatus {
+        case .authorized:
+            beginRecognitionSession(seq: seq, localeId: localeId)
+        case .notDetermined:
+            SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                DispatchQueue.main.async {
+                    guard let self, self.sessionSeq == seq else { return }
+                    if status == .authorized {
+                        self.beginRecognitionSession(seq: seq, localeId: localeId)
+                    } else {
+                        self.emitSpeechDenied()
+                    }
+                }
+            }
+        case .denied, .restricted:
+            emitSpeechDenied()
+        @unknown default:
+            emitSpeechDenied()
+        }
+    }
+
+    private func beginRecognitionSession(seq: UInt64, localeId: String) {
+        guard sessionSeq == seq else { return }
+
+        let cleanedLocale = localeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredLocales = [
+            cleanedLocale.isEmpty ? "zh-CN" : cleanedLocale,
+            "zh-Hans-CN",
+            "zh-CN",
+            Locale.current.identifier,
+        ]
+        var recognizer: SFSpeechRecognizer?
+        for id in preferredLocales {
+            if let candidate = SFSpeechRecognizer(locale: Locale(identifier: id)) {
+                recognizer = candidate
+                break
+            }
+        }
+        guard let recognizer else {
+            emitError(
+                code: "recognizer_unavailable",
+                message: "系统语音识别器不可用，请检查 macOS 听写语言设置，或连按两下 Fn 使用系统听写。",
+                settingsPath: "系统设置 → 键盘 → 听写",
+                target: "speech",
+                canOpenSettings: true
+            )
+            return
+        }
+        guard recognizer.isAvailable else {
+            emitError(
+                code: "recognizer_unavailable",
+                message: "系统本地语音识别暂不可用，请稍后重试，或连按两下 Fn 使用系统听写。",
+                settingsPath: "系统设置 → 键盘 → 听写",
+                target: "speech",
+                canOpenSettings: true
+            )
+            return
+        }
+        guard recognizer.supportsOnDeviceRecognition else {
+            emitError(
+                code: "on_device_unavailable",
+                message: "当前系统尚未就绪中文离线语音模型（为保护隐私不上传录音），请在系统设置开启离线听写，或连按两下 Fn 使用系统听写。",
+                settingsPath: "系统设置 → 键盘 → 听写",
+                target: "speech",
+                canOpenSettings: true
+            )
+            return
+        }
+
+        let inputNode = audioEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            emitError(
+                code: "no_microphone",
+                message: "未检测到可用麦克风输入设备，请检查系统声音输入设置。",
+                settingsPath: "系统设置 → 声音 → 输入",
+                target: "microphone",
+                canOpenSettings: true
+            )
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        request.taskHint = .dictation
+
+        self.speechRecognizer = recognizer
+        self.recognitionRequest = request
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self, weak request] buffer, _ in
+            request?.append(buffer)
+            guard let self else { return }
+            let rms = SpeechBridgeManager.computeRms(buffer)
+            if rms >= self.rmsSpeechThreshold {
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - self.lastRmsResetTime >= 0.35 {
+                    self.lastRmsResetTime = now
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.sessionSeq == seq, self.isListening, !self.isStopping else { return }
+                        self.hasHeardSpeech = true
+                        self.scheduleSilenceTimer(seq: seq, timeout: self.silenceTimeoutSec)
+                    }
+                }
+            }
+        }
+
+        do {
+            audioEngine.prepare()
+            try audioEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            self.recognitionRequest = nil
+            emitError(
+                code: "no_microphone",
+                message: "无法启动麦克风录音（\(error.localizedDescription)），请检查麦克风设备或权限。",
+                settingsPath: "系统设置 → 隐私与安全性 → 麦克风",
+                target: "microphone",
+                canOpenSettings: true
+            )
+            return
+        }
+
+        isListening = true
+        emit([
+            "type": "state",
+            "state": "listening",
+            "onDevice": true,
+            "engine": "apple_speech",
+            "locale": recognizer.locale.identifier,
+        ])
+        scheduleSilenceTimer(seq: seq, timeout: initialSilenceTimeoutSec)
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.sessionSeq == seq else { return }
+
+                if let result {
+                    let transcript = result.bestTranscription.formattedString
+                    if !transcript.isEmpty {
+                        self.lastTranscript = transcript
+                        self.hasHeardSpeech = true
+                        if !self.isStopping {
+                            self.scheduleSilenceTimer(seq: seq, timeout: self.silenceTimeoutSec)
+                        }
+                    }
+
+                    if result.isFinal {
+                        let finalText = transcript.isEmpty ? self.lastTranscript : transcript
+                        let reason = self.isStopping ? self.pendingStopReason : "recognizer_final"
+                        self.finishWithFinal(text: finalText, reason: reason)
+                        return
+                    } else if !self.isStopping && !transcript.isEmpty {
+                        self.emit([
+                            "type": "partial",
+                            "text": transcript,
+                        ])
+                    }
+                }
+
+                if let error {
+                    if self.isStopping {
+                        self.finishWithFinal(text: self.lastTranscript, reason: self.pendingStopReason)
+                        return
+                    }
+                    let nsErr = error as NSError
+                    // Benign Apple Speech cancellation / silence codes (1110 = no speech, 209/216 = canceled)
+                    if nsErr.code == 1110 || nsErr.code == 216 || nsErr.code == 209 {
+                        self.finishWithFinal(text: self.lastTranscript, reason: nsErr.code == 1110 ? "silence_timeout" : "user_stop")
+                        return
+                    }
+                    let errMsg = error.localizedDescription
+                    self.teardownOnMain(emitStopped: true)
+                    self.emitError(
+                        code: "recognition_failed",
+                        message: "本地语音识别中断：\(errMsg)",
+                        settingsPath: "",
+                        target: "",
+                        canOpenSettings: false
+                    )
+                }
+            }
+        }
+    }
+
+    private func stopOnMain(reason: String) {
+        guard isListening else {
+            emit(["type": "state", "state": "stopped"])
+            return
+        }
+        if isStopping { return }
+        isStopping = true
+        pendingStopReason = reason
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+
+        let seq = sessionSeq
+        finalizeFallbackTimer?.invalidate()
+        finalizeFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            guard let self, self.sessionSeq == seq else { return }
+            self.finishWithFinal(text: self.lastTranscript, reason: reason)
+        }
+    }
+
+    private func finishWithFinal(text: String, reason: String) {
+        if hasEmittedFinal { return }
+        hasEmittedFinal = true
+        let trimmed = text
+        teardownOnMain(emitStopped: false)
+        emit([
+            "type": "final",
+            "text": trimmed,
+            "reason": reason,
+        ])
+        emit([
+            "type": "state",
+            "state": "stopped",
+        ])
+    }
+
+    private func teardownOnMain(emitStopped: Bool) {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        finalizeFallbackTimer?.invalidate()
+        finalizeFallbackTimer = nil
+
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+
+        let wasListening = isListening
+        isListening = false
+        isStopping = false
+
+        if emitStopped && wasListening {
+            emit(["type": "state", "state": "stopped"])
+        }
+    }
+
+    private func scheduleSilenceTimer(seq: UInt64, timeout: TimeInterval) {
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+            guard let self, self.sessionSeq == seq, self.isListening, !self.isStopping else { return }
+            self.stopOnMain(reason: "silence_timeout")
+        }
+    }
+
+    private func emitMicDenied() {
+        emitError(
+            code: "mic_denied",
+            message: "麦克风权限未开启。请前往「系统设置 → 隐私与安全性 → 麦克风」允许 Gemini Cooperation 后重试。",
+            settingsPath: "系统设置 → 隐私与安全性 → 麦克风",
+            target: "microphone",
+            canOpenSettings: true
+        )
+    }
+
+    private func emitSpeechDenied() {
+        emitError(
+            code: "speech_denied",
+            message: "语音识别权限未开启。请前往「系统设置 → 隐私与安全性 → 语音识别」允许 Gemini Cooperation 后重试。",
+            settingsPath: "系统设置 → 隐私与安全性 → 语音识别",
+            target: "speech",
+            canOpenSettings: true
+        )
+    }
+
+    private func emitError(code: String, message: String, settingsPath: String, target: String, canOpenSettings: Bool) {
+        emit([
+            "type": "error",
+            "code": code,
+            "message": message,
+            "settingsPath": settingsPath,
+            "target": target,
+            "canOpenSettings": canOpenSettings,
+        ])
+        emit(["type": "state", "state": "stopped"])
+    }
+
+    private func emit(_ payload: [String: Any]) {
+        emitHandler(payload)
+    }
+
+    private static func computeRms(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let samples = channelData[0]
+        let count = Int(buffer.frameLength)
+        var sumSq: Float = 0
+        for i in 0..<count {
+            let s = samples[i]
+            sumSq += s * s
+        }
+        return sqrtf(sumSq / Float(count))
+    }
+}

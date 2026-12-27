@@ -28,12 +28,15 @@ const {
   _setDesktopRunnerForTest,
 } = await import("../src/tools/local_agents.js");
 
-// 1. Recognition dictionary: Top-18 CLI + Top-20 Desktop mainstream agents (38 total, no VS Code), channels assigned, no auto-approve flags
+// 1. Recognition dictionary: Top-19 CLI + Top-21 Desktop mainstream agents (40 total, including ZCode CLI + Desktop, no VS Code), channels assigned, no auto-approve flags
 assert.equal(AGENT_DICTIONARY, AGENT_PRESETS);
-assert.equal(AGENT_DICTIONARY.length, 38);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 18);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 20);
+assert.equal(AGENT_DICTIONARY.length, 40);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 19);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 21);
 const byId = Object.fromEntries(AGENT_DICTIONARY.map((p) => [p.id, p]));
+assert.equal(byId["zcode"].providerId, "zhipu");
+assert.equal(byId["zcode-cli"].providerId, "zhipu");
+assert.equal(byId["zcode-cli"].channel, "cli");
 assert.equal(byId["antigravity-desktop"].channel, "cdp");
 assert.equal(byId["gemini-app"].channel, "queue");
 assert.equal(byId["claude-desktop"].channel, "none");
@@ -129,6 +132,28 @@ const groups = displayGroups(agents);
 assert.equal(groups.pinned.length, 2, "first 2 installed pinned");
 assert.ok(groups.folded.length >= 2, "remaining installed folded");
 assert.equal(groups.unset, undefined, "no unset section in fact-based display");
+
+// displayGroups preserves all callable channels (cli/cdp/queue) under same providerId,
+// puts channel==="queue" (Gemini 桌面版) into dispatchable, and only deduplicates channel==="none" shells when provider has CLI.
+{
+  const dg = displayGroups([
+    { id: "agy", label: "Antigravity CLI", kind: "cli", channel: "cli", providerId: "gemini", installed: true, dispatchable: true, enabled: true },
+    { id: "antigravity-desktop", label: "Antigravity 桌面版", kind: "desktop", channel: "cdp", providerId: "gemini", installed: true, dispatchable: true, enabled: true },
+    { id: "gemini-app", label: "Gemini 桌面版", kind: "desktop", channel: "queue", channel_note: "走合作队列派单", providerId: "gemini-app", installed: true, dispatchable: false, enabled: false },
+    { id: "claude", label: "Claude Code", kind: "cli", channel: "cli", providerId: "claude", installed: true, dispatchable: true, enabled: true },
+    { id: "claude-desktop", label: "Claude 桌面版", kind: "desktop", channel: "none", providerId: "claude", installed: true, dispatchable: false, enabled: false },
+    { id: "cursor", label: "Cursor", kind: "desktop", channel: "none", providerId: "cursor", installed: true, dispatchable: false, enabled: false },
+  ]);
+  const dispIds = dg.groups.dispatchable.map((a) => a.id);
+  const instIds = dg.groups.install_cli.map((a) => a.id);
+  assert.ok(dispIds.includes("agy"), "Antigravity CLI stays in dispatchable");
+  assert.ok(dispIds.includes("antigravity-desktop"), "Antigravity Desktop (CDP) must NOT be shadowed by Antigravity CLI");
+  assert.ok(dispIds.includes("gemini-app"), "Gemini Desktop (queue) belongs in dispatchable, not install_cli");
+  assert.ok(!instIds.includes("gemini-app"), "Gemini Desktop must not be sent to install_cli");
+  assert.equal(dg.groups.dispatchable.find((a) => a.id === "gemini-app").next_step, "走合作队列派单");
+  assert.ok(!dispIds.includes("claude-desktop") && !instIds.includes("claude-desktop"), "channel=none desktop shell deduped when provider has CLI");
+  assert.ok(instIds.includes("cursor"), "channel=none desktop shell without CLI stays in install_cli");
+}
 
 // Child PATH prepends binary directory (critical for nvm-installed CLIs)
 const childEnv = buildChildEnvForBinary(fakeCodex, { PATH: "/usr/bin:/bin" });

@@ -3,7 +3,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { getTunnelStatus, switchTunnel } from "./tunnel.js";
 
 function printStatus(st) {
-  console.log("\n=== Mac MCP 隧道状态 ===");
+  console.log("\n=== MCP 隧道状态 ===");
   console.log(`当前活跃: ${st.active_provider}`);
   if (st.mcp_url) console.log(`MCP URL : ${st.mcp_url}`);
   if (st.ngrok_domain) console.log(`ngrok 域名: ${st.ngrok_domain}`);

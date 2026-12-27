@@ -29,13 +29,15 @@ export const DEV_CODING_TOOLS = new Set([
   "write_file",
   "run_shell",
   "do_all_process",
+  "batch_invoke",
+  "wait_for_task",
   "diagnose_changes",
   "find_tools",
   "invoke_tool",
   "switch_tool_profile",
 ]);
 
-/** Remote OAuth frozen core facade (15 tools; excludes switch_tool_profile to preserve Prompt Cache & Gemini auth snapshot). */
+/** Remote OAuth frozen core facade (16 tools; excludes switch_tool_profile to preserve Prompt Cache & Gemini auth snapshot). */
 export const FROZEN_CODING_TOOLS = new Set(
   [...DEV_CODING_TOOLS].filter((name) => name !== "switch_tool_profile"),
 );

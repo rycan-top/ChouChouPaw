@@ -6,6 +6,7 @@ import path from "node:path";
 import { augmentedPath, homeDir, killProcessGroup, sendNotification } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
+import { spillOversizedOutput } from "../response_guard.js";
 import {
   createTaskWorktree,
   findTaskMetaByConversation,
@@ -473,9 +474,15 @@ export async function runGetAntigravityTaskStatus({ task_id = "latest", tail_cha
     agy_status: parsed?.status || null,
     usage: parsed?.usage || null,
     response: parsed?.response ? truncateText(parsed.response, tail_chars) : null,
+    ...(parsed?.response && parsed.response.length > tail_chars
+      ? {
+          response_truncated: true,
+          full_output_path: spillOversizedOutput(`agy_${meta.task_id || "task"}`, parsed.response),
+        }
+      : {}),
     error: parsed?.error || null,
     stdout_tail: !parsed?.response && stdoutText ? stdoutText.slice(-tail_chars) : null,
-    stderr_tail: stderrText ? stderrText.slice(-Math.min(tail_chars, 3000)) : null,
+    stderr_tail: stderrText ? stderrText.slice(-Math.min(tail_chars, 2000)) : null,
   };
 }
 
@@ -645,10 +652,10 @@ export function registerAntigravityTools(server) {
         .number()
         .int()
         .min(200)
-        .max(30_000)
+        .max(16_000)
         .optional()
-        .default(6000)
-        .describe("Max characters of stdout/stderr tail to return"),
+        .default(4000)
+        .describe("Max characters of stdout/stderr tail to return (default 4000)"),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ task_id, tail_chars }) => {
@@ -665,7 +672,7 @@ export function registerAntigravityTools(server) {
 
   server.tool(
     "list_antigravity_tasks",
-    "List recent Antigravity CLI tasks launched through this Mac MCP server, including worktree path/branch when isolated.",
+    "List recent Antigravity CLI tasks launched through this MCP server, including worktree path/branch when isolated.",
     {
       limit: z.number().int().min(1).max(50).optional().default(10),
     },

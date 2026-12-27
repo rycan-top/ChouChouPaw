@@ -468,7 +468,7 @@ export async function runInspectWebPage({
       headings: pageInfo.headings || [],
       click_result: clickResult,
       screenshot_path: savedScreenshot,
-      text_excerpt: truncateText(pageInfo.body_text || "", max_text_chars),
+      text_excerpt: truncateText(pageInfo.body_text || "", Math.min(max_text_chars ?? 2500, 8_000)),
     };
   } finally {
     cdp?.close();

@@ -20,6 +20,7 @@ const {
   fetchQuota,
   setAccountSecret,
 } = await import("../src/cooperation/providers.js");
+const { defaultQuotaEngine } = await import("../src/cooperation/quota_model.js");
 
 try {
   // 1. Bailian window drift sample A: 5h + 7d windows
@@ -90,6 +91,16 @@ try {
   assert.equal(parseSuperGrokQuota({ remainingQueries: 60, totalQueries: 100 }).windows[0].usedPercent, 40);
 
   setAccountSecret("keychain:quota:sg-1", "grok_tok_redacted");
+  assert.equal(defaultQuotaEngine.isChannelEnabled("supergrok"), false, "SuperGrok unofficial channel must default to OFF");
+  let sgOffReqs = 0;
+  const sgOff = await fetchQuota(
+    { id: "supergrok", name: "SuperGrok", adapter: "local_auto", baseUrl: "https://grok.com" },
+    { id: "sg-1", label: "grok-user", authRef: "keychain:quota:sg-1" },
+    async () => { sgOffReqs += 1; return { ok: true, status: 200, json: async () => ({}) }; },
+  );
+  assert.equal(sgOffReqs, 0);
+  assert.equal(sgOff.status, "disabled");
+  defaultQuotaEngine.setChannelEnabled("supergrok", true);
   const sgSnap = await fetchQuota(
     { id: "supergrok", name: "SuperGrok", adapter: "local_auto", baseUrl: "https://grok.com" },
     { id: "sg-1", label: "grok-user", authRef: "keychain:quota:sg-1" },

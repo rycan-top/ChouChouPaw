@@ -76,13 +76,19 @@
     return list;
   }
 
-  function replayConversationsRpc() {
+  var lastUsageRpcAt = 0;
+  var lastConvsRpcAt = 0;
+
+  function replayConversationsRpc(force) {
     try {
+      var now = Date.now();
+      if (!force && lastConvsRpcAt > 0 && (now - lastConvsRpcAt) < 15000) return;
       var wiz = window.WIZ_global_data || {};
       var at = wiz.SNlM0e;
       var bl = wiz.cfb2h;
       var fsid = wiz.FdrFJe;
       if (!at || !origFetch) return;
+      lastConvsRpcAt = now;
       var match = location.pathname.match(/^\/u\/\d+(?=\/|$)/);
       var accountPrefix = match ? match[0] : "";
       var sourcePath = accountPrefix + "/app";
@@ -241,13 +247,16 @@
     return null;
   }
 
-  function replayUsageRpc() {
+  function replayUsageRpc(force) {
     try {
+      var now = Date.now();
+      if (!force && lastUsageRpcAt > 0 && (now - lastUsageRpcAt) < 45000) return;
       var wiz = window.WIZ_global_data || {};
       var at = wiz.SNlM0e;
       var bl = wiz.cfb2h;
       var fsid = wiz.FdrFJe;
       if (!at || !origFetch) return;
+      lastUsageRpcAt = now;
       var match = location.pathname.match(/^\/u\/\d+(?=\/|$)/);
       var accountPrefix = match ? match[0] : "";
       var sourcePath = accountPrefix + "/usage";
@@ -297,19 +306,22 @@
   window.addEventListener("message", function (ev) {
     if (ev.source !== window) return;
     if (ev.data && ev.data.source === CMD && ev.data.type === "refresh-usage") {
-      replayUsageRpc();
+      replayUsageRpc(Boolean(ev.data.force));
     } else if (ev.data && ev.data.source === CMD && ev.data.type === "refresh-conversations") {
-      replayConversationsRpc();
+      replayConversationsRpc(Boolean(ev.data.force));
     }
   });
 
-  // Auto-run shortly after page bootstrap, then quietly every 60s for quota (conversations every 15s for fast title sync)
-  setTimeout(replayConversationsRpc, 2500);
-  setTimeout(replayUsageRpc, 3500);
+  // Auto-run once after page bootstrap; background.js drives periodic 3-min single-tab usage sync,
+  // and conversations refresh on navigation/completion/visibility-wake (with gentle 2-min visible fallback).
+  setTimeout(function () { replayConversationsRpc(true); }, 2500);
+  setTimeout(function () { replayUsageRpc(true); }, 3500);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && (Date.now() - lastUsageRpcAt) >= 60000) {
+      replayUsageRpc(false);
+    }
+  });
   setInterval(function () {
-    replayUsageRpc();
-  }, 60000);
-  setInterval(function () {
-    replayConversationsRpc();
-  }, 15000);
+    if (!document.hidden) replayConversationsRpc(false);
+  }, 120000);
 })();

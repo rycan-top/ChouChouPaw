@@ -35,15 +35,760 @@ export const PRESET_PROVIDERS = [
 ];
 
 export const AUTH_TYPES = new Set(["api_key", "oauth_cli", "session_ref"]);
-const VALID_ADAPTERS = new Set(["gemini_existing", "balance_api", "opencode_go", "local_auto", "unavailable"]);
+const VALID_ADAPTERS = new Set(["gemini_existing", "balance_api", "opencode_go", "local_auto", "muse_app", "unavailable"]);
 export const UNAVAILABLE_PROVIDER_IDS = new Set([
-  "muse", "trae", "siliconflow", "qwen",
+  "trae", "trae-intl", "siliconflow", "qwen",
 ]);
 // No-quota local/BYOK/retired tools: strictly excluded from quota accounts & add-account lists (dispatch/scan only)
 export const NO_QUOTA_TOOL_IDS = new Set([
   "cline", "aider", "goose", "klaus", "cherry-studio", "lm-studio", "ollama", "ollama-app", "hunyuan",
   "zed", "cherry-cloud", "lmstudio-cloud",
 ]);
+
+/**
+ * Canonical 7 dual-region brands (Plan 1).
+ * Single source of truth for brand-merged cards, region tabs, ledger separation,
+ * Manage Models brand grouping, and Add Account region auto-detection.
+ * Non-region separate ledgers (kimi-code, qoder, muse vs muse-code, opencode vs zen,
+ * supergrok vs xai) are intentionally NOT listed as region tabs here.
+ */
+export const DUAL_REGION_BRANDS = Object.freeze([
+  Object.freeze({
+    brand: "zcode",
+    name: "ZCode / Z.ai",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "zcode",
+      ledger: "zcode-cn",
+      region: "cn",
+      tabLabel: "国内版（ZCode）",
+      badgeLabel: "国内版",
+      baseUrl: "https://open.bigmodel.cn",
+      apiKeyUrl: "https://bigmodel.cn/usercenter/apikeys",
+      homeUrl: "https://bigmodel.cn/",
+      homeLabel: "bigmodel.cn",
+    }),
+    intl: Object.freeze({
+      providerId: "zai",
+      ledger: "zcode-intl",
+      region: "intl",
+      tabLabel: "国际版（Z.ai）",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.z.ai",
+      apiKeyUrl: "https://z.ai/manage-apikey/apikey-list",
+      homeUrl: "https://z.ai/",
+      homeLabel: "z.ai",
+    }),
+  }),
+  Object.freeze({
+    brand: "kimi",
+    name: "Kimi",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "moonshot",
+      ledger: "kimi-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://api.moonshot.cn",
+      apiKeyUrl: "https://platform.moonshot.cn/console/api-keys",
+      homeUrl: "https://platform.moonshot.cn/",
+      homeLabel: "platform.moonshot.cn",
+    }),
+    intl: Object.freeze({
+      providerId: "moonshot-intl",
+      ledger: "kimi-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.moonshot.ai",
+      apiKeyUrl: "https://platform.moonshot.ai/console/api-keys",
+      homeUrl: "https://platform.moonshot.ai/",
+      homeLabel: "platform.moonshot.ai",
+    }),
+  }),
+  Object.freeze({
+    brand: "kimi-code",
+    name: "Kimi Code",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "kimi-code",
+      ledger: "kimi-code-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://api.kimi.com/coding/v1",
+      apiKeyUrl: "https://www.kimi.com/code/console",
+      homeUrl: "https://www.kimi.com/code",
+      homeLabel: "kimi.com",
+    }),
+    intl: Object.freeze({
+      providerId: "kimi-code-intl",
+      ledger: "kimi-code-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.kimi.ai/coding/v1",
+      apiKeyUrl: "https://www.kimi.ai/code/console",
+      homeUrl: "https://www.kimi.ai/code",
+      homeLabel: "kimi.ai",
+    }),
+  }),
+  Object.freeze({
+    brand: "minimax",
+    name: "MiniMax",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "minimax",
+      ledger: "minimax-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://api.minimax.cn",
+      apiKeyUrl: "https://platform.minimaxi.com/",
+      homeUrl: "https://platform.minimaxi.com/",
+      homeLabel: "platform.minimaxi.com",
+    }),
+    intl: Object.freeze({
+      providerId: "minimax-intl",
+      ledger: "minimax-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.minimax.io",
+      apiKeyUrl: "https://platform.minimax.io/",
+      homeUrl: "https://platform.minimax.io/",
+      homeLabel: "platform.minimax.io",
+    }),
+  }),
+  Object.freeze({
+    brand: "siliconflow",
+    name: "SiliconFlow",
+    category: "relay",
+    cn: Object.freeze({
+      providerId: "siliconflow",
+      ledger: "siliconflow-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://api.siliconflow.cn",
+      apiKeyUrl: "https://cloud.siliconflow.cn/account/ak",
+      homeUrl: "https://cloud.siliconflow.cn/bills",
+      homeLabel: "cloud.siliconflow.cn",
+      unavailableNote: "国内站余额接口已下线，请去官网查看。",
+    }),
+    intl: Object.freeze({
+      providerId: "siliconflow-intl",
+      ledger: "siliconflow-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.siliconflow.com",
+      apiKeyUrl: "https://cloud.siliconflow.com/account/ak",
+      homeUrl: "https://cloud.siliconflow.com/",
+      homeLabel: "cloud.siliconflow.com",
+    }),
+  }),
+  Object.freeze({
+    brand: "workbuddy",
+    name: "WorkBuddy",
+    category: "relay",
+    cn: Object.freeze({
+      providerId: "workbuddy",
+      ledger: "workbuddy-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://www.codebuddy.cn",
+      apiKeyUrl: "https://www.codebuddy.cn/",
+      homeUrl: "https://www.codebuddy.cn/",
+      homeLabel: "codebuddy.cn",
+    }),
+    intl: Object.freeze({
+      providerId: "workbuddy-intl",
+      ledger: "workbuddy-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://www.workbuddy.ai",
+      apiKeyUrl: "https://www.workbuddy.ai/",
+      homeUrl: "https://www.workbuddy.ai/",
+      homeLabel: "workbuddy.ai",
+    }),
+  }),
+  Object.freeze({
+    brand: "trae",
+    name: "Trae",
+    category: "relay",
+    cn: Object.freeze({
+      providerId: "trae",
+      ledger: "trae-cn",
+      region: "cn",
+      tabLabel: "国内版（积分）",
+      badgeLabel: "国内版",
+      baseUrl: "",
+      homeUrl: "https://www.trae.cn/",
+      homeLabel: "trae.cn",
+    }),
+    intl: Object.freeze({
+      providerId: "trae-intl",
+      ledger: "trae-intl",
+      region: "intl",
+      tabLabel: "国际版（美元）",
+      badgeLabel: "国际版",
+      baseUrl: "",
+      homeUrl: "https://www.trae.ai/account-setting#usage",
+      homeLabel: "trae.ai",
+    }),
+  }),
+  Object.freeze({
+    brand: "bailian",
+    name: "阿里云百炼",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "bailian-plan",
+      ledger: "bailian-cn",
+      region: "cn",
+      tabLabel: "国内站",
+      badgeLabel: "国内站",
+      baseUrl: "https://coding.dashscope.aliyuncs.com",
+      apiKeyUrl: "https://bailian.console.aliyun.com/",
+      homeUrl: "https://bailian.console.aliyun.com/",
+      homeLabel: "bailian.console.aliyun.com",
+    }),
+    intl: Object.freeze({
+      providerId: "bailian-intl",
+      ledger: "bailian-intl",
+      region: "intl",
+      tabLabel: "国际站",
+      badgeLabel: "国际站",
+      baseUrl: "https://dashscope-intl.aliyuncs.com",
+      apiKeyUrl: "https://modelstudio.console.alibabacloud.com/",
+      homeUrl: "https://modelstudio.console.alibabacloud.com/",
+      homeLabel: "modelstudio.console.alibabacloud.com",
+    }),
+  }),
+]);
+
+const DUAL_BRAND_BY_PROVIDER_ID = new Map();
+const DUAL_BRAND_BY_ID = new Map();
+for (const b of DUAL_REGION_BRANDS) {
+  DUAL_BRAND_BY_ID.set(b.brand, b);
+  DUAL_BRAND_BY_PROVIDER_ID.set(b.cn.providerId, { brandDef: b, slot: b.cn });
+  DUAL_BRAND_BY_PROVIDER_ID.set(b.intl.providerId, { brandDef: b, slot: b.intl });
+}
+
+export function getDualRegionBrand(brandOrProviderId) {
+  const key = String(brandOrProviderId || "").trim().toLowerCase();
+  if (!key) return null;
+  if (DUAL_BRAND_BY_ID.has(key)) return DUAL_BRAND_BY_ID.get(key);
+  return DUAL_BRAND_BY_PROVIDER_ID.get(key)?.brandDef || null;
+}
+
+export function resolveProviderRegionMeta(providerOrId) {
+  const isObj = providerOrId && typeof providerOrId === "object";
+  const id = String(isObj ? providerOrId.id : providerOrId || "").trim().toLowerCase();
+  const baseUrl = String(isObj ? providerOrId.baseUrl : "").trim().toLowerCase();
+  const explicitRegion = String(isObj ? providerOrId.region : "").trim().toLowerCase();
+  const hit = DUAL_BRAND_BY_PROVIDER_ID.get(id);
+  if (hit) {
+    const { brandDef, slot } = hit;
+    let region = slot.region;
+    if (explicitRegion === "cn" || explicitRegion === "intl") {
+      region = explicitRegion;
+    } else if (baseUrl) {
+      if (id === "moonshot" && baseUrl.includes("moonshot.ai")) region = "intl";
+      else if (id === "minimax" && baseUrl.includes("minimax.io")) region = "intl";
+      else if (id === "zhipu" && baseUrl.includes("z.ai")) region = "intl";
+      else if (id === "siliconflow" && baseUrl.includes("siliconflow.com")) region = "intl";
+      else if (id === "workbuddy" && baseUrl.includes("workbuddy.ai")) region = "intl";
+      else if (id === "bailian-plan" && (baseUrl.includes("dashscope-intl") || baseUrl.includes("alibabacloud"))) region = "intl";
+    }
+    const resolvedSlot = region === "intl" ? brandDef.intl : brandDef.cn;
+    return {
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      ledger: resolvedSlot.ledger,
+      region,
+    };
+  }
+  return {
+    brand: String(isObj && providerOrId.brand ? providerOrId.brand : id),
+    brandName: String(isObj && providerOrId.name ? providerOrId.name : id),
+    ledger: String(isObj && providerOrId.ledger ? providerOrId.ledger : id),
+    region: explicitRegion === "cn" || explicitRegion === "intl" ? explicitRegion : "",
+  };
+}
+
+/**
+ * Read-only, zero-decryption ZCode metadata reader.
+ * Only inspects ~/.zcode/v2/setting.json and key names of ~/.zcode/v2/credentials.json
+ * (never decrypts or returns credential values).
+ */
+export function detectZCodeLocalMeta({ homeOverride = "", appsDirOverride = "" } = {}) {
+  const isHermetic = !homeOverride && !appsDirOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return { installed: false, loggedIn: false, region: "", encrypted: false, sources: [] };
+  const h = homeOverride || homeDir();
+  const appsDir = appsDirOverride || "/Applications";
+  const sources = [];
+  if (pathExists(path.join(appsDir, "ZCode.app")) || pathExists(path.join(h, "Applications", "ZCode.app"))) {
+    sources.push("ZCode.app");
+  }
+  const zcodeDir = path.join(h, ".zcode");
+  if (pathExists(zcodeDir)) sources.push("~/.zcode");
+  const appSupDir = path.join(h, "Library", "Application Support", "ZCode");
+  if (pathExists(appSupDir)) sources.push("Application Support/ZCode");
+  if (!sources.length) return { installed: false, loggedIn: false, region: "", encrypted: false, sources: [] };
+
+  let region = "";
+  let loggedIn = false;
+  let encrypted = false;
+  let planHint = "";
+  let userId = "";
+  try {
+    const settingPath = path.join(zcodeDir, "v2", "setting.json");
+    if (fs.existsSync(settingPath)) {
+      const s = JSON.parse(fs.readFileSync(settingPath, "utf8"));
+      const dom = String(s?.providerFamilyDomain || "").toLowerCase();
+      if (dom.includes("z.ai") || dom.includes("intl") || dom.includes("global")) region = "intl";
+      else if (dom.includes("bigmodel") || dom.includes("zhipu") || dom.includes("cn")) region = "cn";
+      const selKind = String(s?.providerFamilyConnectionSelections?.bigmodel?.kind || "").trim();
+      if (selKind) planHint = selKind;
+    }
+  } catch {}
+  try {
+    const onboardingPath = path.join(zcodeDir, "v2", "onboarding-record.json");
+    if (fs.existsSync(onboardingPath)) {
+      const ob = JSON.parse(fs.readFileSync(onboardingPath, "utf8"));
+      const entries = Array.isArray(ob?.entries) ? ob.entries : [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const uid = String(entries[i]?.userId || "").trim();
+        if (uid) {
+          userId = uid;
+          break;
+        }
+      }
+    }
+  } catch {}
+  try {
+    const credSrcPath = path.join(zcodeDir, "v2", "credential-source");
+    if (fs.existsSync(credSrcPath)) {
+      const srcVal = fs.readFileSync(credSrcPath, "utf8").trim().toLowerCase();
+      if (srcVal === "os" || srcVal === "keychain" || srcVal === "safeStorage") encrypted = true;
+    }
+  } catch {}
+  try {
+    const credPath = path.join(zcodeDir, "v2", "credentials.json");
+    if (fs.existsSync(credPath)) {
+      const credObj = JSON.parse(fs.readFileSync(credPath, "utf8"));
+      const keys = Object.keys(credObj || {});
+      if (keys.some((k) => /oauth:linked_bigmodel|oauth:zai_cn|oauth:zai_intl|zcodejwttoken|oauth:active_provider/i.test(k))) {
+        loggedIn = true;
+        encrypted = true;
+      }
+      if (!region) {
+        if (keys.some((k) => /zai_intl|api\.z\.ai|https%3A%2F%2Fz\.ai/i.test(k))) region = "intl";
+        else if (keys.some((k) => /zai_cn|bigmodel\.cn|bigmodel/i.test(k))) region = "cn";
+      }
+    }
+  } catch {}
+  const uidLast4 = userId ? userId.slice(-4) : "";
+  return { installed: true, loggedIn, region: region || "cn", encrypted, planHint, userId, uidLast4, sources };
+}
+
+/**
+ * Read-only, on-demand reader for ~/.zcode/v2/config.json.
+ * Never copies, persists, logs, or uploads credentials; reads fresh on each refresh.
+ * Automatically determines domestic (open.bigmodel.cn) vs international (api.z.ai).
+ */
+export function readZCodeLocalConfigAuth({ homeOverride = "" } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) {
+    return {
+      found: false,
+      hasToken: false,
+      token: "",
+      encrypted: false,
+      region: "cn",
+      baseUrl: "https://open.bigmodel.cn",
+      accountLabel: "",
+      loginMethod: "",
+      planHint: "",
+      reason: "hermetic",
+    };
+  }
+  const h = homeOverride || homeDir();
+  const cfgPath = path.join(h, ".zcode", "v2", "config.json");
+  const fallbackMeta = detectZCodeLocalMeta({ homeOverride: h });
+  const baseResult = {
+    found: false,
+    hasToken: false,
+    token: "",
+    encrypted: Boolean(fallbackMeta.encrypted),
+    region: fallbackMeta.region === "intl" ? "intl" : "cn",
+    baseUrl: fallbackMeta.region === "intl" ? "https://api.z.ai" : "https://open.bigmodel.cn",
+    accountLabel: fallbackMeta.uidLast4 ? `ZCode ···${fallbackMeta.uidLast4}` : "",
+    loginMethod: fallbackMeta.loggedIn ? "ZCode 本机登录" : "",
+    planHint: fallbackMeta.planHint || "",
+    reason: "config_missing",
+  };
+  if (!fs.existsSync(cfgPath)) return baseResult;
+
+  let cfg = null;
+  try {
+    cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  } catch {
+    return { ...baseResult, found: true, reason: "config_invalid" };
+  }
+  if (!cfg || typeof cfg !== "object") {
+    return { ...baseResult, found: true, reason: "config_invalid" };
+  }
+
+  const pickStr = (objs, keys) => {
+    for (const obj of objs) {
+      if (!obj || typeof obj !== "object") continue;
+      for (const k of keys) {
+        const v = obj[k];
+        if (typeof v === "string" && v.trim()) return v.trim();
+      }
+    }
+    return "";
+  };
+
+  const scopes = [
+    cfg,
+    cfg.auth,
+    cfg.oauth,
+    cfg.session,
+    cfg.credentials,
+    cfg.credential,
+    cfg.user,
+    cfg.account,
+    cfg.profile,
+    cfg.activeAccount,
+    cfg.currentAccount,
+    cfg.provider,
+    cfg.bigmodel,
+    cfg.zai,
+  ].filter((x) => x && typeof x === "object");
+
+  let rawToken = pickStr(scopes, [
+    "accessToken",
+    "access_token",
+    "token",
+    "jwtToken",
+    "jwt",
+    "zcodejwttoken",
+    "authToken",
+    "auth_token",
+    "bearerToken",
+    "apiKey",
+    "api_key",
+  ]);
+  // Strip optional "Bearer " prefix in memory
+  if (/^bearer\s+/i.test(rawToken)) rawToken = rawToken.replace(/^bearer\s+/i, "").trim();
+
+  let encrypted = false;
+  let token = "";
+  if (rawToken) {
+    if (/^enc:/i.test(rawToken) || rawToken.startsWith("$wbEncrypted")) {
+      encrypted = true;
+    } else {
+      token = rawToken;
+    }
+  }
+
+  // Decode JWT payload in-memory (read-only, never logged) for region / identity hints
+  let jwtPayload = null;
+  if (token && token.split(".").length === 3) {
+    try {
+      const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+      jwtPayload = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+    } catch {}
+  }
+
+  const allScopes = jwtPayload && typeof jwtPayload === "object" ? [...scopes, jwtPayload] : scopes;
+  const regionSignal = [
+    pickStr(allScopes, ["baseUrl", "base_url", "apiBase", "api_base", "endpoint", "domain", "providerFamilyDomain", "site", "region", "env", "provider", "activeProvider", "iss", "aud"]),
+    fallbackMeta.region,
+  ].join(" ").toLowerCase();
+
+  let region = "cn";
+  if (/(api\.z\.ai|\bz\.ai\b|zai_intl|intl|global|overseas)/i.test(regionSignal)) {
+    region = "intl";
+  } else if (/(bigmodel\.cn|open\.bigmodel|zhipu|zai_cn|\bcn\b|domestic)/i.test(regionSignal)) {
+    region = "cn";
+  } else if (fallbackMeta.region === "intl") {
+    region = "intl";
+  }
+  const baseUrl = region === "intl" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+
+  const rawIdentity = pickStr(allScopes, [
+    "email",
+    "phone",
+    "mobile",
+    "username",
+    "userName",
+    "nickname",
+    "nickName",
+    "displayName",
+    "accountName",
+    "account",
+    "userId",
+    "user_id",
+    "uid",
+    "sub",
+  ]);
+  const rawMethod = pickStr(allScopes, ["loginMethod", "login_method", "loginType", "login_type", "authType", "auth_type", "provider", "channel"]).toLowerCase();
+  let loginMethod = "";
+  if (rawMethod.includes("wechat") || rawMethod.includes("wx")) loginMethod = "微信登录";
+  else if (rawMethod.includes("phone") || rawMethod.includes("mobile") || rawMethod.includes("sms")) loginMethod = "手机号登录";
+  else if (rawMethod.includes("email") || rawMethod.includes("mail")) loginMethod = "邮箱登录";
+  else if (rawMethod.includes("github")) loginMethod = "GitHub 登录";
+  else if (rawMethod.includes("google")) loginMethod = "Google 登录";
+  else if (rawMethod.includes("oauth") || token) loginMethod = "ZCode 本机登录";
+
+  const accountLabel = rawIdentity || (fallbackMeta.uidLast4 ? `ZCode ···${fallbackMeta.uidLast4}` : "") || loginMethod;
+  const planHint = pickStr(allScopes, ["plan", "tier", "level", "planName", "subscription"]) || fallbackMeta.planHint || "";
+
+  return {
+    found: true,
+    hasToken: Boolean(token),
+    token,
+    encrypted,
+    region,
+    baseUrl,
+    accountLabel,
+    loginMethod: loginMethod || "ZCode 本机登录",
+    planHint,
+    reason: token ? "ok" : (encrypted ? "encrypted_local" : "no_token"),
+  };
+}
+
+const KNOWN_REGISTERED_APP_BUNDLES = new Set([
+  "antigravity.app", "gemini.app", "gemini cooperation.app", "claude.app", "chatgpt.app",
+  "codex.app", "cursor.app", "windsurf.app", "trae.app", "kiro.app", "zed.app", "muse.app",
+  "deepseek.app", "deepseek harness.app", "kimi.app", "workbuddy ai.app", "workbuddy.app",
+  "codebuddy.app", "klaus.app", "qoder.app", "zcode.app", "cherry studio.app", "lm studio.app",
+  "ollama.app", "opencode.app",
+]);
+const NON_AGENT_APP_EXCLUDE = new Set([
+  "visual studio code.app", "code.app", "xcode.app", "android studio.app", "studio 3t.app",
+  "obs studio.app", "fl studio.app", "logic pro.app", "final cut pro.app", "garageband.app",
+  "photos.app", "safari.app", "mail.app", "messages.app", "facetime.app", "notes.app",
+  "reminders.app", "calendar.app", "contacts.app", "music.app", "tv.app", "podcasts.app",
+  "books.app", "app store.app", "system settings.app", "system preferences.app",
+  "wechat.app", "weixin.app", "qq.app", "feishu.app", "lark.app", "dingtalk.app",
+  "slack.app", "discord.app", "telegram.app", "zoom.us.app", "tencent meeting.app",
+  "voov meeting.app", "notion.app", "obsidian.app", "figma.app", "sketch.app",
+  "docker.app", "iterm.app", "warp.app", "ghostty.app", "kitty.app", "wezterm.app",
+  "google chrome.app", "arc.app", "firefox.app", "edge.app", "microsoft edge.app",
+  "brave browser.app", "chatgpt atlas.app", "wpsoffice.app", "microsoft word.app",
+  "microsoft excel.app", "microsoft powerpoint.app", "microsoft outlook.app",
+  "raycast.app", "alfred 5.app", "1password.app", "bitwarden.app", "tailscale.app",
+  "clashx.app", "surge.app", "orbstack.app", "postman.app", "insomnia.app",
+  "datagrip.app", "intellij idea.app", "pycharm.app", "webstorm.app", "goland.app",
+]);
+const AGENT_APP_NAME_RE = /\b(ai|agent|coder|copilot|llm|gpt|bot|buddy|claw|devin|cody|continue|cline|roo|augment|tabnine|codeium|supermaven|marscode|lingma|comate|fitten|doubao|yuanbao|kimi|qwen|minimax|zhipu|deepseek|perplexity|poe|jan|msty|anythingllm|chatbox|lobechat|bolt|lovable|v0|replit)\b/i;
+
+/**
+ * Generic fallback scanner for suspected AI/Agent desktop apps not yet in the
+ * known dictionary. Returned as read-only "已发现·未登记" rows in Manage Models.
+ */
+export function scanUnregisteredAgentApps({ homeOverride = "", appsDirsOverride = null, platformOverride = "" } = {}) {
+  const platform = platformOverride || process.platform;
+  if (platform !== "darwin") return [];
+  const isHermetic = !homeOverride && !appsDirsOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return [];
+  const h = homeOverride || homeDir();
+  const dirs = Array.isArray(appsDirsOverride)
+    ? appsDirsOverride
+    : ["/Applications", path.join(h, "Applications")];
+  const seen = new Set();
+  const found = [];
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if (!ent.name.endsWith(".app")) continue;
+      const lower = ent.name.toLowerCase();
+      if (seen.has(lower)) continue;
+      if (KNOWN_REGISTERED_APP_BUNDLES.has(lower) || NON_AGENT_APP_EXCLUDE.has(lower)) continue;
+      const baseName = ent.name.slice(0, -4);
+      if (!AGENT_APP_NAME_RE.test(baseName)) continue;
+      seen.add(lower);
+      found.push({
+        name: baseName,
+        path: path.join(dir, ent.name),
+        kind: "desktop",
+        status: "unregistered",
+      });
+    }
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Auto-detect region (cn vs intl) for a dual-region brand when adding a key.
+ * Uses baseUrl hints, local client metadata (ZCode / WorkBuddy), and live API probe.
+ * Returns { ok: true, region, providerId } or { ok: false, needsRegionChoice: true, ... }.
+ */
+export async function detectRegionForBrandKey(brandOrPid, rawKey, {
+  baseUrl = "",
+  explicitRegion = "",
+  fetchImpl = fetch,
+  homeOverride = "",
+} = {}) {
+  const brandDef = getDualRegionBrand(brandOrPid);
+  if (!brandDef) return { ok: true, region: "", providerId: String(brandOrPid || "").trim().toLowerCase() };
+  const expReg = String(explicitRegion || "").trim().toLowerCase();
+  if (expReg === "cn" || expReg === "intl") {
+    const slot = expReg === "intl" ? brandDef.intl : brandDef.cn;
+    return { ok: true, region: expReg, providerId: slot.providerId, baseUrl: slot.baseUrl };
+  }
+  const u = String(baseUrl || "").trim().toLowerCase();
+  if (u) {
+    if (/z\.ai|moonshot\.ai|minimax\.io|siliconflow\.com|workbuddy\.ai|dashscope-intl|alibabacloud|trae\.ai/.test(u)) {
+      return { ok: true, region: "intl", providerId: brandDef.intl.providerId, baseUrl: brandDef.intl.baseUrl };
+    }
+    if (/bigmodel\.cn|moonshot\.cn|minimax\.cn|minimaxi\.com|siliconflow\.cn|codebuddy\.cn|workbuddy\.cn|aliyuncs\.com|trae\.cn/.test(u)) {
+      return { ok: true, region: "cn", providerId: brandDef.cn.providerId, baseUrl: brandDef.cn.baseUrl };
+    }
+  }
+  const key = String(rawKey || "").trim();
+  if (!key) {
+    // No key yet: check local client region hint
+    if (brandDef.brand === "zhipu") {
+      const zc = detectZCodeLocalMeta({ homeOverride });
+      if (zc.installed && (zc.region === "cn" || zc.region === "intl")) {
+        const slot = zc.region === "intl" ? brandDef.intl : brandDef.cn;
+        return { ok: true, region: zc.region, providerId: slot.providerId, baseUrl: slot.baseUrl, source: "zcode_local" };
+      }
+    }
+    if (brandDef.brand === "workbuddy") {
+      const wb = readWorkBuddyLocalAuth({ homeOverride });
+      if (wb.region === "cn" || wb.region === "intl") {
+        const slot = wb.region === "intl" ? brandDef.intl : brandDef.cn;
+        return { ok: true, region: wb.region, providerId: slot.providerId, baseUrl: slot.baseUrl, source: "workbuddy_local" };
+      }
+    }
+    return { ok: true, region: "cn", providerId: brandDef.cn.providerId, baseUrl: brandDef.cn.baseUrl };
+  }
+
+  // Probe CN vs INTL endpoints cleanly for brands with distinct regional auth
+  const tryProbe = async (probeUrl, opts = {}) => {
+    try {
+      const res = await fetchImpl(probeUrl, {
+        method: opts.method || "GET",
+        headers: { Authorization: opts.auth || `Bearer ${key}`, Accept: "application/json", ...(opts.method === "POST" ? { "Content-Type": "application/json" } : {}) },
+        ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
+        signal: AbortSignal.timeout(7000),
+      });
+      return res.status;
+    } catch {
+      return 0;
+    }
+  };
+
+  if (brandDef.brand === "zcode" || brandDef.brand === "zhipu") {
+    const cnSt = await tryProbe("https://open.bigmodel.cn/api/monitor/usage/quota/limit");
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: brandDef.cn.providerId, baseUrl: brandDef.cn.baseUrl };
+    const intlSt = await tryProbe("https://api.z.ai/api/monitor/usage/quota/limit");
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: brandDef.intl.providerId, baseUrl: brandDef.intl.baseUrl };
+    // Check ZCode local region as fallback before asking user
+    const zc = detectZCodeLocalMeta({ homeOverride });
+    if (zc.installed && zc.loggedIn && (zc.region === "cn" || zc.region === "intl")) {
+      const slot = zc.region === "intl" ? brandDef.intl : brandDef.cn;
+      return { ok: true, region: zc.region, providerId: slot.providerId, baseUrl: slot.baseUrl };
+    }
+    return {
+      ok: false,
+      needsRegionChoice: true,
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      choices: [
+        { region: "cn", label: brandDef.cn.tabLabel, providerId: brandDef.cn.providerId },
+        { region: "intl", label: brandDef.intl.tabLabel, providerId: brandDef.intl.providerId },
+      ],
+    };
+  }
+  if (brandDef.brand === "kimi-code") {
+    const cnSt = await tryProbe("https://api.kimi.com/coding/v1/usages");
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: "kimi-code", baseUrl: brandDef.cn.baseUrl };
+    const intlSt = await tryProbe("https://api.kimi.ai/coding/v1/usages");
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: "kimi-code-intl", baseUrl: brandDef.intl.baseUrl };
+    return {
+      ok: false,
+      needsRegionChoice: true,
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      choices: [
+        { region: "cn", label: brandDef.cn.tabLabel, providerId: brandDef.cn.providerId },
+        { region: "intl", label: brandDef.intl.tabLabel, providerId: brandDef.intl.providerId },
+      ],
+    };
+  }
+  if (brandDef.brand === "kimi") {
+    const cnSt = await tryProbe("https://api.moonshot.cn/v1/users/me/balance");
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: "moonshot", baseUrl: brandDef.cn.baseUrl };
+    const intlSt = await tryProbe("https://api.moonshot.ai/v1/users/me/balance");
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: "moonshot-intl", baseUrl: brandDef.intl.baseUrl };
+    return {
+      ok: false,
+      needsRegionChoice: true,
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      choices: [
+        { region: "cn", label: brandDef.cn.tabLabel, providerId: brandDef.cn.providerId },
+        { region: "intl", label: brandDef.intl.tabLabel, providerId: brandDef.intl.providerId },
+      ],
+    };
+  }
+  if (brandDef.brand === "minimax") {
+    const pathSuffix = key.startsWith("sk-cp-") ? "/v1/token_plan/remains" : "/account/query_balance";
+    const cnSt = await tryProbe(`https://api.minimax.cn${pathSuffix}`);
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: "minimax", baseUrl: brandDef.cn.baseUrl };
+    const intlSt = await tryProbe(`https://api.minimax.io${pathSuffix}`);
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: "minimax-intl", baseUrl: brandDef.intl.baseUrl };
+    return {
+      ok: false,
+      needsRegionChoice: true,
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      choices: [
+        { region: "cn", label: brandDef.cn.tabLabel, providerId: brandDef.cn.providerId },
+        { region: "intl", label: brandDef.intl.tabLabel, providerId: brandDef.intl.providerId },
+      ],
+    };
+  }
+  if (brandDef.brand === "workbuddy") {
+    const cnSt = await tryProbe("https://www.codebuddy.cn/billing/meter/get-user-resource-summary", { method: "POST", body: {} });
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: "workbuddy", baseUrl: brandDef.cn.baseUrl };
+    const intlSt = await tryProbe("https://www.workbuddy.ai/v2/billing/meter/get-user-resource", {
+      method: "POST",
+      body: { PageNumber: 1, PageSize: 100, ProductCode: "p_tcaca", Status: [0, 3] },
+    });
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: "workbuddy-intl", baseUrl: brandDef.intl.baseUrl };
+    return {
+      ok: false,
+      needsRegionChoice: true,
+      brand: brandDef.brand,
+      brandName: brandDef.name,
+      choices: [
+        { region: "cn", label: brandDef.cn.tabLabel, providerId: brandDef.cn.providerId },
+        { region: "intl", label: brandDef.intl.tabLabel, providerId: brandDef.intl.providerId },
+      ],
+    };
+  }
+  if (brandDef.brand === "siliconflow") {
+    const intlSt = await tryProbe("https://api.siliconflow.com/v1/user/info");
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: "siliconflow-intl", baseUrl: brandDef.intl.baseUrl };
+    return { ok: true, region: "cn", providerId: "siliconflow", baseUrl: brandDef.cn.baseUrl };
+  }
+  return { ok: true, region: "cn", providerId: brandDef.cn.providerId, baseUrl: brandDef.cn.baseUrl };
+}
 
 function defaultAuthType(adapter) {
   if (adapter === "gemini_existing" || adapter === "local_auto") return "oauth_cli";
@@ -53,20 +798,135 @@ function defaultAuthType(adapter) {
 
 function resolveAdapterForId(id, rawAdapter) {
   if (id === "gemini") return "gemini_existing";
+  if (id === "muse" || rawAdapter === "muse_app") return "muse_app";
   if (UNAVAILABLE_PROVIDER_IDS.has(id)) return "unavailable";
   if (id === "opencode" || id === "opencode-go") return "opencode_go";
   if (
-    id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" ||
-    id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
+    id === "bailian-plan" || id === "bailian-intl" || id === "anthropic" || id === "claude" || id === "muse-code" ||
+    id === "workbuddy" || id === "workbuddy-intl" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
     id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" ||
     id === "factory-droid" || id === "ollama-cloud" || id === "supergrok" || id === "opencode-zen"
   ) {
     return "local_auto";
   }
   if (VALID_ADAPTERS.has(rawAdapter)) return rawAdapter;
-  if (rawAdapter === "muse_app") return "unavailable";
   if (rawAdapter === "manual") return "local_auto";
   return "balance_api";
+}
+
+function sanitizeMuseSync(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const pct = Number(raw.usedPercent ?? raw.used_pct);
+  if (!Number.isFinite(pct)) return null;
+  const resetLabel = String(raw.resetLabel || raw.reset_label || "").trim().slice(0, 60);
+  const resetAt = String(raw.resetAt || raw.reset_at || "").trim().slice(0, 40) || (resetLabel ? parseResetLabelToIso(resetLabel) : "");
+  return {
+    label: String(raw.label || "周限额").trim().slice(0, 24) || "周限额",
+    usedPercent: clampPct(pct),
+    resetLabel,
+    resetAt,
+    source: "muse_app_ax",
+    syncedAt: String(raw.syncedAt || raw.synced_at || new Date().toISOString()).slice(0, 40),
+  };
+}
+
+/**
+ * Check whether a WorkBuddy reward pool's expiresAt timestamp/date has passed.
+ * Date-only strings ("YYYY-MM-DD") are treated as local end-of-day (23:59:59.999)
+ * so rewards remain visible throughout their final valid calendar day.
+ */
+export function isWorkBuddyPoolExpired(expiresAt, nowMs = Date.now()) {
+  const raw = String(expiresAt || "").trim();
+  if (!raw) return false;
+  let expMs = NaN;
+  const dateOnly = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (dateOnly) {
+    expMs = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 23, 59, 59, 999).getTime();
+  } else {
+    expMs = Date.parse(raw);
+  }
+  return Number.isFinite(expMs) && nowMs > expMs;
+}
+
+function sanitizeWorkBuddyPanelSync(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const round2 = (n) => Math.round(Number(n) * 100) / 100;
+  const reportedRem = Number(raw.reported_remaining ?? raw.reportedRemaining ?? raw.remaining ?? raw.credits?.remaining);
+  const bRaw = raw.breakdown || raw.credits?.breakdown;
+  const breakdown = {};
+  if (bRaw && typeof bRaw === "object") {
+    for (const k of ["plan", "addon", "reward"]) {
+      const v = Number(bRaw[k]);
+      if (Number.isFinite(v) && v >= 0) breakdown[k] = round2(v);
+    }
+  }
+  const packages = [];
+  if (Array.isArray(raw.packages)) {
+    for (const pk of raw.packages.slice(0, 16)) {
+      if (!pk || typeof pk !== "object") continue;
+      const pkRem = Number(pk.remaining);
+      if (!Number.isFinite(pkRem) || pkRem < 0) continue;
+      const explicitTotal = pk.total !== undefined && pk.total !== null && Number.isFinite(Number(pk.total)) && Number(pk.total) > 0
+        ? round2(Number(pk.total))
+        : null;
+      const explicitUsed = pk.used !== undefined && pk.used !== null && Number.isFinite(Number(pk.used)) && Number(pk.used) >= 0
+        ? round2(Number(pk.used))
+        : null;
+      // Never back-calculate total from rounded remainingPct; only use explicit total or explicit used + remaining
+      const derivedTotal = explicitTotal ?? (explicitUsed !== null ? round2(explicitUsed + pkRem) : null);
+      const explicitPct = pk.remainingPct !== undefined && pk.remainingPct !== null && Number.isFinite(Number(pk.remainingPct))
+        ? clampPct(Number(pk.remainingPct))
+        : null;
+      const computedPct = derivedTotal && derivedTotal > 0 ? clampPct((pkRem / derivedTotal) * 100) : explicitPct;
+      packages.push({
+        name: String(pk.name || "积分包").trim().slice(0, 32) || "积分包",
+        remaining: round2(pkRem),
+        total: derivedTotal,
+        used: explicitUsed !== null ? explicitUsed : (derivedTotal !== null ? round2(Math.max(0, derivedTotal - pkRem)) : null),
+        remainingPct: computedPct,
+        pool: String(pk.pool || "").trim().slice(0, 16),
+        expiresAt: String(pk.expiresAt || "").trim().slice(0, 40) || null,
+      });
+    }
+  }
+  // Authoritative backend summation from pools (packages first, then breakdown, then fallback to reportedRem)
+  const pkgRemSum = packages.length ? round2(packages.reduce((s, pk) => s + pk.remaining, 0)) : null;
+  const bdKeys = Object.keys(breakdown);
+  const bdRemSum = bdKeys.length ? round2(bdKeys.reduce((s, k) => s + breakdown[k], 0)) : null;
+  const authoritativeRem = pkgRemSum !== null ? pkgRemSum : (bdRemSum !== null ? bdRemSum : (Number.isFinite(reportedRem) && reportedRem >= 0 ? round2(reportedRem) : NaN));
+  if (!Number.isFinite(authoritativeRem) || authoritativeRem < 0) return null;
+
+  // Consistency check between panel-reported total and summed pools
+  const mismatchDelta = Number.isFinite(reportedRem) && (pkgRemSum !== null || bdRemSum !== null)
+    ? round2(Math.abs(reportedRem - authoritativeRem))
+    : 0;
+  const consistencyAdjusted = mismatchDelta > 1;
+
+  const pkgTotalSum = packages.length && packages.every((pk) => pk.total !== null && pk.total > 0)
+    ? round2(packages.reduce((s, pk) => s + pk.total, 0))
+    : null;
+  const totRaw = raw.total ?? raw.credits?.total;
+  const explicitTot = totRaw !== undefined && totRaw !== null && totRaw !== "" && Number.isFinite(Number(totRaw)) && Number(totRaw) > 0
+    ? round2(Number(totRaw))
+    : null;
+  const total = pkgTotalSum ?? explicitTot ?? null;
+
+  return {
+    remaining: authoritativeRem,
+    ...(Number.isFinite(reportedRem) ? { reportedRemaining: round2(reportedRem) } : {}),
+    ...(consistencyAdjusted ? { consistencyAdjusted: true, mismatchDelta } : {}),
+    ...(raw.syncAnomaly ? { syncAnomaly: true, syncAnomalyNote: String(raw.syncAnomalyNote || "同步异常：分池之和与页面总计不一致，已保留上次可信值").slice(0, 120) } : {}),
+    total,
+    unit: "积分",
+    plan: String(raw.plan || "").trim().slice(0, 24),
+    accountName: String(raw.accountName || "").trim().slice(0, 48),
+    resetAt: String(raw.resetAt || raw.reset_at || "").trim().slice(0, 40),
+    region: String(raw.region || "cn").trim().toLowerCase() === "intl" ? "intl" : "cn",
+    ...(bdKeys.length ? { breakdown } : {}),
+    ...(packages.length ? { packages } : {}),
+    source: "workbuddy_panel_ax",
+    syncedAt: String(raw.syncedAt || raw.synced_at || new Date().toISOString()).slice(0, 40),
+  };
 }
 
 function dataDir() {
@@ -189,7 +1049,9 @@ export function migrateLegacyProvidersConfig(raw, { hasSecretFn = hasAccountSecr
   }
   const stats = { removedCalibrations: 0, removedManualAccounts: 0, preservedKeys: 0 };
   const needsMigration = Number(raw.version || 1) < 2 || raw.providers.some((p) =>
-    p?.adapter === "manual" || p?.adapter === "muse_app" || NO_QUOTA_TOOL_IDS.has(String(p?.id || "").toLowerCase()) ||
+    p?.adapter === "manual" ||
+    (String(p?.id || "").toLowerCase() === "muse" && p?.adapter === "unavailable") ||
+    NO_QUOTA_TOOL_IDS.has(String(p?.id || "").toLowerCase()) ||
     (Array.isArray(p?.accounts) && p.accounts.some((a) => a?.calibration || a?.authType === "manual"))
   );
   if (!needsMigration) {
@@ -217,6 +1079,8 @@ export function migrateLegacyProvidersConfig(raw, { hasSecretFn = hasAccountSecr
       const nextAuthType = hasKey
         ? "api_key"
         : (AUTH_TYPES.has(a.authType) ? a.authType : defaultAuthType(adapter));
+      const museSync = (id === "muse" || adapter === "muse_app") ? sanitizeMuseSync(a.museSync) : null;
+      const workbuddySync = (id === "workbuddy" || id === "workbuddy-intl") ? sanitizeWorkBuddyPanelSync(a.workbuddySync) : null;
       const cleaned = {
         id: String(a.id).trim(),
         label: String(a.label || "主账号").slice(0, 40),
@@ -226,12 +1090,12 @@ export function migrateLegacyProvidersConfig(raw, { hasSecretFn = hasAccountSecr
         ...(a.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
         ...(a.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
         ...(a.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
+        ...(museSync ? { museSync } : {}),
+        ...(workbuddySync ? { workbuddySync } : {}),
       };
       keptAccounts.push(cleaned);
     }
 
-    // Legacy Muse personal card: disable by default and never keep numeric card
-    const isLegacyMuse = id === "muse" && p.adapter === "muse_app";
     if (!keptAccounts.length && !PRESET_PROVIDERS.some((x) => x.id === id)) {
       continue;
     }
@@ -242,7 +1106,7 @@ export function migrateLegacyProvidersConfig(raw, { hasSecretFn = hasAccountSecr
       ...p,
       id,
       adapter,
-      enabled: isLegacyMuse ? false : (keptAccounts.length > 0 ? p.enabled !== false : false),
+      enabled: keptAccounts.length > 0 ? p.enabled !== false : false,
       activeAccountId: finalAccounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : finalAccounts[0].id,
       accounts: finalAccounts,
     });
@@ -266,7 +1130,9 @@ export function sanitizeConfig(raw) {
     seen.add(id);
     const adapter = resolveAdapterForId(id, p.adapter);
     const accounts = (Array.isArray(p.accounts) ? p.accounts : []).map((a) => {
-      // B3: manual calibration, museSync, and authType "manual" are retired
+      // B3: manual calibration and authType "manual" are retired; Muse.app AX sync is preserved via museSync
+      const museSync = (id === "muse" || adapter === "muse_app") ? sanitizeMuseSync(a?.museSync) : null;
+      const workbuddySync = (id === "workbuddy" || id === "workbuddy-intl") ? sanitizeWorkBuddyPanelSync(a?.workbuddySync) : null;
       return {
         id: String(a?.id || `${id}-main`).trim(),
         label: String(a?.label || "主账号").slice(0, 40),
@@ -276,14 +1142,20 @@ export function sanitizeConfig(raw) {
         ...(a?.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
         ...(a?.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
         ...(a?.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
+        ...(museSync ? { museSync } : {}),
+        ...(workbuddySync ? { workbuddySync } : {}),
       };
     }).filter((a) => a.id);
     if (!accounts.length) {
       accounts.push({ id: `${id}-main`, label: "主账号", plan: "", authType: defaultAuthType(adapter), authRef: `keychain:quota:${id}-main` });
     }
+    const regionMeta = resolveProviderRegionMeta({ id, baseUrl: p.baseUrl, region: p.region, brand: p.brand, ledger: p.ledger, name: p.name });
     providers.push({
       id,
       name: String(p.name || id).slice(0, 30),
+      brand: regionMeta.brand,
+      ledger: regionMeta.ledger,
+      ...(regionMeta.region ? { region: regionMeta.region } : {}),
       adapter,
       baseUrl: String(p.baseUrl || "").slice(0, 200),
       enabled: p.enabled !== false,
@@ -347,10 +1219,14 @@ function saveKeychainIndex(set) {
   fs.writeFileSync(keychainIndexPath(), JSON.stringify([...set].filter(Boolean)));
 }
 
+const keychainMemCache = new Map(); // ref -> { val, ts }
+const KEYCHAIN_MEM_TTL_MS = 5 * 60 * 1000;
+
 export function setAccountSecret(authRef, secret) {
   const ref = String(authRef || "").trim();
   if (!ref) return;
   const val = String(secret || "");
+  keychainMemCache.delete(ref);
   if (shouldUseKeychain()) {
     try {
       const idx = loadKeychainIndex();
@@ -360,6 +1236,7 @@ export function setAccountSecret(authRef, secret) {
           timeout: 3000,
         });
         idx.add(ref);
+        keychainMemCache.set(ref, { val, ts: Date.now() });
       } else {
         try {
           execFileSync("/usr/bin/security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", ref], {
@@ -399,12 +1276,18 @@ function getAccountSecret(authRef) {
   const ref = String(authRef || "").trim();
   if (!ref) return "";
   if (shouldUseKeychain() && loadKeychainIndex().has(ref)) {
+    const cached = keychainMemCache.get(ref);
+    if (cached && (Date.now() - cached.ts) < KEYCHAIN_MEM_TTL_MS) {
+      return cached.val;
+    }
     try {
-      return execFileSync("/usr/bin/security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", ref, "-w"], {
+      const val = execFileSync("/usr/bin/security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", ref, "-w"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 3000,
       }).trim();
+      keychainMemCache.set(ref, { val, ts: Date.now() });
+      return val;
     } catch {
       // fall through to legacy file
     }
@@ -418,11 +1301,28 @@ function getAccountSecret(authRef) {
 }
 
 export const EXTRA_DETECTABLE_PROVIDERS = [
+  { id: "zcode", name: "ZCode", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
+  { id: "zhipu-coding", name: "GLM Coding Plan", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
   { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
+  { id: "kimi-code-intl", name: "Kimi Code（国际）", adapter: "balance_api", baseUrl: "https://api.kimi.ai/coding/v1" },
+  { id: "moonshot-intl", name: "Kimi（国际版）", adapter: "balance_api", baseUrl: "https://api.moonshot.ai" },
   { id: "zai", name: "Z.ai", adapter: "balance_api", baseUrl: "https://api.z.ai" },
-  { id: "bailian-plan", name: "Bailian Plan", adapter: "local_auto", baseUrl: "https://coding.dashscope.aliyuncs.com" },
+  { id: "bailian-plan", name: "阿里云百炼 Coding Plan", adapter: "local_auto", baseUrl: "https://coding.dashscope.aliyuncs.com" },
+  { id: "bailian-token", name: "阿里云百炼 Token Plan", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+  { id: "bailian-api", name: "阿里云百炼 按量 API", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+  { id: "bailian-intl", name: "阿里云百炼（国际站）", adapter: "local_auto", baseUrl: "https://dashscope-intl.aliyuncs.com" },
+  { id: "minimax-plan", name: "MiniMax M Plan", adapter: "balance_api", baseUrl: "https://api.minimax.cn" },
+  { id: "minimax-plan-intl", name: "MiniMax M Plan（国际）", adapter: "balance_api", baseUrl: "https://api.minimax.io" },
   { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.cn" },
+  { id: "minimax-intl", name: "MiniMax（国际版）", adapter: "balance_api", baseUrl: "https://api.minimax.io" },
+  { id: "gemini-api", name: "Gemini API", adapter: "balance_api", baseUrl: "https://generativelanguage.googleapis.com" },
+  { id: "anthropic-api", name: "Anthropic API", adapter: "balance_api", baseUrl: "https://api.anthropic.com" },
+  { id: "openai-api", name: "OpenAI API", adapter: "balance_api", baseUrl: "https://api.openai.com" },
   { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" },
+  { id: "vercel-ai-gateway", name: "Vercel AI Gateway", adapter: "balance_api", baseUrl: "https://ai-gateway.vercel.sh" },
+  { id: "aihubmix", name: "AiHubMix", adapter: "balance_api", baseUrl: "https://aihubmix.com" },
+  { id: "302ai", name: "302.AI", adapter: "balance_api", baseUrl: "https://api.302.ai" },
+  { id: "modelscope", name: "ModelScope 魔搭", adapter: "balance_api", baseUrl: "https://www.modelscope.cn" },
   { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai/zen/go/v1" },
   { id: "muse-code", name: "Muse Code", adapter: "local_auto", baseUrl: "" },
   { id: "command-code", name: "Command Code", adapter: "local_auto", baseUrl: "" },
@@ -430,21 +1330,41 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "cursor", name: "Cursor", adapter: "local_auto", baseUrl: "" },
   { id: "windsurf", name: "Windsurf", adapter: "local_auto", baseUrl: "" },
   { id: "kiro", name: "Kiro", adapter: "local_auto", baseUrl: "" },
-  { id: "workbuddy", name: "WorkBuddy AI", adapter: "local_auto", baseUrl: "" },
+  { id: "workbuddy", name: "WorkBuddy", adapter: "local_auto", baseUrl: "https://www.codebuddy.cn" },
+  { id: "workbuddy-intl", name: "WorkBuddy（国际版）", adapter: "local_auto", baseUrl: "https://www.workbuddy.ai" },
   { id: "qoder", name: "Qoder", adapter: "local_auto", baseUrl: "" },
   { id: "amp", name: "Amp", adapter: "local_auto", baseUrl: "" },
   { id: "factory-droid", name: "Factory Droid", adapter: "local_auto", baseUrl: "https://api.factory.ai" },
-  { id: "ollama-cloud", name: "Ollama Cloud", adapter: "local_auto", baseUrl: "https://ollama.com" },
   { id: "supergrok", name: "SuperGrok", adapter: "local_auto", baseUrl: "" },
   { id: "opencode-zen", name: "OpenCode Zen", adapter: "local_auto", baseUrl: "https://opencode.ai" },
+  // Muse personal desktop app: read-only macOS Accessibility sync from Muse.app Settings -> Usage
+  { id: "muse", name: "Muse（个人版）", adapter: "muse_app", baseUrl: "" },
   // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
-  { id: "muse", name: "Muse（个人版）", adapter: "unavailable", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
+  { id: "trae-intl", name: "Trae（国际版）", adapter: "unavailable", baseUrl: "" },
   { id: "siliconflow", name: "SiliconFlow", adapter: "unavailable", baseUrl: "https://api.siliconflow.cn" },
-  { id: "qwen", name: "Qwen 通义", adapter: "unavailable", baseUrl: "" },
+  { id: "siliconflow-intl", name: "SiliconFlow（国际版）", adapter: "balance_api", baseUrl: "https://api.siliconflow.com" },
+  { id: "qwen", name: "阿里云百炼", adapter: "unavailable", baseUrl: "" },
 ];
 
-function findCliBinaryInPath(binNameOrList, { platform = process.platform, env = process.env, home = homeDir(), systemDirs = null } = {}) {
+// Canonical universe of providers supported by the Home Quota page (single source of truth).
+// Settings and MCP panels must remain strict subsets of this universe.
+export function getQuotaSupportedProviderIds({ includeUnavailable = false } = {}) {
+  const ids = new Set(["gemini", "gemini-app"]);
+  for (const p of PRESET_PROVIDERS) {
+    if (!p?.id || NO_QUOTA_TOOL_IDS.has(p.id)) continue;
+    if (!includeUnavailable && (p.adapter === "unavailable" || UNAVAILABLE_PROVIDER_IDS.has(p.id))) continue;
+    ids.add(p.id);
+  }
+  for (const p of EXTRA_DETECTABLE_PROVIDERS) {
+    if (!p?.id || NO_QUOTA_TOOL_IDS.has(p.id)) continue;
+    if (!includeUnavailable && (p.adapter === "unavailable" || UNAVAILABLE_PROVIDER_IDS.has(p.id))) continue;
+    ids.add(p.id);
+  }
+  return ids;
+}
+
+export function findCliBinaryInPath(binNameOrList, { platform = process.platform, env = process.env, home = homeDir(), systemDirs = null } = {}) {
   const names = Array.isArray(binNameOrList) ? binNameOrList : [binNameOrList];
   const hit = findCliBinary(names, { platform, env, home, systemDirs });
   return hit?.binary || "";
@@ -565,14 +1485,40 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     },
     {
       id: "zhipu",
-      name: "GLM",
+      name: "智谱 GLM",
+      agentId: "zcode",
       adapter: "balance_api",
       baseUrl: "https://open.bigmodel.cn",
-      quotaMode: "Coding Plan 5h/7天窗口 + Key 连通性",
+      quotaMode: "Coding Plan 5h/7天窗口 + ZCode 识别",
       checks: isHermetic ? [] : [
+        ...(isWin
+          ? [["ZCode.exe", pathExists(winAppPath("ZCode", "ZCode.exe"))]]
+          : [
+              ["ZCode.app", pathExists(appPath("ZCode.app")) || pathExists(path.join(home, "Applications", "ZCode.app"))],
+              ["Application Support/ZCode", pathExists(path.join(home, "Library", "Application Support", "ZCode"))],
+            ]),
+        ["~/.zcode", pathExists(path.join(home, ".zcode"))],
         ["~/.zhipu", pathExists(path.join(home, ".zhipu")) || pathExists(path.join(home, ".glm"))],
         ["ZHIPU_API_KEY", Boolean(env.ZHIPU_API_KEY || env.BIGMODEL_API_KEY || env.GLM_API_KEY)],
         ["已配 Key", Boolean(keyMap.get("zhipu"))],
+      ],
+    },
+    {
+      id: "zcode",
+      name: "ZCode",
+      agentId: "zcode",
+      adapter: "balance_api",
+      baseUrl: "https://open.bigmodel.cn",
+      quotaMode: "本机 ZCode 登录态自动扫描",
+      checks: isHermetic ? [] : [
+        ...(isWin
+          ? [["ZCode.exe", pathExists(winAppPath("ZCode", "ZCode.exe"))]]
+          : [
+              ["ZCode.app", pathExists(appPath("ZCode.app")) || pathExists(path.join(home, "Applications", "ZCode.app"))],
+              ["Application Support/ZCode", pathExists(path.join(home, "Library", "Application Support", "ZCode"))],
+            ]),
+        ["~/.zcode", pathExists(path.join(home, ".zcode"))],
+        ["已配 Key", Boolean(keyMap.get("zcode"))],
       ],
     },
     {
@@ -614,7 +1560,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     },
     {
       id: "qwen",
-      name: "Qwen 通义",
+      name: "阿里云百炼",
       adapter: "unavailable",
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode",
       quotaMode: "查不到",
@@ -795,16 +1741,30 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
 
   return specs.map((s) => {
     const sources = checkAny(s.checks);
+    const meta = resolveProviderRegionMeta(s);
+    const zcodeMeta = (s.id === "zhipu" || s.id === "zcode" || s.id === "zhipu-coding") && !isHermetic
+      ? detectZCodeLocalMeta({ homeOverride: home, appsDirOverride: appsDir })
+      : null;
+    const wbLocal = s.id === "workbuddy" && !isHermetic ? readWorkBuddyLocalAuth({ homeOverride: home, envOverride: env }) : null;
+    const extraZcodeSources = (s.id === "zcode" || s.id === "zhipu-coding") && zcodeMeta?.installed
+      ? zcodeMeta.sources.filter((src) => !sources.includes(src))
+      : [];
+    const mergedSources = extraZcodeSources.length ? [...sources, ...extraZcodeSources] : sources;
     return {
       id: s.id,
       name: s.name,
+      brand: meta.brand,
+      ledger: meta.ledger,
+      ...(meta.region ? { region: meta.region } : {}),
       ...(s.agentId ? { agentId: s.agentId } : {}),
       adapter: s.adapter,
       baseUrl: s.baseUrl,
       quotaMode: s.quotaMode,
       extra: Boolean(s.extra),
-      detected: sources.length > 0,
-      sources,
+      detected: mergedSources.length > 0 || Boolean(zcodeMeta?.installed && (s.id === "zcode" || s.id === "zhipu-coding")),
+      sources: mergedSources,
+      ...(zcodeMeta && zcodeMeta.installed ? { clientMeta: { client: "ZCode", installed: true, loggedIn: zcodeMeta.loggedIn, region: zcodeMeta.region, encrypted: zcodeMeta.encrypted } } : {}),
+      ...(wbLocal && (wbLocal.loggedIn || wbLocal.encrypted || wbLocal.token) ? { clientMeta: { client: "WorkBuddy", installed: true, loggedIn: Boolean(wbLocal.loggedIn || wbLocal.token), region: wbLocal.region || "cn", encrypted: Boolean(wbLocal.encrypted), loginMethod: wbLocal.loginMethod || "", accountType: wbLocal.accountType || "" } } : {}),
     };
   });
 }
@@ -817,7 +1777,9 @@ export function publicProvidersView() {
     vaultBackend: vaultBackend(),
     presets: PRESET_PROVIDERS,
     extraPresets: EXTRA_DETECTABLE_PROVIDERS,
+    dualRegionBrands: DUAL_REGION_BRANDS,
     detected: scanInstalledProviders(),
+    unregisteredApps: scanUnregisteredAgentApps(),
     providers: cfg.providers.map((p) => ({
       ...p,
       accounts: p.accounts.map((a) => ({
@@ -1366,13 +2328,18 @@ export function recordQuotaHistory(snapshot) {
     ? Number(snapshot.balance.amount)
     : null;
   const hasBal = balNum !== null && Number.isFinite(balNum);
-  if (!hasWins && !hasBal) return;
+  const credNum = snapshot.credits && snapshot.credits.remaining !== null && snapshot.credits.remaining !== undefined
+    ? Number(snapshot.credits.remaining)
+    : null;
+  const hasCred = credNum !== null && Number.isFinite(credNum);
+  if (!hasWins && !hasBal && !hasCred) return;
 
   const key = `${snapshot.providerId}:${snapshot.accountId}`;
   const now = Date.now();
   const point = {
     ts: now,
     ...(hasBal ? { balance: balNum, currency: String(snapshot.balance.currency || "") } : {}),
+    ...(hasCred ? { credits: credNum, creditsUnit: String(snapshot.credits.unit || "积分") } : {}),
     ...(hasWins ? {
       windows: snapshot.windows.map((w) => ({
         label: String(w.label || ""),
@@ -1515,18 +2482,21 @@ export function parseZhipuPlanQuota(data) {
     const resetAt = l.nextResetTime > 0 ? normalizeResetEpochToIso(l.nextResetTime) : "";
     let label = "周期限额";
     let spanMs = 0;
-    if (String(l.type || "").toUpperCase() === "TIME_LIMIT") {
+    const typeUpper = String(l.type || "").toUpperCase();
+    if (typeUpper === "TIME_LIMIT") {
       label = "本月 MCP";
       spanMs = 30 * 86400 * 1000;
     } else if (Number(l.unit) === 3) {
       const n = Number(l.number) > 0 ? Number(l.number) : 5;
       label = `${n} 小时`;
       spanMs = n * 3600 * 1000;
-    } else if (Number(l.unit) === 6) {
+    } else if (Number(l.unit) === 6 || (Number(l.unit) === 5 && Number(l.number) === 7) || /WEEK|7D|7_DAY/.test(typeUpper)) {
       label = "7 天";
       spanMs = 7 * 86400 * 1000;
     }
-    windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt, ...(estimated ? { estimated: true } : {}) }));
+    const usedPercent = clampPct(pct);
+    const remainingPercent = clampPct(100 - usedPercent);
+    windows.push(enrichWindowPace({ label, spanMs, usedPercent, remainingPercent, resetAt, ...(estimated ? { estimated: true } : {}) }));
   }
   if (!windows.length) return null;
   return { plan: String(data.data.level || "Coding Plan"), windows };
@@ -2666,17 +3636,64 @@ function wbNum(v) {
 
 export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null } = {}) {
   const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
-  if (isHermetic) return { token: "", region: "", encrypted: false, path: "" };
+  if (isHermetic) {
+    return { token: "", region: "", encrypted: false, loggedIn: false, loginMethod: "", accountType: "", uidLast4: "", path: "" };
+  }
   const env = envOverride || process.env;
   const h = homeOverride || homeDir({ env });
+
+  // 1) Inspect modern WorkBuddy Desktop auth info (~/.workbuddy/auth/workbuddy-desktop.info)
+  // STRICT BOUNDARY: Read ONLY plaintext non-secret metadata (domain, type, loginMethod, lastLogin, uid suffix).
+  // NEVER decrypt $wbEncrypted envelopes, NEVER return or log any token/secret.
+  const desktopInfoPath = path.join(h, ".workbuddy", "auth", "workbuddy-desktop.info");
+  let sawEncrypted = false;
+  let encPath = "";
+  let metaRegion = "";
+  let metaLoggedIn = false;
+  let metaLoginMethod = "";
+  let metaAccountType = "";
+  let metaUidLast4 = "";
+  try {
+    if (fs.existsSync(desktopInfoPath)) {
+      const parsed = JSON.parse(fs.readFileSync(desktopInfoPath, "utf8"));
+      const authObj = parsed?.auth && typeof parsed.auth === "object" ? parsed.auth : {};
+      const acctObj = parsed?.account && typeof parsed.account === "object" ? parsed.account : {};
+      const domainHint = String(authObj.domain || "").toLowerCase();
+      if (/workbuddy\.ai|intl|global/.test(domainHint)) metaRegion = "intl";
+      else if (/workbuddy\.cn|codebuddy\.cn|cn/.test(domainHint)) metaRegion = "cn";
+      metaLoginMethod = String(acctObj.loginMethod || "").trim().toLowerCase();
+      metaAccountType = String(acctObj.type || "").trim().toLowerCase();
+      const uidStr = String(acctObj.uid || "").trim();
+      if (uidStr.length >= 4) metaUidLast4 = uidStr.slice(-4);
+      const tokenIsEncrypted = Boolean(authObj?.accessToken && typeof authObj.accessToken === "object" && authObj.accessToken.$wbEncrypted);
+      const hasPlainToken = typeof authObj?.accessToken === "string" && authObj.accessToken.trim().length > 0;
+      metaLoggedIn = Boolean(acctObj.lastLogin || uidStr || tokenIsEncrypted || hasPlainToken);
+      if (hasPlainToken) {
+        return {
+          token: authObj.accessToken.trim(),
+          region: metaRegion,
+          encrypted: false,
+          loggedIn: true,
+          loginMethod: metaLoginMethod,
+          accountType: metaAccountType,
+          uidLast4: metaUidLast4,
+          path: desktopInfoPath,
+        };
+      }
+      if (tokenIsEncrypted) {
+        sawEncrypted = true;
+        encPath = desktopInfoPath;
+      }
+    }
+  } catch {}
+
+  // 2) Fallback: check legacy/plaintext auth.json locations
   const candidates = [
     path.join(h, ".workbuddy", "auth.json"),
     path.join(h, ".codebuddy", "auth.json"),
     path.join(h, "Library", "Application Support", "WorkBuddy", "auth.json"),
     path.join(h, "Library", "Application Support", "CodeBuddy", "auth.json"),
   ];
-  let sawEncrypted = false;
-  let encPath = "";
   for (const p of candidates) {
     try {
       if (!fs.existsSync(p)) continue;
@@ -2690,20 +3707,39 @@ export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null }
         encPath = p;
         continue;
       }
-      if (parsed?.encrypted || parsed?.ciphertext || parsed?.iv) {
+      if (parsed?.encrypted || parsed?.ciphertext || parsed?.iv || parsed?.auth?.accessToken?.$wbEncrypted) {
         sawEncrypted = true;
         encPath = p;
         continue;
       }
-      const tok = String(parsed?.accessToken || parsed?.access_token || parsed?.token || parsed?.auth?.accessToken || "").trim();
+      const rawTok = parsed?.accessToken || parsed?.access_token || parsed?.token || parsed?.auth?.accessToken || "";
+      const tok = typeof rawTok === "string" ? rawTok.trim() : "";
       if (tok) {
         const domainHint = String(parsed?.endpoint || parsed?.baseUrl || parsed?.region || "").toLowerCase();
-        const region = /workbuddy\.ai|intl|global/.test(domainHint) ? "intl" : (/codebuddy\.cn|cn/.test(domainHint) ? "cn" : "");
-        return { token: tok, region, encrypted: false, path: p };
+        const region = /workbuddy\.ai|intl|global/.test(domainHint) ? "intl" : (/codebuddy\.cn|workbuddy\.cn|cn/.test(domainHint) ? "cn" : metaRegion);
+        return {
+          token: tok,
+          region,
+          encrypted: false,
+          loggedIn: true,
+          loginMethod: metaLoginMethod,
+          accountType: metaAccountType,
+          uidLast4: metaUidLast4,
+          path: p,
+        };
       }
     } catch {}
   }
-  return { token: "", region: "", encrypted: sawEncrypted, path: encPath };
+  return {
+    token: "",
+    region: metaRegion,
+    encrypted: sawEncrypted,
+    loggedIn: metaLoggedIn,
+    loginMethod: metaLoginMethod,
+    accountType: metaAccountType,
+    uidLast4: metaUidLast4,
+    path: encPath,
+  };
 }
 
 export function parseWorkBuddySummary(data) {
@@ -2859,35 +3895,93 @@ export async function fetchWorkBuddyCredits(token, { region = "cn", baseUrl = ""
   }
 }
 
-export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = undefined) {
+function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
+  const wins = Array.isArray(rec?.windows) ? rec.windows : [];
+  const balWin = wins.find((w) => w.kind === "balance");
+  const credWin = wins.find((w) => w.kind === "credits_pool");
+  return {
+    providerId: provider.id,
+    accountId: account.id,
+    plan: rec?.plan || account.plan || "",
+    windows: wins.filter((w) => w.kind !== "balance").map((w) => enrichWindowPace({
+      label: w.label,
+      usedPercent: w.usedPercent,
+      remaining: w.remaining,
+      total: w.total,
+      unit: w.unit,
+      resetAt: w.resetAt,
+      kind: w.kind,
+    })),
+    balance: balWin ? { amount: balWin.remaining, currency: String(balWin.unit || "usd").toUpperCase() } : null,
+    ...(credWin ? { credits: { remaining: credWin.remaining, total: credWin.total, unit: "积分" } } : {}),
+    source: rec?.source || "local_cache",
+    status: rec?.status || "ok",
+    errorCode: rec?.errorCode || null,
+    updatedAt: rec?.updatedAt || null,
+    note: rec?.statusMessage || "",
+    throttled: true,
+    throttleReason: th.reason,
+    retryAfterMs: th.retryAfterMs || 0,
+    unifiedRecord: rec,
+  };
+}
+
+export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = undefined, options = {}) {
   const useUnified = isUnifiedQuotaEngineEnabled();
   const pid = String(provider?.id || "").trim().toLowerCase();
   const prevUnified = useUnified ? defaultQuotaEngine.getCachedRecord(pid, account?.id) : null;
   const meta = PROVIDER_CHANNEL_META[pid] || {};
+  const auto = Boolean(options?.auto);
+  const force = options?.force !== undefined ? Boolean(options.force) : !auto;
+  const reason = String(options?.reason || "");
 
-  // Respect per-provider unofficial channel switch before making any request
-  if (useUnified && meta.toggleable && !defaultQuotaEngine.isChannelEnabled(pid)) {
-    const disabledRecord = applyErrorTransition(null, "channel_disabled", {
+  // Respect per-provider, per-account unofficial channel switch before making any request.
+  // Exception 1: WorkBuddy C-route panel sync (workbuddySync) is local read-only AX (5x rule) and does NOT hit any unofficial API.
+  // Exception 2: Plan-window providers with a user-configured official API Key use the official key channel.
+  const hasWorkBuddyPanelSync = (pid === "workbuddy" || pid === "workbuddy-intl") && Boolean(sanitizeWorkBuddyPanelSync(account?.workbuddySync));
+  const hasOfficialPlanKey = (pid === "zcode" || pid === "zhipu-coding" || pid === "kimi-code" || pid === "kimi-code-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl") && Boolean(getAccountSecret(account?.authRef));
+  if (useUnified && meta.toggleable && !defaultQuotaEngine.isChannelEnabled(pid, account?.id) && !hasWorkBuddyPanelSync && !hasOfficialPlanKey) {
+    const disabledRecord = applyErrorTransition(prevUnified, "channel_disabled", {
       providerId: pid,
       accountId: account?.id || `${pid}-main`,
       accountLabel: account?.label || "主账号",
-      source: "unofficial",
+      source: meta.source || "unofficial",
       toolName: meta.toolName || provider?.name || pid,
     });
     defaultQuotaEngine.putRecord(disabledRecord);
+    const preserved = unifiedRecordToThrottledSnapshot(provider, account, disabledRecord, { reason: "channel_disabled", retryAfterMs: 0 });
     return {
-      providerId: provider.id,
-      accountId: account.id,
-      plan: account.plan || "",
-      windows: [],
-      balance: null,
-      updatedAt: null,
-      source: "unofficial",
+      ...preserved,
+      throttled: false,
+      throttleReason: "",
+      retryAfterMs: 0,
+      source: meta.source || "unofficial",
       status: "disabled",
       errorCode: "channel_disabled",
+      stale: Boolean(disabledRecord.stale),
       note: disabledRecord.statusMessage,
       unifiedRecord: disabledRecord,
     };
+  }
+
+  // Server-side throttle, 429 exponential backoff, and 401/403 auto-pause for background/auto refreshes
+  if (useUnified && !force) {
+    const th = defaultQuotaEngine.checkThrottle(pid, account?.id, { force: false, reason });
+    if (!th.allowed) {
+      if (th.cachedRecord) {
+        return unifiedRecordToThrottledSnapshot(provider, account, th.cachedRecord, th);
+      }
+      if (th.reason === "rate_limited") {
+        const rlRec = applyErrorTransition(prevUnified, "rate_limited", {
+          providerId: pid,
+          accountId: account?.id || `${pid}-main`,
+          accountLabel: account?.label || "主账号",
+          source: meta.source || "official",
+          toolName: meta.toolName || provider?.name || pid,
+        });
+        return unifiedRecordToThrottledSnapshot(provider, account, rlRec, th);
+      }
+    }
   }
 
   const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks);
@@ -2901,9 +3995,26 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   };
   const unifiedRecord = legacySnapshotToUnifiedRecord(provider, account, safeResult, {
     prevRecord: prevUnified,
-    channelEnabled: defaultQuotaEngine.isChannelEnabled(pid),
+    channelEnabled: defaultQuotaEngine.isChannelEnabled(pid, account?.id),
   });
+  defaultQuotaEngine.recordThrottleOutcome(pid, unifiedRecord);
   defaultQuotaEngine.putRecord(unifiedRecord);
+  const hasFreshMetrics = (Array.isArray(safeResult.windows) && safeResult.windows.length > 0)
+    || (safeResult.balance && safeResult.balance.amount !== null && safeResult.balance.amount !== undefined)
+    || (safeResult.credits && Number.isFinite(Number(safeResult.credits.remaining)));
+  if (!hasFreshMetrics && unifiedRecord.stale && Array.isArray(unifiedRecord.windows) && unifiedRecord.windows.length > 0) {
+    const preserved = unifiedRecordToThrottledSnapshot(provider, account, unifiedRecord, { reason: unifiedRecord.errorCode || "", retryAfterMs: 0 });
+    return {
+      ...safeResult,
+      plan: safeResult.plan || preserved.plan,
+      windows: preserved.windows,
+      balance: safeResult.balance || preserved.balance,
+      ...(preserved.credits && !safeResult.credits ? { credits: preserved.credits } : {}),
+      updatedAt: preserved.updatedAt || safeResult.updatedAt,
+      stale: true,
+      unifiedRecord,
+    };
+  }
   return {
     ...safeResult,
     unifiedRecord,
@@ -2924,8 +4035,34 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
   if (provider.adapter === "gemini_existing") {
     return { ...base, source: "gemini_existing", note: "Gemini 账号与双周期额度见上方主面板" };
   }
+  // Muse personal desktop app: read-only macOS Accessibility sync from Muse.app Settings -> Usage (no guessed numbers)
+  if (pid === "muse" || provider.adapter === "muse_app") {
+    const ms = sanitizeMuseSync(account?.museSync);
+    if (ms) {
+      return finalize({
+        ...base,
+        plan: account.plan || "Muse 个人版",
+        source: "muse_app_ax",
+        updatedAt: ms.syncedAt || base.updatedAt,
+        note: "Muse.app 设置页无障碍同步",
+        windows: [{
+          label: ms.label || "周限额",
+          usedPercent: ms.usedPercent,
+          resetAt: ms.resetAt || "",
+          resetLabel: ms.resetLabel || "",
+          spanMs: 7 * 86400 * 1000,
+        }],
+      });
+    }
+    return {
+      ...base,
+      source: "muse_app_ax",
+      status: "not_logged_in",
+      note: "打开 Muse.app 设置页或点击「同步 Muse.app」读取周限额（不显示猜测数字）",
+    };
+  }
   // B3: Unavailable providers never call deprecated APIs and never show guessed numbers
-  if (UNAVAILABLE_PROVIDER_IDS.has(pid) || provider.adapter === "unavailable" || provider.adapter === "muse_app") {
+  if (UNAVAILABLE_PROVIDER_IDS.has(pid) || provider.adapter === "unavailable") {
     return {
       ...base,
       source: "unavailable",
@@ -3155,17 +4292,19 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
   }
 
   if (provider.adapter === "local_auto" || provider.adapter === "manual") {
-    if (pid === "workbuddy") {
+    if (pid === "workbuddy" || pid === "workbuddy-intl") {
       const vaultTok = getAccountSecret(account.authRef);
-      const localWb = vaultTok ? { token: "", region: "", encrypted: false } : readWorkBuddyLocalAuth();
+      const localWb = vaultTok ? { token: "", region: "", encrypted: false, loggedIn: false, loginMethod: "", accountType: "" } : readWorkBuddyLocalAuth();
       const wbToken = vaultTok || localWb.token;
       const explicitBase = String(provider.baseUrl || "").trim();
-      const isIntl = /workbuddy\.ai/i.test(explicitBase) || /国际|intl/i.test(String(account.plan || "")) || localWb.region === "intl";
-      if (wbToken) {
+      const isIntl = pid === "workbuddy-intl" || /workbuddy\.ai/i.test(explicitBase) || /国际|intl/i.test(String(account.plan || "")) || localWb.region === "intl";
+      const wbMeta = PROVIDER_CHANNEL_META[pid] || {};
+      const channelOn = !isUnifiedQuotaEngineEnabled() || !wbMeta.toggleable || defaultQuotaEngine.isChannelEnabled(pid, account?.id);
+      if (wbToken && channelOn) {
         const primaryRegion = isIntl ? "intl" : "cn";
         let wbRes = await fetchWorkBuddyCredits(wbToken, { region: primaryRegion, baseUrl: explicitBase, fetchImpl });
         // Auto-retry sibling region when user hasn't pinned an explicit baseUrl
-        if (!wbRes.ok && !explicitBase) {
+        if (!wbRes.ok && !explicitBase && pid === "workbuddy") {
           const siblingRegion = primaryRegion === "intl" ? "cn" : "intl";
           const sibRes = await fetchWorkBuddyCredits(wbToken, { region: siblingRegion, fetchImpl });
           if (sibRes.ok) wbRes = sibRes;
@@ -3188,7 +4327,9 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
             ...(Array.isArray(wbRes.packages) && wbRes.packages.length ? { packages: wbRes.packages } : {}),
             ...(Array.isArray(wbRes.freeModels) && wbRes.freeModels.length ? { freeModels: wbRes.freeModels } : {}),
             source: "workbuddy_api",
-            note: wbRes.region === "intl" ? "WorkBuddy 国际版计费接口" : "WorkBuddy 国内版计费接口",
+            note: vaultTok
+              ? (wbRes.region === "intl" ? "Access Token · 国际版计费接口" : "Access Token · 国内版计费接口")
+              : (wbRes.region === "intl" ? "本机登录 · 国际版计费接口" : "本机登录 · 国内版计费接口"),
           });
         }
         return {
@@ -3198,13 +4339,101 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
           note: `WorkBuddy 积分查询失败：${wbRes.error}`,
         };
       }
+      // C-route: WorkBuddy read-only credits panel AX sync (authoritative backend pool sum + consistency check)
+      const wbPanel = sanitizeWorkBuddyPanelSync(account?.workbuddySync);
+      if (wbPanel) {
+        const creditsObj = {
+          remaining: wbPanel.remaining,
+          total: wbPanel.total,
+          unit: "积分",
+          ...(wbPanel.breakdown ? { breakdown: wbPanel.breakdown } : {}),
+          ...(wbPanel.consistencyAdjusted ? { consistencyAdjusted: true } : {}),
+          ...(wbPanel.syncAnomaly ? { syncAnomaly: true, syncAnomalyNote: wbPanel.syncAnomalyNote || "同步异常：已保留上次可信值" } : {}),
+        };
+        // Aggregate packages into two clear pools (套餐基础积分 + 平台奖励/加购积分) without ever back-calculating total from rounded %
+        // Expired reward pools are excluded so they stop showing once past expiresAt.
+        const nowMs = Date.now();
+        const poolMap = new Map();
+        for (const pk of wbPanel.packages || []) {
+          const poolKey = pk.pool === "plan" || /套餐基础/.test(pk.name) ? "plan" : "reward";
+          if (poolKey === "reward" && isWorkBuddyPoolExpired(pk.expiresAt, nowMs)) continue;
+          const cur = poolMap.get(poolKey) || {
+            label: poolKey === "plan" ? "套餐基础积分" : "平台奖励/加购积分",
+            pool: poolKey,
+            remaining: 0,
+            total: 0,
+            hasAllTotals: true,
+            used: 0,
+            hasAllUsed: true,
+            resetAt: "",
+            fallbackPct: null,
+          };
+          cur.remaining = Math.round((cur.remaining + pk.remaining) * 100) / 100;
+          if (pk.total !== null && pk.total > 0) cur.total = Math.round((cur.total + pk.total) * 100) / 100;
+          else cur.hasAllTotals = false;
+          if (pk.used !== null && pk.used >= 0) cur.used = Math.round((cur.used + pk.used) * 100) / 100;
+          else cur.hasAllUsed = false;
+          if (pk.expiresAt && (!cur.resetAt || pk.expiresAt < cur.resetAt)) cur.resetAt = pk.expiresAt;
+          if (cur.fallbackPct === null && pk.remainingPct !== null) cur.fallbackPct = pk.remainingPct;
+          poolMap.set(poolKey, cur);
+        }
+        const pkgWins = ["plan", "reward"]
+          .map((k) => poolMap.get(k))
+          .filter(Boolean)
+          .map((g) => {
+            const effTotal = g.hasAllTotals && g.total > 0 ? g.total : null;
+            const remPct = effTotal
+              ? clampPct((g.remaining / effTotal) * 100)
+              : (g.fallbackPct !== null ? clampPct(g.fallbackPct) : null);
+            return {
+              label: g.label,
+              pool: g.pool,
+              usedPercent: remPct !== null ? clampPct(100 - remPct) : 0,
+              remainingPercent: remPct,
+              used: g.hasAllUsed ? g.used : (effTotal !== null ? Math.round(Math.max(0, effTotal - g.remaining) * 100) / 100 : null),
+              resetAt: g.resetAt || (g.pool === "plan" ? wbPanel.resetAt : "") || "",
+              remaining: g.remaining,
+              total: effTotal,
+              unit: "积分",
+            };
+          });
+        const wins = pkgWins.length
+          ? pkgWins
+          : (wbPanel.total && wbPanel.total > 0
+            ? [{
+                label: "可用积分",
+                usedPercent: clampPct(((wbPanel.total - wbPanel.remaining) / wbPanel.total) * 100),
+                resetAt: wbPanel.resetAt || "",
+                remaining: wbPanel.remaining,
+                total: wbPanel.total,
+                unit: "积分",
+              }]
+            : []);
+        return finalize({
+          ...base,
+          plan: base.plan || wbPanel.plan || (isIntl ? "国际版" : "国内版"),
+          windows: wins,
+          credits: creditsObj,
+          ...(wbPanel.packages?.length ? { packages: wbPanel.packages } : {}),
+          updatedAt: wbPanel.syncedAt || base.updatedAt,
+          source: "workbuddy_panel_ax",
+          note: wbPanel.syncAnomaly
+            ? (wbPanel.syncAnomalyNote || "同步异常：已保留上次可信值")
+            : (wbPanel.consistencyAdjusted
+              ? "WorkBuddy 面板同步（已按分池之和校正总剩余）"
+              : "WorkBuddy 面板同步"),
+        });
+      }
+      const isPersonalWechat = localWb.loggedIn && localWb.encrypted && (localWb.accountType === "personal" || localWb.loginMethod === "wechat");
       return {
         ...base,
-        source: "unofficial",
+        source: "workbuddy_panel_ax",
         status: "not_logged_in",
-        note: localWb.encrypted
-          ? "检测到新版 WorkBuddy 本机加密登录态（不解密），请点击账号或 ⋯ → 编辑粘贴 Access Token 兜底（仅存钥匙串）。"
-          : "需 WorkBuddy 登录态凭证才能查积分：点击账号或 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串）。",
+        note: isPersonalWechat
+          ? "已检测到 WorkBuddy 本机微信登录（凭据已加密，不解密）。点击「打开 WorkBuddy 查看积分」只读同步积分面板（个人/免费版无需升级，标准版以上也可在编辑页粘贴 Access Token）。"
+          : (localWb.encrypted
+              ? "检测到 WorkBuddy 本机加密登录态（不解密），点击「打开 WorkBuddy 查看积分」只读同步，或标准版以上在编辑页粘贴 Access Token。"
+              : "点击「打开 WorkBuddy 查看积分」只读同步积分面板，或标准版以上在编辑页粘贴 Access Token（仅存钥匙串）。"),
       };
     }
     if (pid === "anthropic" || pid === "claude") {
@@ -3506,7 +4735,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
   const effWindows = codexLive?.windows?.length ? codexLive.windows : (codexLocal?.windows?.length ? codexLocal.windows : []);
   const effPlan = base.plan || codexLive?.plan || codexLocal?.plan || "";
   const vaultKey = getAccountSecret(account.authRef);
-  const kimiLocal = (!vaultKey && pid === "kimi-code") ? readKimiCodeLocalToken() : { token: "", path: "" };
+  const kimiLocal = (!vaultKey && (pid === "kimi-code" || pid === "kimi-code-intl")) ? readKimiCodeLocalToken() : { token: "", path: "" };
   const key = vaultKey || kimiLocal.token;
   if (!key) {
     if (codexLive?.windows?.length) {
@@ -3521,14 +4750,148 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (codexLocal) {
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
     }
+    if (pid === "zcode" || pid === "zhipu-coding") {
+      const zcAuth = readZCodeLocalConfigAuth({ homeOverride: options?.homeOverride });
+      const zcMeta = detectZCodeLocalMeta({ homeOverride: options?.homeOverride });
+      const resolvedRegion = zcAuth.region || (zcMeta.region === "intl" ? "intl" : "cn");
+      const resolvedLabel = zcAuth.accountLabel || (zcMeta.uidLast4 ? `ZCode ···${zcMeta.uidLast4}` : (zcAuth.loginMethod || "ZCode 本机登录"));
+      if (zcAuth.hasToken) {
+        const quotaUrl = `${zcAuth.baseUrl}/api/monitor/usage/quota/limit`;
+        try {
+          let zRes = await fetchImpl(quotaUrl, {
+            headers: { Authorization: `Bearer ${zcAuth.token}`, Accept: "application/json" },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!zRes.ok && (zRes.status === 401 || zRes.status === 403)) {
+            const rawTry = await fetchImpl(quotaUrl, {
+              headers: { Authorization: zcAuth.token, Accept: "application/json" },
+              signal: AbortSignal.timeout(8000),
+            }).catch(() => null);
+            if (rawTry && rawTry.ok) zRes = rawTry;
+          }
+          if (zRes.status === 401 || zRes.status === 403) {
+            return finalize({
+              ...base,
+              plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+              accountLabel: resolvedLabel,
+              region: resolvedRegion,
+              source: "unofficial",
+              status: "login_expired",
+              errorCode: "auth_expired",
+              zcodeDegraded: "auth_expired",
+              windows: [],
+              note: "ZCode 本机登录凭据已失效，请去 ZCode 重新登录，或配置套餐 API Key。",
+            });
+          }
+          if (!zRes.ok) {
+            return finalize({
+              ...base,
+              plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+              accountLabel: resolvedLabel,
+              region: resolvedRegion,
+              source: "unofficial",
+              status: "channel_invalid",
+              errorCode: "channel_broken",
+              zcodeDegraded: "http_error",
+              windows: [],
+              note: `ZCode 额度接口请求失败（HTTP ${zRes.status}）；可去 ZCode 查看或配置套餐 API Key。`,
+            });
+          }
+          const zData = await zRes.json().catch(() => null);
+          const zPlan = parseZhipuPlanQuota(zData);
+          if (zPlan && zPlan.windows.length > 0) {
+            return finalize({
+              ...base,
+              plan: effPlan || zPlan.plan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+              accountLabel: resolvedLabel,
+              region: resolvedRegion,
+              windows: zPlan.windows,
+              source: "unofficial",
+              note: resolvedRegion === "intl" ? "ZCode 非官方通道（国际版 api.z.ai）" : "ZCode 非官方通道（国内版 open.bigmodel.cn）",
+            });
+          }
+          return finalize({
+            ...base,
+            plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+            accountLabel: resolvedLabel,
+            region: resolvedRegion,
+            source: "unofficial",
+            status: "channel_invalid",
+            errorCode: "channel_broken",
+            zcodeDegraded: "schema_changed",
+            windows: [],
+            note: "ZCode 额度接口返回结构已变更，暂无法解析；可去 ZCode 查看或配置套餐 API Key。",
+          });
+        } catch {
+          return finalize({
+            ...base,
+            plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+            accountLabel: resolvedLabel,
+            region: resolvedRegion,
+            source: "unofficial",
+            status: "channel_invalid",
+            errorCode: "channel_broken",
+            zcodeDegraded: "network_error",
+            windows: [],
+            note: "连接 ZCode 额度接口失败，请检查网络或去 ZCode 查看，也可配置套餐 API Key。",
+          });
+        }
+      }
+      if (zcAuth.encrypted || (zcMeta?.loggedIn && zcMeta?.encrypted)) {
+        return finalize({
+          ...base,
+          plan: effPlan || zcMeta.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+          accountLabel: resolvedLabel,
+          region: resolvedRegion,
+          source: "unofficial",
+          localLoggedIn: true,
+          status: "channel_invalid",
+          errorCode: "channel_broken",
+          zcodeDegraded: "encrypted_local",
+          windows: [],
+          note: "已检测到本机 ZCode 登录，但凭据受系统加密保护（不解密、不弹钥匙串），暂无法直接读取免费档额度；可去 ZCode 查看，或配置套餐 API Key。",
+        });
+      }
+      if (!zcMeta?.installed && !zcAuth.found) {
+        return finalize({
+          ...base,
+          plan: effPlan || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+          region: resolvedRegion,
+          source: "unofficial",
+          status: "not_installed",
+          errorCode: "not_installed",
+          zcodeDegraded: "not_installed",
+          windows: [],
+          note: "未检测到本机 ZCode 登录凭据（~/.zcode/v2/config.json）；请先去 ZCode 登录，或配置套餐 API Key。",
+        });
+      }
+      return finalize({
+        ...base,
+        plan: effPlan || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+        region: resolvedRegion,
+        source: "unofficial",
+        status: "not_logged_in",
+        errorCode: "not_logged_in",
+        zcodeDegraded: "not_logged_in",
+        windows: [],
+        note: "未在 ~/.zcode/v2/config.json 读取到 ZCode 登录凭据；请去 ZCode 登录，或配置套餐 API Key。",
+      });
+    }
     return { ...base, source: "balance_api", status: "not_logged_in", note: "请配置官方 API Key 以查询余额或套餐窗口。" };
   }
   const url = balanceUrl(provider, key);
+  const reqHeaders = pid === "anthropic-api"
+    ? { "x-api-key": key, "anthropic-version": "2023-06-01", Accept: "application/json" }
+    : (pid === "gemini-api"
+      ? { "x-goog-api-key": key, Accept: "application/json" }
+      : (pid === "aihubmix"
+      ? { Authorization: key, Accept: "application/json" }
+      : { Authorization: `Bearer ${key}`, Accept: "application/json" }));
   try {
-    let res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok && (pid === "zhipu" || pid === "zai") && (res.status === 401 || res.status === 403 || res.status === 404)) {
-      const primaryBase = pid === "zhipu" ? "https://open.bigmodel.cn" : "https://api.z.ai";
-      const siblingBase = pid === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+    let res = await fetchImpl(url, { headers: reqHeaders, signal: AbortSignal.timeout(10000) });
+    if (!res.ok && (pid === "zhipu" || pid === "zhipu-coding" || pid === "zcode" || pid === "zai") && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      const primaryBase = pid === "zai" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+      const siblingBase = pid === "zai" ? "https://open.bigmodel.cn" : "https://api.z.ai";
       const tries = [
         [`${primaryBase}/api/monitor/usage/quota/limit`, key],
         [`${siblingBase}/api/monitor/usage/quota/limit`, `Bearer ${key}`],
@@ -3542,24 +4905,26 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         if (tryRes && tryRes.ok) { res = tryRes; break; }
       }
     }
-    if (!res.ok && pid === "moonshot" && (res.status === 401 || res.status === 403)) {
-      const altBase = String(provider.baseUrl || "").includes("moonshot.ai") ? "https://api.moonshot.cn" : "https://api.moonshot.ai";
+    if (!res.ok && (pid === "moonshot" || pid === "moonshot-intl") && (res.status === 401 || res.status === 403)) {
+      const altBase = String(provider.baseUrl || "").includes("moonshot.ai") || pid === "moonshot-intl" ? "https://api.moonshot.cn" : "https://api.moonshot.ai";
       const altRes = await fetchImpl(`${altBase}/v1/users/me/balance`, {
         headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
         signal: AbortSignal.timeout(8000),
       }).catch(() => null);
       if (altRes && altRes.ok) res = altRes;
     }
-    if (!res.ok && pid === "minimax" && (res.status === 401 || res.status === 403 || res.status === 404)) {
+    if (!res.ok && (pid === "minimax" || pid === "minimax-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl") && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      const isMmIntl = pid === "minimax-intl" || pid === "minimax-plan-intl";
+      const isMmPlan = pid === "minimax-plan" || pid === "minimax-plan-intl";
       const mmBases = [
         "https://api.minimaxi.com",
         "https://api.minimax.io",
         "https://api.minimax.cn",
       ].filter((b) => !url.startsWith(b));
-      const mmPaths = key.startsWith("sk-cp-")
+      const mmPaths = (isMmPlan || key.startsWith("sk-cp-"))
         ? ["/v1/api/openplatform/coding_plan/remains", "/v1/token_plan/remains"]
         : ["/v1/api/openplatform/coding_plan/remains", "/account/query_balance"];
-      outer: for (const mb of [String(provider.baseUrl || "https://api.minimax.cn").replace(/\/+$/, ""), ...mmBases]) {
+      outer: for (const mb of [String(provider.baseUrl || (isMmIntl ? "https://api.minimax.io" : "https://api.minimax.cn")).replace(/\/+$/, ""), ...mmBases]) {
         for (const mp of mmPaths) {
           const candidateUrl = `${mb}${mp}`;
           if (candidateUrl === url) continue;
@@ -3594,11 +4959,11 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         if (fbData && !parseBalance("openrouter", fbData).raw) data = fbData;
       }
     }
-    // Plan-window providers (GLM Coding Plan / Z.ai / Kimi Code / MiniMax Token Plan)
-    if (pid === "zhipu" || pid === "zai") {
+    // Plan-window providers (GLM Coding Plan / ZCode / Z.ai / Kimi Code / MiniMax Token Plan)
+    if (pid === "zhipu" || pid === "zhipu-coding" || pid === "zcode" || pid === "zai") {
       const zPlan = parseZhipuPlanQuota(data);
       if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: pid === "zai" ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口" });
-      const siblingBase = pid === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+      const siblingBase = pid === "zai" ? "https://open.bigmodel.cn" : "https://api.z.ai";
       if (!String(provider.baseUrl || "").includes(siblingBase.replace("https://", ""))) {
         try {
           const sibRes = await fetchImpl(`${siblingBase}/api/monitor/usage/quota/limit`, {
@@ -3621,21 +4986,24 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         } catch {}
       }
     }
-    if (pid === "kimi-code") {
+    if (pid === "kimi-code" || pid === "kimi-code-intl") {
       const kPlan = parseKimiCodeQuota(data);
       if (kPlan) return finalize({ ...base, plan: effPlan || kPlan.plan, windows: kPlan.windows, source: "balance_api", note: (kimiLocal.token ? "Kimi Code 本机官方登录" : "Kimi Code 官方窗口接口") + "（仅 5h 窗口，月池官方未提供查询）" });
     }
-    if (pid === "minimax") {
+    if (pid === "minimax" || pid === "minimax-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl") {
       const mPlan = parseMiniMaxPlanQuota(data);
-      if (mPlan) return finalize({ ...base, plan: effPlan || mPlan.plan, windows: mPlan.windows, source: "balance_api", note: "MiniMax Token Plan 官方接口" });
+      if (mPlan) return finalize({ ...base, plan: effPlan || mPlan.plan, windows: mPlan.windows, source: "balance_api", note: (pid === "minimax-intl" || pid === "minimax-plan-intl") ? "MiniMax 国际版 M Plan 官方接口" : "MiniMax M Plan 官方接口" });
     }
     const bal = parseBalance(pid, data);
+    const probeOnlyIds = new Set(["bailian-token", "bailian-api", "doubao-coding", "doubao-agent", "doubao-api", "gemini-api", "anthropic-api", "openai-api"]);
     const note = bal.raw
       ? (effWindows.length
           ? `${codexLocal?.note || ""} · Key 有效`
-          : (pid === "zhipu" || pid === "zai")
+          : (pid === "zhipu" || pid === "zhipu-coding" || pid === "zcode" || pid === "zai")
             ? "Key 可用（仅 Coding Plan 订阅可查窗口额度，按量余额无公开接口）"
-            : "这家查不到额度，cooperation 不显示猜测数字。")
+            : probeOnlyIds.has(pid)
+              ? "Key 连通有效（该产品线官方未开放余额查询接口，请去官网控制台查看）"
+              : "这家查不到额度，cooperation 不显示猜测数字。")
       : "官方余额接口";
     return finalize({ ...base, plan: effPlan, windows: effWindows, source: effWindows.length ? "codex_local" : "balance_api", balance: bal, note });
   } catch (e) {
@@ -3645,11 +5013,28 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
 function balanceUrl(p, key = "") {
   const b = (p.baseUrl || "").replace(/\/+$/, "");
   if (p.id === "deepseek") return `${b}/user/balance`;
-  if (p.id === "moonshot") return `${b}/v1/users/me/balance`;
-  if (p.id === "kimi-code") return `${b}/usages`;
-  if (p.id === "zhipu" || p.id === "zai") return `${b}/api/monitor/usage/quota/limit`;
-  if (p.id === "minimax") return key.startsWith("sk-cp-") ? `${b}/v1/token_plan/remains` : `${b}/account/query_balance`;
+  if (p.id === "moonshot" || p.id === "moonshot-intl") return `${b || (p.id === "moonshot-intl" ? "https://api.moonshot.ai" : "https://api.moonshot.cn")}/v1/users/me/balance`;
+  if (p.id === "kimi-code" || p.id === "kimi-code-intl") return `${b || (p.id === "kimi-code-intl" ? "https://api.kimi.ai/coding/v1" : "https://api.kimi.com/coding/v1")}/usages`;
+  if (p.id === "zhipu" || p.id === "zhipu-coding" || p.id === "zcode" || p.id === "zai") return `${b || (p.id === "zai" ? "https://api.z.ai" : "https://open.bigmodel.cn")}/api/monitor/usage/quota/limit`;
+  if (p.id === "minimax-plan" || p.id === "minimax-plan-intl") {
+    const mmBase = b || (p.id === "minimax-plan-intl" ? "https://api.minimax.io" : "https://api.minimax.cn");
+    return `${mmBase}/v1/token_plan/remains`;
+  }
+  if (p.id === "minimax" || p.id === "minimax-intl") {
+    const mmBase = b || (p.id === "minimax-intl" ? "https://api.minimax.io" : "https://api.minimax.cn");
+    return key.startsWith("sk-cp-") ? `${mmBase}/v1/token_plan/remains` : `${mmBase}/account/query_balance`;
+  }
+  if (p.id === "bailian-token" || p.id === "bailian-api") return `${b || "https://dashscope.aliyuncs.com"}/compatible-mode/v1/models`;
+  if (p.id === "doubao-coding" || p.id === "doubao-agent" || p.id === "doubao-api") return `${b || "https://ark.cn-beijing.volces.com"}/api/v3/models`;
+  if (p.id === "gemini-api") return `${b || "https://generativelanguage.googleapis.com"}/v1beta/models`;
+  if (p.id === "anthropic-api") return `${b || "https://api.anthropic.com"}/v1/models`;
+  if (p.id === "openai-api") return `${b || "https://api.openai.com"}/v1/models`;
+  if (p.id === "siliconflow-intl") return `${b || "https://api.siliconflow.com"}/v1/user/info`;
   if (p.id === "openrouter") return `${b}/v1/credits`;
+  if (p.id === "vercel-ai-gateway") return `${b || "https://ai-gateway.vercel.sh"}/v1/credits`;
+  if (p.id === "aihubmix") return `${b || "https://aihubmix.com"}/api/user/self`;
+  if (p.id === "302ai") return `${b || "https://api.302.ai"}/dashboard/balance`;
+  if (p.id === "modelscope") return `${b || "https://www.modelscope.cn"}/openapi/v1/magicubes/balance`;
   return `${b}/v1/models`; // connectivity check for OpenAI / xAI / custom
 }
 function parseBalance(id, data) {
@@ -3657,10 +5042,16 @@ function parseBalance(id, data) {
     const i = data.balance_infos[0] || {};
     return { amount: i.total_balance ?? null, currency: i.currency || "CNY" };
   }
-  if (id === "moonshot" && data?.data) return { amount: data.data.available_balance ?? null, currency: "CNY" };
-  if (id === "minimax" && data) {
+  if ((id === "moonshot" || id === "moonshot-intl") && data?.data) {
+    return { amount: data.data.available_balance ?? null, currency: id === "moonshot-intl" ? "USD" : "CNY" };
+  }
+  if ((id === "minimax" || id === "minimax-intl") && data) {
     const amt = data.total_balance ?? data.data?.total_balance ?? data.available_balance ?? null;
-    if (amt !== null && amt !== undefined) return { amount: amt, currency: "CNY" };
+    if (amt !== null && amt !== undefined) return { amount: amt, currency: id === "minimax-intl" ? "USD" : "CNY" };
+  }
+  if (id === "siliconflow-intl" && data?.data) {
+    const amt = data.data.totalBalance ?? data.data.balance ?? null;
+    if (amt !== null && amt !== undefined) return { amount: amt, currency: "USD" };
   }
   if (id === "openrouter" && data?.data) {
     if (data.data.total_credits !== undefined && data.data.total_credits !== null) {
@@ -3677,6 +5068,22 @@ function parseBalance(id, data) {
       const used = Number(data.data.usage ?? 0);
       if (Number.isFinite(lim)) return { amount: Math.max(0, lim - used).toFixed(2), currency: "USD" };
     }
+  }
+  if (id === "vercel-ai-gateway" && data) {
+    const amt = data.balance ?? data.data?.balance ?? null;
+    if (amt !== null && amt !== undefined && Number.isFinite(Number(amt))) return { amount: Number(amt).toFixed(2), currency: "USD" };
+  }
+  if (id === "aihubmix" && data) {
+    const q = data.data?.quota ?? data.quota ?? null;
+    if (q !== null && q !== undefined && Number.isFinite(Number(q))) return { amount: (Number(q) / 500000).toFixed(2), currency: "USD" };
+  }
+  if (id === "302ai" && data) {
+    const amt = data.data?.balance ?? data.balance ?? null;
+    if (amt !== null && amt !== undefined && Number.isFinite(Number(amt))) return { amount: Number(amt).toFixed(2), currency: "USD" };
+  }
+  if (id === "modelscope" && data) {
+    const amt = data.data?.available_balance ?? data.available_balance ?? null;
+    if (amt !== null && amt !== undefined && Number.isFinite(Number(amt))) return { amount: Number(amt), currency: "魔粒" };
   }
   return { amount: null, currency: "", raw: "接口可达，该厂商无公开余额字段" };
 }

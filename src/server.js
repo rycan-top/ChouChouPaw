@@ -1,4 +1,17 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+export const APP_VERSION = (() => {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    const v = String(pkg?.version || "").trim();
+    if (v) return v;
+  } catch {}
+  return "1.5.0";
+})();
 import { z } from "zod";
 import { textResult, withAudit } from "./utils.js";
 import { getControlState, getEffectiveServerName } from "./control.js";
@@ -90,16 +103,16 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     {
       name: serverName,
       title: serverName,
-      version: "1.4.0",
+      version: APP_VERSION,
     },
     {
       instructions: [
         `${serverName} Harness efficiency rules (prevent tool-call limit & minimize tokens):`,
-        "1. 2-Beat Harness Rhythm: Beat 1 orient & read in 1-2 calls via project_bootstrap + batch_read_files (up to 20 files at once; NEVER spam fragmented read_file calls). Beat 2 execute edit->diagnose->verify->handoff in ONE do_all_process call.",
-        "2. Batch & chain via do_all_process: bundle multi-step search->read->edit->diagnose->run_shell->write_handoff in ONE do_all_process call (supports step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, allow_cross_group=true, and return_output='on_error'|'summary').",
-        "3. Cross-group tools: use find_tools + invoke_tool (or call directly inside do_all_process) to reach ALL 72+ internal tools with zero Prompt Cache invalidation and zero re-auth.",
-        "4. Heavy cross-repo / >10-file refactors: delegate to local Antigravity (start_desktop_task after user confirmation) instead of burning cloud MCP round-trips.",
-        "5. Read & round-trip discipline (cut token cost 50%+): bundle multiple search_files/file_outline/batch_read_files steps into ONE do_all_process call instead of serial read turns; always pass start_line/end_line for >250-line files, and pass a specific query/group to find_tools.",
+        "1. Orient then targeted read: start with project_bootstrap / file_outline, then read exact start_line/end_line ranges. NEVER loop broad search -> full batch_read -> broad search.",
+        "2. Batch via batch_invoke / do_all_process: bundle 2+ independent reads/searches with parallel=true in batch_invoke or do_all_process, or chain dependent edit->diagnose->verify->handoff with parallel=false in ONE round-trip (write/verify ok steps auto-summarize; write steps still enforce per-step guardrails/approval).",
+        "3. Server-side wait (NO polling loops): use wait_for_task(task_id) for background shell jobs, desktop tasks, or Antigravity tasks instead of repeatedly calling get_*_status or read_shell_job.",
+        "4. Cross-group & heavy work: reach all 72+ tools via find_tools + invoke_tool (or directly inside do_all_process); delegate >10-file refactors to local Antigravity after user confirmation.",
+        "5. Failure & turn discipline: on any error, read the error summary and fix args before retrying (max 2 retries, never blind-retry). For long tasks needing >6-8 top-level tool calls, split across user turns proactively and report progress before hitting client call limits.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -286,7 +299,38 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     },
     hasTool: (toolName) => toolHandlers.has(toolName),
     invokeTool: invokeRegisteredTool,
+    freezeToolList,
   });
+
+  const unwrapZodType = (node) => {
+    let cur = node;
+    let desc = cur?.description || cur?._def?.description || "";
+    let optional = false;
+    for (let depth = 0; depth < 6 && cur?._def; depth += 1) {
+      const tn = cur._def.typeName;
+      if (!desc && cur._def.description) desc = cur._def.description;
+      if (tn === "ZodOptional" || tn === "ZodDefault" || tn === "ZodNullable") {
+        optional = true;
+        cur = cur._def.innerType;
+      } else if (tn === "ZodEffects") {
+        cur = cur._def.schema;
+      } else {
+        break;
+      }
+    }
+    const tn = cur?._def?.typeName || "";
+    let type = "any";
+    if (tn === "ZodString") type = "string";
+    else if (tn === "ZodNumber") type = "number";
+    else if (tn === "ZodBoolean") type = "boolean";
+    else if (tn === "ZodArray") type = "array";
+    else if (tn === "ZodObject" || tn === "ZodRecord") type = "object";
+    else if (tn === "ZodEnum") {
+      const vals = Array.isArray(cur._def?.values) ? cur._def.values : [];
+      type = vals.length && vals.length <= 5 ? vals.join("|") : "enum";
+    }
+    return { optional, type, desc: String(desc || "").replace(/\s+/g, " ").trim() };
+  };
 
   const extractToolParams = (schema) => {
     if (!schema) return [];
@@ -295,10 +339,15 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
       (typeof schema._def?.shape === "function" ? schema._def.shape() : schema._def?.shape) ||
       (typeof schema === "object" && !schema._def ? schema : null);
     if (!shape || typeof shape !== "object") return [];
-    return Object.entries(shape).map(([k, v]) => {
-      const optional = Boolean(typeof v?.isOptional === "function" ? v.isOptional() : v?._def?.typeName === "ZodOptional" || v?._def?.typeName === "ZodDefault");
-      return optional ? `${k}?` : k;
+    const entries = Object.entries(shape);
+    const formatted = entries.slice(0, 12).map(([k, v]) => {
+      const { optional, type, desc } = unwrapZodType(v);
+      const key = optional ? `${k}?` : k;
+      const shortDesc = desc.length > 60 ? `${desc.slice(0, 59)}…` : desc;
+      return shortDesc ? `${key} (${type}): ${shortDesc}` : `${key} (${type})`;
     });
+    if (entries.length > 12) formatted.push(`...(+${entries.length - 12} more params)`);
+    return formatted;
   };
 
   const findToolGroups = (toolName) => {
@@ -355,8 +404,8 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         }
         matches.push({ name, info, desc, groups });
       }
-      const compactMode = matches.length > 20;
-      const limit = compactMode ? 25 : matches.length;
+      const compactMode = matches.length > 15;
+      const limit = compactMode ? 20 : matches.length;
       const out = matches.slice(0, limit).map(({ name, info, desc, groups }) => {
         const maxDesc = compactMode ? 80 : 140;
         const entry = {
@@ -371,8 +420,9 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
       });
       return textResult(JSON.stringify({
         total: matches.length,
+        returned: out.length,
         active_profile: currentProfile,
-        ...(compactMode ? { truncated: matches.length > limit, hint: "Narrow query to include full parameter schemas." } : {}),
+        ...(compactMode ? { truncated: matches.length > limit, hint: "Narrow query to include full parameter descriptions." } : {}),
         matches: out,
       }));
     },
@@ -455,16 +505,27 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         server.sendToolListChanged();
         notified = true;
       } catch { /* not connected / stateless transport: re-list still works */ }
+      let enabledCount = 0;
+      for (const h of toolHandles.values()) {
+        if (h && h.enabled !== false) enabledCount += 1;
+      }
+      const isWideProfile = requested === "all" || enabledCount > 25;
+      const quotaWarning = isWideProfile
+        ? `QUOTA WARNING: Profile "${requested}" exposes ${enabledCount} tools on every turn (~12k-18k schema tokens/turn) and breaks Prompt Cache prefix reuse. Prefer "coding" + find_tools/invoke_tool to save 5h quota.`
+        : undefined;
       return textResult(JSON.stringify({
         ok: true,
         profile: requested,
         previous,
         changed: requested !== previous,
+        enabled_tools: enabledCount,
         persisted,
         list_changed_notified: notified,
-        message: persisted
+        ...(quotaWarning ? { quota_warning: quotaWarning } : {}),
+        message: (persisted
           ? `Switched to "${requested}" and saved to .env.`
-          : `Switched to "${requested}" in memory (session-only; auto-resets after idle TTL).`,
+          : `Switched to "${requested}" in memory (session-only; auto-resets after idle TTL).`) +
+          (quotaWarning ? ` ${quotaWarning}` : ""),
       }));
     },
   );

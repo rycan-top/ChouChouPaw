@@ -227,6 +227,10 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <string>用于与 Gemini.app 协同切换会话与自动发送提示词。</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>用于区域截图快速提问（⌘⇧S）。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>用于队列输入框本地语音转文字，录音仅在本机识别，不上传服务器。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>用于将你的语音在本地实时转为输入框文字，不上传录音。</string>
   <key>SUFeedURL</key>
   <string>${SPARKLE_FEED_URL}</string>
   <key>SUEnableAutomaticChecks</key>
@@ -257,6 +261,8 @@ SWIFTC_FLAGS=(
   -framework Carbon
   -framework ServiceManagement
   -framework UserNotifications
+  -framework Speech
+  -framework AVFoundation
 )
 if [[ -n "${SPARKLE_FW}" ]]; then
   echo "→ 检测到 Sparkle.framework，启用 Sparkle 2 原生自动更新支持..."
@@ -286,6 +292,7 @@ SWIFT_SOURCES=(
   "${APP_SRC_DIR}/hot_update_verifier.swift"
   "${APP_SRC_DIR}/ui_shell.swift"
   "${APP_SRC_DIR}/web_delegates.swift"
+  "${APP_SRC_DIR}/speech_bridge.swift"
 )
 
 if [[ "${#TARGET_ARCHS[@]}" -gt 1 ]]; then

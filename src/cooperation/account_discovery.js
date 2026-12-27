@@ -9,6 +9,11 @@ import {
   saveProvidersConfig,
   scanInstalledProviders,
   detectLocalProviderPlan,
+  detectZCodeLocalMeta,
+  readWorkBuddyLocalAuth,
+  readSuperGrokLocalToken,
+  readOpenCodeZenLocalAuth,
+  readWindsurfCachedPlanInfo,
   setAccountSecret,
   hasAccountSecret,
   fetchQuota,
@@ -147,7 +152,7 @@ function inferProviderFromBaseUrl(baseUrl) {
   if (u.includes("openrouter.ai")) return { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" };
   if (u.includes("siliconflow")) return { id: "siliconflow", name: "硅基流动", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" };
   if (u.includes("coding.dashscope")) return { id: "bailian-plan", name: "Bailian Plan", adapter: "balance_api", baseUrl: "https://coding.dashscope.aliyuncs.com" };
-  if (u.includes("dashscope")) return { id: "qwen", name: "通义千问", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" };
+  if (u.includes("dashscope")) return { id: "bailian-api", name: "阿里云百炼", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" };
   if (u.includes("x.ai")) return { id: "xai", name: "Grok", adapter: "balance_api", baseUrl: "https://api.x.ai" };
   if (u.includes("opencode.ai")) return { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai" };
   if (u.includes("anthropic.com")) return { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" };
@@ -185,6 +190,7 @@ export function discoverLocalAccounts({
         ? "尚未开启自动发现，请先确认允许读取本机工具登录信息"
         : "已在设置中关闭自动发现已登录账号",
       candidates: [],
+      existingMatched: [],
       alreadyAddedCount: 0,
       ignoredCount: ignoredSet.size,
       notLoggedInTools: [],
@@ -443,7 +449,7 @@ export function discoverLocalAccounts({
     }
   }
 
-  // 6) Kimi Code CLI (~/.kimi/credentials.json or ~/.config/kimi/config.json)
+  // 6) Kimi Code CLI (~/.kimi/credentials.json or ~/.config/kimi/config.json — supports CN & Intl)
   {
     const kimiPaths = [
       path.join(h, ".kimi", "credentials.json"),
@@ -456,19 +462,24 @@ export function discoverLocalAccounts({
       const hasCred = Boolean(kj.access_token || kj.token || kj.api_key || kj.apiKey || kj.oauth?.access_token);
       if (!hasCred) continue;
       const email = String(kj.email || kj.user || kj.account || kj.oauth?.email || "").trim();
+      const baseHint = String(kj.base_url || kj.baseUrl || kj.endpoint || kj.api_base || kj.domain || kj.region || "").toLowerCase();
+      const isIntl = /kimi\.ai|moonshot\.ai|\bintl\b|\bglobal\b/.test(baseHint);
+      const pid = isIntl ? "kimi-code-intl" : "kimi-code";
       const slotRef = kp.replace(h, "~");
-      const identityLabel = email || "Kimi Code 本机登录";
+      const identityLabel = email || (isIntl ? "Kimi Code 国际版登录" : "Kimi Code 本机登录");
       rawCandidates.push({
-        candidateId: computeAccountFingerprint("kimi-code", slotRef, identityLabel),
-        providerId: "kimi-code",
-        providerName: "Kimi Code",
+        candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
+        providerId: pid,
+        providerName: isIntl ? "Kimi Code（国际）" : "Kimi Code",
+        brand: "kimi",
+        region: isIntl ? "intl" : "cn",
         sourceTool: "Kimi Code CLI",
         identityLabel,
-        plan: "Kimi Code",
+        plan: isIntl ? "Kimi Code 国际" : "Kimi Code",
         authKind: "cli_slot",
         slotRef,
         status: "ok",
-        statusNote: `来自本机 ${slotRef}，确认后自动读取 5h 窗口额度`,
+        statusNote: `来自本机 ${slotRef}，确认后自动读取 5h / 7天窗口额度`,
       });
       break;
     }
@@ -487,7 +498,7 @@ export function discoverLocalAccounts({
       rawCandidates.push({
         candidateId: computeAccountFingerprint("qwen", slotRef, identityLabel),
         providerId: "qwen",
-        providerName: "Qwen 通义",
+        providerName: "阿里云百炼",
         sourceTool: "Qwen CLI",
         identityLabel,
         plan: "Qwen OAuth",
@@ -559,10 +570,364 @@ export function discoverLocalAccounts({
     }
   }
 
+  // ZCode desktop client (ZCode CN / Z.ai INTL) — read-only metadata, never decrypts OS-encrypted credentials
+  {
+    const zc = detectZCodeLocalMeta({ homeOverride: h, ...(homeOverride ? { appsDirOverride: path.join(h, "Applications") } : {}) });
+    if (zc.installed && zc.loggedIn) {
+      const region = zc.region === "intl" ? "intl" : "cn";
+      const pid = region === "intl" ? "zai" : "zcode";
+      const slotRef = "~/.zcode/v2/setting.json";
+      const suffix = zc.uidLast4 ? ` ···${zc.uidLast4}` : "";
+      const identityLabel = `${region === "intl" ? "ZCode 国际版" : "ZCode 本机登录"}${suffix}`;
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
+        providerId: pid,
+        providerName: region === "intl" ? "Z.ai" : "ZCode",
+        brand: "zcode",
+        region,
+        sourceTool: "ZCode",
+        identityLabel,
+        userId: zc.userId || "",
+        plan: zc.planHint ? "Coding Plan" : (region === "intl" ? "国际版" : "国内版"),
+        authKind: "session_ref",
+        slotRef,
+        credentialEncrypted: Boolean(zc.encrypted),
+        status: zc.encrypted ? "encrypted_local" : "ok",
+        statusNote: zc.encrypted
+          ? `已检测到 ZCode 本机登录（${region === "intl" ? "国际版 Z.ai" : "国内版 bigmodel.cn"}${suffix}），登录凭据受系统加密保护（不解密）；接入后可展示卡片，或切换 API Key 查询实时额度。`
+          : `来自本机 ZCode 登录态（${region === "intl" ? "国际版" : "国内版"}${suffix}）。`,
+      });
+    }
+  }
+
+  // WorkBuddy desktop client (WeChat / Phone login) — read-only metadata, never decrypts $wbEncrypted envelopes
+  {
+    const wb = readWorkBuddyLocalAuth({ homeOverride: h, envOverride: env });
+    if (wb.loggedIn || wb.token) {
+      const region = wb.region === "intl" ? "intl" : "cn";
+      const pid = region === "intl" ? "workbuddy-intl" : "workbuddy";
+      const loginMethodLabel = wb.loginMethod === "wechat" ? "微信登录" : (wb.loginMethod === "phone" ? "手机号登录" : "本机登录");
+      const acctTypeLabel = wb.accountType === "personal" ? "个人版" : (wb.accountType || "");
+      const suffix = wb.uidLast4 ? ` ···${wb.uidLast4}` : "";
+      const identityLabel = `WorkBuddy ${loginMethodLabel}${suffix}`;
+      const slotRef = "~/.workbuddy/auth/workbuddy-desktop.info";
+      const canAutoFetch = Boolean(wb.token && !wb.encrypted);
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
+        providerId: pid,
+        providerName: "WorkBuddy",
+        brand: "workbuddy",
+        region,
+        sourceTool: "WorkBuddy",
+        identityLabel,
+        plan: [region === "intl" ? "国际版" : "国内版", acctTypeLabel].filter(Boolean).join(" · "),
+        authKind: canAutoFetch ? "cli_slot" : "session_ref",
+        slotRef,
+        credentialEncrypted: Boolean(wb.encrypted),
+        loginMethod: wb.loginMethod || "",
+        accountType: wb.accountType || "",
+        status: canAutoFetch ? "ok" : "encrypted_local",
+        statusNote: canAutoFetch
+          ? `检测到本机 WorkBuddy ${loginMethodLabel}（${region === "intl" ? "国际版" : "国内版"}），开启非官方通道后可自动查询积分。`
+          : `已检测到 WorkBuddy 本机${loginMethodLabel}（${region === "intl" ? "国际版" : "国内版"}${acctTypeLabel ? `·${acctTypeLabel}` : ""}），但凭据已加密保护（不解密）；免费/个人版不支持创建访问密钥，请直接前往官网查看（无需升级），标准版以上可在编辑页粘贴 Access Token 查询。`,
+      });
+    }
+  }
+
+  // 10) Alibaba Bailian CLI (bl auth login --console) — read-only metadata only, never leaks tokens
+  {
+    const blPaths = [
+      path.join(h, ".bailian", "auth.json"),
+      path.join(h, ".bailian", "config.json"),
+      path.join(h, ".bl", "auth.json"),
+      path.join(h, ".bl", "config.json"),
+      path.join(h, ".config", "bailian", "auth.json"),
+      path.join(h, ".config", "bailian", "config.json"),
+      path.join(h, ".config", "bl", "auth.json"),
+    ];
+    for (const bp of blPaths) {
+      const bj = safeReadJson(bp);
+      if (!bj || typeof bj !== "object") continue;
+      const hasAuth = Boolean(
+        bj.access_token || bj.accessToken || bj.token || bj.refresh_token || bj.refreshToken
+        || bj.cookie || bj.session || bj.account || bj.uid || bj.user || bj.profile?.uid || bj.console?.token,
+      );
+      if (!hasAuth) continue;
+      const domHint = String(bj.endpoint || bj.baseUrl || bj.domain || bj.region || bj.site || "").toLowerCase();
+      const isIntl = /intl|alibabacloud|singapore|global/.test(domHint);
+      const pid = isIntl ? "bailian-intl" : "bailian-plan";
+      const acctName = String(bj.email || bj.account || bj.username || bj.user?.name || bj.profile?.name || "").trim();
+      const uid = String(bj.uid || bj.userId || bj.profile?.uid || "").trim();
+      const slotRef = bp.replace(h, "~");
+      const identityLabel = acctName || (uid ? `百炼账号 ···${uid.slice(-4)}` : (isIntl ? "百炼国际版 CLI 登录" : "百炼 CLI 本机登录"));
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
+        providerId: pid,
+        providerName: isIntl ? "Alibaba Cloud 百炼（国际站）" : "阿里百炼 Coding Plan",
+        brand: "bailian",
+        region: isIntl ? "intl" : "cn",
+        sourceTool: "Bailian CLI (bl)",
+        identityLabel,
+        plan: isIntl ? "国际版" : "Coding Plan",
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，确认后通过 bl usage 自动读取百炼套餐额度`,
+      });
+      break;
+    }
+  }
+
+  // 11) SuperGrok local session (~/.grok/auth.json or ~/.config/grok/auth.json — never leaks token)
+  {
+    const grokPaths = [
+      path.join(h, ".grok", "auth.json"),
+      path.join(h, ".config", "grok", "auth.json"),
+    ];
+    let matchedGrok = false;
+    for (const gp of grokPaths) {
+      const gj = safeReadJson(gp);
+      if (!gj || typeof gj !== "object") continue;
+      const hasTok = Boolean(gj.access_token || gj.accessToken || gj.token || gj.sessionToken);
+      if (!hasTok) continue;
+      const user = String(gj.email || gj.username || gj.handle || gj.user?.email || gj.user?.username || "").trim();
+      const slotRef = gp.replace(h, "~");
+      const identityLabel = user || "SuperGrok 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("supergrok", slotRef, identityLabel),
+        providerId: "supergrok",
+        providerName: "SuperGrok",
+        sourceTool: "Grok CLI",
+        identityLabel,
+        plan: String(gj.plan || gj.tier || "SuperGrok").trim(),
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，开启非官方通道后可自动读取周池额度`,
+      });
+      matchedGrok = true;
+      break;
+    }
+    if (!matchedGrok && readSuperGrokLocalToken({ homeOverride: h, envOverride: env })) {
+      const slotRef = "~/.grok/auth.json";
+      const identityLabel = "SuperGrok 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("supergrok", slotRef, identityLabel),
+        providerId: "supergrok",
+        providerName: "SuperGrok",
+        sourceTool: "Grok CLI",
+        identityLabel,
+        plan: "SuperGrok",
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: "检测到本机 Grok 登录态，开启非官方通道后可自动读取周池额度",
+      });
+    }
+  }
+
+  // 12) OpenCode Zen local session (read-only auth check, never leaks token)
+  {
+    const zen = readOpenCodeZenLocalAuth({ homeOverride: h, envOverride: env });
+    if (zen && zen.token) {
+      const orgSuffix = zen.orgId ? ` ···${String(zen.orgId).slice(-4)}` : "";
+      const identityLabel = `OpenCode Zen${orgSuffix}`;
+      const slotRef = zen.source || "~/.local/share/opencode";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("opencode-zen", slotRef, identityLabel),
+        providerId: "opencode-zen",
+        providerName: "OpenCode Zen",
+        sourceTool: "OpenCode Console",
+        identityLabel,
+        plan: "Zen",
+        authKind: "session_ref",
+        slotRef,
+        status: "ok",
+        statusNote: "来自本机 OpenCode 登录态（只读引用，开启非官方通道后查余额）",
+      });
+    }
+  }
+
+  // 13) Windsurf local cached plan info (~/.codeium/windsurf — zero network, never leaks token)
+  {
+    const ws = readWindsurfCachedPlanInfo({ homeOverride: h, envOverride: env });
+    if (ws) {
+      const slotRef = "~/.codeium/windsurf/cached_plan_info.json";
+      const wsUser = safeReadJson(path.join(h, ".codeium", "windsurf", "user_settings.json"));
+      const email = String(wsUser?.email || wsUser?.user?.email || "").trim();
+      const identityLabel = email || `Windsurf 本机缓存（${ws.plan || "订阅"}）`;
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("windsurf", slotRef, identityLabel),
+        providerId: "windsurf",
+        providerName: "Windsurf",
+        sourceTool: "Windsurf",
+        identityLabel,
+        plan: ws.plan || "Windsurf",
+        authKind: "session_ref",
+        slotRef,
+        status: "ok",
+        statusNote: "来自本机 Windsurf 缓存（纯只读，无网络请求），接入后直接展示日/周窗口",
+      });
+    }
+  }
+
+  // 14) Kiro CLI (~/.kiro/auth.json or ~/.config/kiro/auth.json — non-secret metadata only)
+  {
+    const kiroPaths = [
+      path.join(h, ".kiro", "auth.json"),
+      path.join(h, ".kiro", "config.json"),
+      path.join(h, ".config", "kiro", "auth.json"),
+      path.join(h, ".config", "kiro", "config.json"),
+    ];
+    for (const kp of kiroPaths) {
+      const kj = safeReadJson(kp);
+      if (!kj || typeof kj !== "object") continue;
+      const hasCred = Boolean(kj.accessToken || kj.access_token || kj.token || kj.refreshToken || kj.email || kj.account || kj.user);
+      if (!hasCred) continue;
+      const email = String(kj.email || kj.user?.email || kj.account || kj.username || "").trim();
+      const slotRef = kp.replace(h, "~");
+      const identityLabel = email || "Kiro 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("kiro", slotRef, identityLabel),
+        providerId: "kiro",
+        providerName: "Kiro",
+        sourceTool: "Kiro CLI",
+        identityLabel,
+        plan: String(kj.plan || "Kiro").trim(),
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，确认后通过 kiro-cli 自动读取积分月池`,
+      });
+      break;
+    }
+  }
+
+  // 15) Qoder (~/.qoder or ~/.config/qoder — non-secret metadata only)
+  {
+    const qoderPaths = [
+      path.join(h, ".qoder", "auth.json"),
+      path.join(h, ".qoder", "config.json"),
+      path.join(h, ".qoder", "user.json"),
+      path.join(h, ".config", "qoder", "auth.json"),
+      path.join(h, ".config", "qoder", "config.json"),
+    ];
+    for (const qp of qoderPaths) {
+      const qj = safeReadJson(qp);
+      if (!qj || typeof qj !== "object") continue;
+      const hasCred = Boolean(qj.access_token || qj.accessToken || qj.token || qj.pat || qj.email || qj.username || qj.user);
+      if (!hasCred) continue;
+      const user = String(qj.email || qj.username || qj.user?.email || qj.user?.name || qj.nickname || "").trim();
+      const slotRef = qp.replace(h, "~");
+      const identityLabel = user || "Qoder 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("qoder", slotRef, identityLabel),
+        providerId: "qoder",
+        providerName: "Qoder",
+        sourceTool: "Qoder",
+        identityLabel,
+        plan: String(qj.plan || "Qoder").trim(),
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，确认后通过 Qoder CLI 自动读取积分月池与分包`,
+      });
+      break;
+    }
+  }
+
+  // 16) Amp CLI (~/.amp/auth.json or ~/.config/amp/auth.json or ~/.local/share/amp/secrets.json — never leaks secrets)
+  {
+    const xdgData = env?.XDG_DATA_HOME || path.join(h, ".local", "share");
+    const ampPaths = [
+      path.join(h, ".amp", "auth.json"),
+      path.join(h, ".config", "amp", "auth.json"),
+      path.join(xdgData, "amp", "secrets.json"),
+    ];
+    for (const ap of ampPaths) {
+      const aj = safeReadJson(ap);
+      if (!aj || typeof aj !== "object") continue;
+      const keys = Object.keys(aj);
+      const hasCred = Boolean(
+        aj.access_token || aj.accessToken || aj.token || aj.apiKey
+        || keys.some((k) => /apiKey|token|auth/i.test(k)),
+      );
+      if (!hasCred) continue;
+      const user = String(aj.email || aj.username || aj.user?.email || aj.account || "").trim();
+      const slotRef = ap.replace(h, "~");
+      const identityLabel = user || "Amp 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("amp", slotRef, identityLabel),
+        providerId: "amp",
+        providerName: "Amp",
+        sourceTool: "Amp CLI",
+        identityLabel,
+        plan: "Amp",
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，确认后通过 amp usage 自动读取 Credits`,
+      });
+      break;
+    }
+  }
+
+  // 17) Muse desktop app & Muse Code CLI
+  {
+    const museAppSupport = path.join(h, "Library", "Application Support", "Muse");
+    const museInstalled = fs.existsSync(museAppSupport)
+      || fs.existsSync(path.join(h, "Applications", "Muse.app"))
+      || (!homeOverride && !process.env.GC_PROVIDERS_DIR && fs.existsSync("/Applications/Muse.app"));
+    if (museInstalled) {
+      const slotRef = "~/Library/Application Support/Muse";
+      const identityLabel = "Muse.app 本机客户端";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("muse", slotRef, identityLabel),
+        providerId: "muse",
+        providerName: "Muse（个人版）",
+        sourceTool: "Muse.app",
+        identityLabel,
+        plan: "个人版",
+        authKind: "session_ref",
+        slotRef,
+        status: "ok",
+        statusNote: "已检测到本机 Muse.app；接入后可通过「打开 Muse 设置同步」只读同步周限额",
+      });
+    }
+    const museCliPaths = [
+      path.join(h, ".muse", "auth.json"),
+      path.join(h, ".muse", "config.json"),
+      path.join(h, ".config", "muse", "auth.json"),
+    ];
+    for (const mp of museCliPaths) {
+      const mj = safeReadJson(mp);
+      if (!mj || typeof mj !== "object") continue;
+      const hasCred = Boolean(mj.access_token || mj.accessToken || mj.token || mj.email || mj.user);
+      if (!hasCred) continue;
+      const user = String(mj.email || mj.user?.email || mj.username || mj.account || "").trim();
+      const slotRef = mp.replace(h, "~");
+      const identityLabel = user || "Muse Code 本机登录";
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("muse-code", slotRef, identityLabel),
+        providerId: "muse-code",
+        providerName: "Muse Code",
+        sourceTool: "Muse Code CLI",
+        identityLabel,
+        plan: "Muse Code",
+        authKind: "cli_slot",
+        slotRef,
+        status: "ok",
+        statusNote: `来自本机 ${slotRef}，确认后通过 muse usage 自动读取额度`,
+      });
+      break;
+    }
+  }
+
   // Reconcile against existing providers config (deduplicate + detect account change + filter ignored)
   let alreadyAddedCount = 0;
   let ignoredCount = 0;
   const candidates = [];
+  const existingMatched = [];
 
   for (const cand of rawCandidates) {
     if (ignoredSet.has(cand.candidateId)) {
@@ -579,6 +944,13 @@ export function discoverLocalAccounts({
     );
     if (exactMatch) {
       alreadyAddedCount += 1;
+      existingMatched.push({
+        ...cand,
+        alreadyAdded: true,
+        accountId: exactMatch.id,
+        changedFromAccountId: "",
+        changedFromLabel: "",
+      });
       continue;
     }
 
@@ -636,6 +1008,7 @@ export function discoverLocalAccounts({
     enabled: true,
     needsConsent: false,
     candidates,
+    existingMatched,
     alreadyAddedCount,
     ignoredCount,
     notLoggedInTools,
@@ -667,11 +1040,32 @@ export function autoSyncDiscoveredAccounts({
   for (const cand of autoCandidates) {
     let prov = cfg.providers.find((p) => p.id === cand.providerId);
     if (!prov) {
+      const adapterByPid = {
+        opencode: "opencode_go",
+        muse: "muse_app",
+        zcode: "balance_api",
+        "zhipu-coding": "balance_api",
+        zai: "balance_api",
+        "kimi-code": "balance_api",
+        "kimi-code-intl": "balance_api",
+      };
+      const baseUrlByPid = {
+        zcode: "https://open.bigmodel.cn",
+        "zhipu-coding": "https://open.bigmodel.cn",
+        zai: "https://api.z.ai",
+        "kimi-code": "https://api.kimi.com/coding/v1",
+        "kimi-code-intl": "https://api.kimi.ai/coding/v1",
+        workbuddy: "https://www.codebuddy.cn",
+        "workbuddy-intl": "https://www.workbuddy.ai",
+        "bailian-plan": "https://coding.dashscope.aliyuncs.com",
+        "bailian-intl": "https://dashscope-intl.aliyuncs.com",
+      };
       prov = {
         id: cand.providerId,
         name: cand.providerName || cand.providerId,
-        adapter: cand.providerId === "opencode" ? "opencode_go" : "local_auto",
-        baseUrl: "",
+        adapter: adapterByPid[cand.providerId] || "local_auto",
+        baseUrl: baseUrlByPid[cand.providerId] || "",
+        ...(cand.region ? { region: cand.region } : {}),
         enabled: true,
         order: cfg.providers.length + 1,
         activeAccountId: "",
@@ -749,11 +1143,32 @@ export async function confirmDiscoveredAccounts(
     }
     let prov = cfg.providers.find((p) => p.id === cand.providerId);
     if (!prov) {
+      const adapterByPid = {
+        opencode: "opencode_go",
+        muse: "muse_app",
+        zcode: "balance_api",
+        "zhipu-coding": "balance_api",
+        zai: "balance_api",
+        "kimi-code": "balance_api",
+        "kimi-code-intl": "balance_api",
+      };
+      const baseUrlByPid = {
+        zcode: "https://open.bigmodel.cn",
+        "zhipu-coding": "https://open.bigmodel.cn",
+        zai: "https://api.z.ai",
+        "kimi-code": "https://api.kimi.com/coding/v1",
+        "kimi-code-intl": "https://api.kimi.ai/coding/v1",
+        workbuddy: "https://www.codebuddy.cn",
+        "workbuddy-intl": "https://www.workbuddy.ai",
+        "bailian-plan": "https://coding.dashscope.aliyuncs.com",
+        "bailian-intl": "https://dashscope-intl.aliyuncs.com",
+      };
       prov = {
         id: cand.providerId,
         name: cand.providerName || cand.providerId,
-        adapter: cand.providerId === "opencode" ? "opencode_go" : "local_auto",
-        baseUrl: "",
+        adapter: adapterByPid[cand.providerId] || "local_auto",
+        baseUrl: baseUrlByPid[cand.providerId] || "",
+        ...(cand.region ? { region: cand.region } : {}),
         enabled: true,
         order: cfg.providers.length + 1,
         activeAccountId: "",
@@ -983,7 +1398,7 @@ function scanImportableKeyConfigsInternal({ homeOverride = "", envOverride = nul
     { envKey: "ZAI_API_KEY", providerId: "zai", providerName: "Z.ai", baseUrl: "https://api.z.ai" },
     { envKey: "BIGMODEL_API_KEY", providerId: "zhipu", providerName: "GLM", baseUrl: "https://open.bigmodel.cn" },
     { envKey: "MINIMAX_API_KEY", providerId: "minimax", providerName: "MiniMax", baseUrl: "https://api.minimax.cn" },
-    { envKey: "DASHSCOPE_API_KEY", providerId: "qwen", providerName: "Qwen 通义", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
+    { envKey: "DASHSCOPE_API_KEY", providerId: "bailian-api", providerName: "阿里云百炼", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
     { envKey: "BAILIAN_PLAN_API_KEY", providerId: "bailian-plan", providerName: "Bailian Plan", baseUrl: "https://coding.dashscope.aliyuncs.com" },
     { envKey: "OPENROUTER_API_KEY", providerId: "openrouter", providerName: "OpenRouter", baseUrl: "https://openrouter.ai/api" },
     { envKey: "SILICONFLOW_API_KEY", providerId: "siliconflow", providerName: "SiliconFlow", baseUrl: "https://api.siliconflow.cn" },

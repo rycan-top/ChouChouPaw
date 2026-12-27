@@ -527,12 +527,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   window.__runGeminiSelfHandoffFlow = runGeminiSelfHandoffFlow;
-  async function runGeminiSelfHandoffFlow() {
+  async function runGeminiSelfHandoffFlow({ fallbackSessionKey = "", fallbackTitle = "" } = {}) {
     if (_selfHandoffPollTimer) {
       clearInterval(_selfHandoffPollTimer);
       _selfHandoffPollTimer = null;
     }
-    // Determine source session: prefer explicit selected session, else active Gemini session
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+    // Determine source session: prefer explicit selected session, else active Gemini session, else banner fallback
     let srcKey = "";
     let srcTitle = "";
     let srcConvId = "";
@@ -544,6 +545,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       srcKey = currentGeminiSession.session_key;
       srcTitle = currentGeminiSession.title || "";
       srcConvId = currentGeminiSession.gemini_conv_id || "";
+    }
+    if (!srcKey && fallbackSessionKey && fallbackSessionKey !== "default" && fallbackSessionKey !== "sess_default") {
+      srcKey = fallbackSessionKey;
+    }
+    if (!srcTitle && fallbackTitle) {
+      srcTitle = fallbackTitle;
     }
     const meta = findConversationMetaForSession(srcKey, srcTitle);
     if (meta) {
@@ -1716,9 +1723,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return { badges, displayText: cleaned, firstLine: firstLine.slice(0, 120) };
   }
 
-  // Queue sub-tabs (待发送 / 已完成) + per-session collapse (default collapsed), persisted locally.
+  // Queue sub-tabs (待发送 / 已完成) + per-session collapse:
+  // - 待发送: default EXPANDED (track manually collapsed groups in collapsedPendingGroups)
+  // - 已完成: default COLLAPSED (track manually expanded groups in expandedQueueGroups)
   const QUEUE_SUBTAB_KEY = "cooperation_queue_subtab_v1";
   const QUEUE_EXPANDED_KEY = "cooperation_queue_expanded_v1";
+  const QUEUE_COLLAPSED_PENDING_KEY = "cooperation_queue_collapsed_pending_v1";
   let queueSubTab = (() => {
     try { return localStorage.getItem(QUEUE_SUBTAB_KEY) === "done" ? "done" : "pending"; } catch { return "pending"; }
   })();
@@ -1728,10 +1738,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
     } catch { return new Set(); }
   })();
+  let collapsedPendingGroups = (() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem(QUEUE_COLLAPSED_PENDING_KEY) || "[]");
+      return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
+    } catch { return new Set(); }
+  })();
   function persistQueueViewState() {
     try {
       localStorage.setItem(QUEUE_SUBTAB_KEY, queueSubTab);
       localStorage.setItem(QUEUE_EXPANDED_KEY, JSON.stringify([...expandedQueueGroups].slice(-200)));
+      localStorage.setItem(QUEUE_COLLAPSED_PENDING_KEY, JSON.stringify([...collapsedPendingGroups].slice(-200)));
     } catch {}
   }
   function isQueueDoneItem(x) {
@@ -2077,6 +2094,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   let _lastQueueRenderSig = "";
+  let _lastQueueStructSig = "";
+  let queueDragActive = false;
+  let queueRenderDeferredWhileInteracting = false;
+  window.__gcFlushDeferredQueueRender = () => {
+    if (!queueRenderDeferredWhileInteracting) return;
+    queueRenderDeferredWhileInteracting = false;
+    renderQueue(false);
+  };
   function renderQueue(forceRender = false) {
     const items = state.queue || [];
     const activeCount = items.filter((x) => x.status === "pending" || x.status === "in_progress").length;
@@ -2105,16 +2130,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const clearDoneBtn = document.getElementById("btnClearSentQueue");
     if (clearDoneBtn) clearDoneBtn.style.display = queueSubTab === "done" ? "" : "none";
     const container = document.getElementById("queueList");
-    // Preserve active inline editor draft when background SSE refreshes arrive
-    if (!forceRender && editingQueueItemId && container.contains(document.activeElement)) {
+    // Preserve active inline editor, drag-and-drop, or open overflow menu when background refreshes arrive
+    if (!forceRender && (
+      queueDragActive ||
+      (editingQueueItemId && container.contains(document.activeElement)) ||
+      container.querySelector("details.more-menu[open]")
+    )) {
+      queueRenderDeferredWhileInteracting = true;
       return;
     }
+    queueRenderDeferredWhileInteracting = false;
     if (editingQueueItemId && !items.some((x) => x.id === editingQueueItemId)) {
       editingQueueItemId = null;
       editingQueueDraft = null;
     }
 
-    // Fast signature diff: skip full DOM rebuild when queue & session badges haven't changed
+    // Fast signature diff: split structural queue signature from volatile session badge state
+    // so live busy/idle polling updates group badges in-place without rebuilding the whole list DOM.
     const openSig = [...openGeminiSessions.entries()]
       .map(([k, v]) => k + ":" + (v?.awaiting_approval ? "A" : v?.busy ? "B" : "I"))
       .join(",");
@@ -2122,20 +2154,53 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       .filter(([, v]) => v?.waitReason)
       .map(([k, v]) => k + ":" + v.waitReason)
       .join(",");
-    const renderSig = [
+    const collapseSig = queueSubTab === "done"
+      ? [...expandedQueueGroups].sort().join(",")
+      : [...collapsedPendingGroups].sort().join(",");
+    const structSig = [
       editingQueueItemId || "",
-      currentGeminiSession?.key || "",
-      currentGeminiSession?.hasActiveWindow ? "A1" : "A0",
-      lastWebBridgeDotState.webHasTab ? "W2" : (lastWebBridgeDotState.webOnline ? "W1" : "W0"),
       queueSubTab,
-      [...expandedQueueGroups].sort().join(","),
-      openSig,
+      collapseSig,
       waitSig,
       items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.target_channel || "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.session_title || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
+    const renderSig = [
+      structSig,
+      currentGeminiSession?.key || "",
+      currentGeminiSession?.hasActiveWindow ? "A1" : "A0",
+      lastWebBridgeDotState.webHasTab ? "W2" : (lastWebBridgeDotState.webOnline ? "W1" : "W0"),
+      openSig,
+    ].join("##");
     if (!forceRender && renderSig === _lastQueueRenderSig) {
       return;
     }
+    if (!forceRender && structSig === _lastQueueStructSig && container.querySelector(".queue-session-group")) {
+      _lastQueueRenderSig = renderSig;
+      // In-place patch for live session status badges & active-session marker (zero DOM flicker)
+      container.querySelectorAll(".queue-session-group[data-q-group-key]").forEach((grpEl) => {
+        const gKey = grpEl.dataset.qGroupKey || "";
+        const pendingCnt = Number(grpEl.dataset.qPendingCount || 0);
+        const openSess = openGeminiSessions.get(gKey);
+        const isCur = Boolean(currentGeminiSession.key && gKey === currentGeminiSession.key);
+        grpEl.classList.toggle("active-session", isCur);
+        const marker = grpEl.querySelector(".sess-marker");
+        if (marker) {
+          marker.className = "sess-marker " + (isCur ? "live" : (openSess ? "open" : ""));
+        }
+        const badgeSlot = grpEl.querySelector("[data-q-group-badge]");
+        if (badgeSlot) {
+          let nextBadge = "";
+          if (openSess) {
+            if (openSess.awaiting_approval) nextBadge = '<span class="q-badge in_progress">等待确认</span>';
+            else if (openSess.busy) nextBadge = '<span class="q-badge in_progress">回答中</span>';
+            else if (pendingCnt > 0) nextBadge = '<span class="q-badge done">就绪</span>';
+          }
+          if (badgeSlot.innerHTML !== nextBadge) badgeSlot.innerHTML = nextBadge;
+        }
+      });
+      return;
+    }
+    _lastQueueStructSig = structSig;
     _lastQueueRenderSig = renderSig;
 
     const tabItems = items.filter((x) => (queueSubTab === "done" ? isQueueDoneItem(x) : !isQueueDoneItem(x)));
@@ -2206,7 +2271,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const activeItems = g.items
         .filter((x) => x.status !== "done" && x.status !== "sent")
         .slice()
-        .sort((a, b) => (itemTimeMs(a) - itemTimeMs(b)) || ((a.sort_order || 0) - (b.sort_order || 0)) || String(a.id || "").localeCompare(String(b.id || "")));
+        .sort((a, b) => ((Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)) || (itemTimeMs(a) - itemTimeMs(b)) || String(a.id || "").localeCompare(String(b.id || "")));
       const doneItems = g.items.filter((x) => x.status === "done" || x.status === "sent");
       const pendingInGroup = activeItems.filter((x) => x.status === "pending").length;
       let pendingIdx = 0;
@@ -2295,10 +2360,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               \${isPausedSelf ? '<div class="card-meta queue-pause-hint">⏸ 已暂停（本条及后续消息均暂不发送，取消暂停后恢复）</div>' : ''}
               \${isBlockedByPause ? '<div class="card-meta queue-pause-hint muted">⏸ 前面有已暂停项，暂不发送</div>' : ''}
               \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
+              \${isPending && item.delivery_status === "delayed" && item.delivery_error ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(item.delivery_error) + '</div>' : ''}
+              \${isPending && item.delivery_status === "failed" && item.delivery_error ? '<div class="card-meta" style="color:var(--danger,#c53030);margin-top:3px;">⚠ ' + esc(item.delivery_error) + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
               \${itemChPill}
+              \${isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
               \${isPending ? (isPausedSelf
                 ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
                 : '<button class="btn xs" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" title="暂停此条及后续消息发送">暂停</button>' + (!isBlockedByPause ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : '')
@@ -2364,7 +2432,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       const markerClass = isCurrent ? "live" : (openSess ? "open" : "");
       const collapseKey = queueSubTab + ":" + g.key;
-      const isCollapsed = !expandedQueueGroups.has(collapseKey);
+      const isCollapsed = queueSubTab === "done"
+        ? !expandedQueueGroups.has(collapseKey)
+        : collapsedPendingGroups.has(collapseKey);
       const groupCountLabel = queueSubTab === "done"
         ? ("已完成 " + doneItems.length)
         : ("待发 " + pendingInGroup);
@@ -2378,7 +2448,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               </span>
             </button>
             <span style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
-              \${sessStatusBadge}
+              <span data-q-group-badge="1" style="display:inline-flex;align-items:center;">\${sessStatusBadge}</span>
               <span class="card-meta">\${groupCountLabel}</span>
               <button class="btn xs ghost" type="button" data-q-del-group="\${esc(g.key)}" title="\${queueSubTab === 'done' ? '删除此会话下的全部已完成记录' : '删除此会话下的全部待发消息'}" style="padding:1px 6px;font-size:12px;line-height:1.2;color:var(--muted);" aria-label="删除此会话">×</button>
             </span>
@@ -2386,7 +2456,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         : "";
       const bodyHtml = isCollapsed ? "" : (queueSubTab === "done" ? doneRowsHtml : activeRowsHtml);
 
-      return \`<div class="queue-session-group \${isCurrent ? "active-session" : ""} \${isCollapsed ? "collapsed" : ""}">\${headerHtml}\${bodyHtml}</div>\`;
+      return \`<div class="queue-session-group \${isCurrent ? "active-session" : ""} \${isCollapsed ? "collapsed" : ""}" data-q-group-key="\${esc(g.key)}" data-q-pending-count="\${pendingInGroup}">\${headerHtml}\${bodyHtml}</div>\`;
     }).join("");
 
     let queueExpandTimer = null;
@@ -2401,8 +2471,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     container.querySelectorAll("[data-q-group-toggle]").forEach((btn) => {
       btn.onclick = () => {
         const key = btn.dataset.qGroupToggle;
-        if (expandedQueueGroups.has(key)) expandedQueueGroups.delete(key);
-        else expandedQueueGroups.add(key);
+        if (queueSubTab === "done") {
+          if (expandedQueueGroups.has(key)) expandedQueueGroups.delete(key);
+          else expandedQueueGroups.add(key);
+        } else {
+          if (collapsedPendingGroups.has(key)) collapsedPendingGroups.delete(key);
+          else collapsedPendingGroups.add(key);
+        }
         persistQueueViewState();
         renderQueue(true);
       };
@@ -2675,6 +2750,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
         draggedQId = row.dataset.qDragId;
         draggedQGroup = row.dataset.qDragGroup;
+        queueDragActive = true;
         row.classList.add("dragging");
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = "move";
@@ -2685,7 +2761,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         row.classList.remove("dragging");
         draggedQId = null;
         draggedQGroup = null;
+        queueDragActive = false;
         clearDropIndicators();
+        if (queueRenderDeferredWhileInteracting) {
+          queueRenderDeferredWhileInteracting = false;
+          renderQueue(false);
+        }
       });
       row.addEventListener("dragover", (e) => {
         if (!draggedQId || draggedQGroup !== row.dataset.qDragGroup || draggedQId === row.dataset.qDragId) return;
@@ -2717,14 +2798,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (toIdx < 0) return;
         if (placeAfter) toIdx += 1;
         ids.splice(toIdx, 0, srcId);
+        queueDragActive = false;
+        // Optimistically update local sort_order so UI reflects new order immediately without snap-back
+        if (Array.isArray(state.queue)) {
+          ids.forEach((qid, idx) => {
+            const hit = state.queue.find((x) => x && x.id === qid);
+            if (hit) hit.sort_order = (idx + 1) * 10;
+          });
+          renderQueue(true);
+        }
         try {
           await api("/api/cooperation/queue/reorder", {
             method: "POST",
             body: JSON.stringify({ ordered_ids: ids }),
           });
-          await loadState();
+          await loadQueueOnly();
         } catch (err) {
           toast("拖动调序失败：" + err.message);
+          await loadQueueOnly();
         }
       });
     });
@@ -2906,6 +2997,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           body: JSON.stringify({ status: nextStatus, updated_by: "User" }),
         });
         loadState();
+      };
+    });
+    container.querySelectorAll("[data-q-retry-deliver]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const qId = btn.dataset.qRetryDeliver;
+        if (!qId) return;
+        btn.disabled = true;
+        try {
+          const r = await api("/api/cooperation/queue/" + encodeURIComponent(qId) + "/retry-deliver", {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          if (r?.delivery?.delivered) {
+            toast("✓ 已重新投递到 Gemini.app（新开会话）");
+          } else {
+            toast(r?.delivery?.error || "重新投递未完成，任务已保留在队列中");
+          }
+          await loadQueueOnly();
+        } catch (err) {
+          toast("重新投递失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
       };
     });
     container.querySelectorAll("[data-q-pause]").forEach((btn) => {
@@ -3200,10 +3314,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
       const now = Date.now();
       for (const sKey of sessionKeys) {
-        const matching = pendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
+        const matching = pendingItems
+          .filter((x) => (x.session_key || "sess_default") === sKey)
+          .slice()
+          .sort((a, b) => ((Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)) || ((Date.parse(a?.created_at || "") || 0) - (Date.parse(b?.created_at || "") || 0)));
         const matchingVerify = verifyPendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
         if (!matching.length && !matchingVerify.length) continue;
         if (blockedSessions.has(sKey) && !matchingVerify.length) continue;
+        if (matching.length && matching[0].is_paused && !matchingVerify.length) continue;
 
         const st = getOrCreateDrainState(sKey);
         if (st.nextCheckAt && now < st.nextCheckAt) continue;
@@ -5242,4 +5360,271 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     a.click();
     toast("已导出 SVG");
   };
+
+  // ===== UNIFIED LOCAL VOICE-TO-TEXT BRIDGE (MAC SWIFT SPEECH + WINDOWS SYSTEM.SPEECH) =====
+  (() => {
+    const micBtn = document.getElementById("btnQueueVoice");
+    const micLbl = document.getElementById("btnQueueVoiceLabel");
+    const noticeEl = document.getElementById("queueVoiceNotice");
+    const inputEl = document.getElementById("queueInput");
+    if (!micBtn || !inputEl) return;
+
+    const isMacPlatform = /mac|darwin/i.test(String(navigator.platform || navigator.userAgent || ""));
+    const isWinPlatform = /win/i.test(String(navigator.platform || navigator.userAgent || ""));
+    const fallbackShortcutHint = isWinPlatform
+      ? "系统听写兜底：按 Win+H"
+      : (isMacPlatform ? "系统听写兜底：连按两下 Fn" : "系统听写兜底：Mac 连按两下 Fn / Windows Win+H");
+
+    let voiceListening = false;
+    let voiceStarting = false;
+    let voiceBackendMode = window.webkit?.messageHandlers?.speechBridge ? "mac_native" : "unknown";
+    let voiceSpan = null; // { prefix: string, suffix: string, activeText: string }
+
+    function hasMacNativeSpeech() {
+      return Boolean(window.webkit?.messageHandlers?.speechBridge);
+    }
+
+    function setMicVisualState(listening) {
+      voiceListening = Boolean(listening);
+      micBtn.classList.toggle("is-recording", voiceListening);
+      micBtn.setAttribute("aria-pressed", voiceListening ? "true" : "false");
+      if (micLbl) micLbl.textContent = voiceListening ? "停止" : "语音";
+      micBtn.title = voiceListening
+        ? "点击结束本地语音识别（静音也会自动结束）"
+        : ("本地语音转文字（不上传录音）· " + fallbackShortcutHint);
+    }
+
+    function hideVoiceNotice() {
+      if (!noticeEl) return;
+      noticeEl.style.display = "none";
+      noticeEl.innerHTML = "";
+      noticeEl.className = "queue-voice-banner";
+    }
+
+    function showVoiceListeningBanner() {
+      if (!noticeEl) return;
+      noticeEl.className = "queue-voice-banner is-listening";
+      noticeEl.innerHTML =
+        '<span class="voice-banner-main">' +
+          '<span class="voice-banner-dot" aria-hidden="true"></span>' +
+          '<span>正在本地识别（不上传录音）· 静音自动结束，说完可编辑后手动发送</span>' +
+        '</span>' +
+        '<span class="voice-banner-acts">' +
+          '<button type="button" class="btn xs danger" data-voice-stop="1">结束录音</button>' +
+        '</span>';
+      noticeEl.style.display = "flex";
+      noticeEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => stopVoiceInput());
+    }
+
+    function showVoiceErrorBanner({ message = "", settingsPath = "", target = "", canOpenSettings = false } = {}) {
+      if (!noticeEl) return;
+      const msg = String(message || "本地语音识别不可用").trim();
+      const pathHtml = settingsPath
+        ? '<span class="voice-banner-path">路径：' + esc(settingsPath) + '</span>'
+        : '';
+      const openBtnHtml = canOpenSettings
+        ? '<button type="button" class="btn xs primary" data-voice-open-settings="' + esc(target || "microphone") + '">打开系统设置</button>'
+        : '';
+      noticeEl.className = "queue-voice-banner is-error";
+      noticeEl.innerHTML =
+        '<div class="voice-banner-text">' +
+          '<div class="voice-banner-msg">' + esc(msg) + '</div>' +
+          '<div class="voice-banner-sub">' +
+            pathHtml +
+            '<span>' + esc(fallbackShortcutHint) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="voice-banner-acts">' +
+          openBtnHtml +
+          '<button type="button" class="btn xs ghost" data-voice-dismiss="1" aria-label="关闭提示">×</button>' +
+        '</div>';
+      noticeEl.style.display = "flex";
+      noticeEl.querySelector("[data-voice-dismiss]")?.addEventListener("click", hideVoiceNotice);
+      noticeEl.querySelector("[data-voice-open-settings]")?.addEventListener("click", async (ev) => {
+        const tgt = ev.currentTarget?.dataset?.voiceOpenSettings || "microphone";
+        if (hasMacNativeSpeech()) {
+          window.webkit.messageHandlers.speechBridge.postMessage({ action: "open_settings", target: tgt });
+          return;
+        }
+        try {
+          await api("/api/cooperation/speech/open-settings", {
+            method: "POST",
+            body: JSON.stringify({ target: tgt }),
+          });
+        } catch (err) {
+          toast("打开系统设置失败：" + (err?.message || err));
+        }
+      });
+    }
+
+    function captureInsertSpan() {
+      const val = String(inputEl.value || "");
+      const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
+      const start = hasSel ? inputEl.selectionStart : val.length;
+      const end = hasSel ? inputEl.selectionEnd : val.length;
+      voiceSpan = {
+        prefix: val.slice(0, start),
+        suffix: val.slice(end),
+        activeText: "",
+      };
+    }
+
+    function applyRecognizedText(text, { isFinal = false } = {}) {
+      if (!voiceSpan) captureInsertSpan();
+      const nextText = String(text || "");
+      if (isFinal && !nextText && !voiceSpan.activeText) {
+        voiceSpan = null;
+        return;
+      }
+      const effective = isFinal ? (nextText || voiceSpan.activeText) : nextText;
+      voiceSpan.activeText = effective;
+      const combined = voiceSpan.prefix + effective + voiceSpan.suffix;
+      inputEl.value = combined;
+      const caret = voiceSpan.prefix.length + effective.length;
+      try {
+        inputEl.focus();
+        inputEl.setSelectionRange(caret, caret);
+      } catch {}
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      if (isFinal) {
+        voiceSpan = null;
+      }
+    }
+
+    async function resolveBackendMode() {
+      if (hasMacNativeSpeech()) {
+        voiceBackendMode = "mac_native";
+        return voiceBackendMode;
+      }
+      if (voiceBackendMode === "win_http" || voiceBackendMode === "none") return voiceBackendMode;
+      try {
+        const st = await api("/api/cooperation/speech/status");
+        voiceBackendMode = st?.supported ? "win_http" : "none";
+      } catch {
+        voiceBackendMode = "none";
+      }
+      return voiceBackendMode;
+    }
+
+    async function startVoiceInput() {
+      if (voiceStarting) return;
+      if (voiceListening) {
+        await stopVoiceInput();
+        return;
+      }
+      voiceStarting = true;
+      try {
+        const mode = await resolveBackendMode();
+        if (mode === "none") {
+          showVoiceErrorBanner({
+            message: isMacPlatform
+              ? "当前在浏览器中运行，本地语音识别需在 Gemini Cooperation 桌面 App 内使用。"
+              : "当前环境未启用本地语音识别桥，可直接使用系统听写快捷键。",
+            settingsPath: isMacPlatform ? "系统设置 → 键盘 → 听写" : (isWinPlatform ? "设置 → 时间和语言 → 语音" : ""),
+            canOpenSettings: false,
+          });
+          return;
+        }
+        hideVoiceNotice();
+        captureInsertSpan();
+        const locale = (document.documentElement.lang || "").toLowerCase().startsWith("en") ? "en-US" : "zh-CN";
+        if (mode === "mac_native") {
+          window.webkit.messageHandlers.speechBridge.postMessage({
+            action: "start",
+            locale,
+            silenceTimeoutMs: 3500,
+          });
+        } else {
+          const r = await api("/api/cooperation/speech/start", {
+            method: "POST",
+            body: JSON.stringify({ locale, silenceTimeoutMs: 3500 }),
+          });
+          if (!r?.ok) {
+            voiceSpan = null;
+            showVoiceErrorBanner({ message: r?.error || "启动 Windows 本地语音识别失败" });
+            return;
+          }
+          setMicVisualState(true);
+          showVoiceListeningBanner();
+        }
+      } catch (err) {
+        voiceSpan = null;
+        setMicVisualState(false);
+        showVoiceErrorBanner({ message: "启动本地语音识别失败：" + (err?.message || err) });
+      } finally {
+        voiceStarting = false;
+      }
+    }
+
+    async function stopVoiceInput() {
+      if (!voiceListening && !voiceStarting) return;
+      if (hasMacNativeSpeech()) {
+        window.webkit.messageHandlers.speechBridge.postMessage({ action: "stop" });
+      } else if (voiceBackendMode === "win_http") {
+        try {
+          await api("/api/cooperation/speech/stop", { method: "POST", body: JSON.stringify({}) });
+        } catch {}
+      }
+    }
+
+    window.__gcStopVoiceInputIfActive = () => {
+      if (voiceListening) {
+        voiceSpan = null;
+        setMicVisualState(false);
+        hideVoiceNotice();
+        stopVoiceInput();
+      }
+    };
+
+    window.__gcSpeechBridgeEvent = (evt) => {
+      if (!evt || typeof evt !== "object") return;
+      const t = String(evt.type || "").toLowerCase();
+      if (t === "state") {
+        if (evt.state === "listening") {
+          setMicVisualState(true);
+          showVoiceListeningBanner();
+        } else {
+          setMicVisualState(false);
+          if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
+        }
+        return;
+      }
+      if (t === "partial") {
+        if (!voiceListening) setMicVisualState(true);
+        applyRecognizedText(evt.text || "", { isFinal: false });
+        return;
+      }
+      if (t === "final") {
+        applyRecognizedText(evt.text || "", { isFinal: true });
+        setMicVisualState(false);
+        if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
+        if (evt.reason === "silence_timeout" && String(evt.text || "").trim()) {
+          toast("已识别完成（静音自动结束），可编辑后发送");
+        }
+        return;
+      }
+      if (t === "error") {
+        voiceSpan = null;
+        setMicVisualState(false);
+        showVoiceErrorBanner({
+          message: evt.message || "本地语音识别失败",
+          settingsPath: evt.settingsPath || "",
+          target: evt.target || "microphone",
+          canOpenSettings: Boolean(evt.canOpenSettings),
+        });
+      }
+    };
+
+    micBtn.addEventListener("click", () => {
+      if (voiceListening) stopVoiceInput();
+      else startVoiceInput();
+    });
+    document.getElementById("btnAddQueueSingle")?.addEventListener("click", () => {
+      if (voiceListening) window.__gcStopVoiceInputIfActive?.();
+    }, true);
+    // Pre-probe Windows bridge availability silently so first click is instant
+    if (!hasMacNativeSpeech()) {
+      resolveBackendMode().catch(() => {});
+    }
+  })();
 `;

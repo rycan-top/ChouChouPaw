@@ -125,7 +125,7 @@ export function buildNgrokUsageSummary(store = {}, nowMs = Date.now()) {
   const requestPct = Math.round((requests / NGROK_FREE_MONTHLY_REQUEST_LIMIT) * 1000) / 10;
   const outboundPct = Math.round((outboundBytes / NGROK_FREE_MONTHLY_OUTBOUND_BYTES) * 1000) / 10;
   const maxPct = Math.max(requestPct, outboundPct);
-  const exhausted = Boolean(store?.quota_exhausted) || maxPct >= 100;
+  const exhausted = Boolean(store?.quota_exhausted) || Boolean(store?.notified_100) || maxPct >= 100;
   const level = exhausted
     ? "exhausted"
     : (maxPct >= 90 ? "critical" : (maxPct >= 70 ? "warn" : "ok"));
@@ -494,6 +494,17 @@ async function probeCloudflare() {
   };
 }
 
+function parseTailscaleJsonOutput(rawText) {
+  const s = String(rawText || "");
+  const idx = s.indexOf("{");
+  if (idx < 0) return null;
+  try {
+    return JSON.parse(s.slice(idx));
+  } catch {
+    return null;
+  }
+}
+
 async function probeTailscale() {
   const bin = findBinary([
     ...tunnelBinaryCandidates("tailscale"),
@@ -502,28 +513,95 @@ async function probeTailscale() {
       : []),
   ]);
   let running = false;
+  let serveActive = false;
+  let funnelActive = false;
+  let mode = "off";
   let publicUrl = "";
+  let dnsName = "";
+  let machineName = "";
+  let keyExpiryIso = "";
+  let relayed = false;
   let detail = "";
+  const edition = !bin
+    ? "unknown"
+    : (String(bin).includes("/Applications/Tailscale.app/")
+        ? "standalone"
+        : "oss");
   if (bin) {
-    try {
-      const { stdout } = await execFileAsync(bin, ["funnel", "status"], { timeout: 3500 });
-      const text = String(stdout || "").trim();
-      const urlMatch = text.match(/https:\/\/[a-zA-Z0-9.-]+\.ts\.net/);
-      if (urlMatch && !/no serve config/i.test(text)) {
-        running = true;
-        publicUrl = urlMatch[0];
+    const [serveRes, funnelRes, statusRes] = await Promise.all([
+      execFileAsync(bin, ["serve", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "" })),
+      execFileAsync(bin, ["funnel", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "" })),
+      execFileAsync(bin, ["status", "--json"], { timeout: 3500 }).catch(() => ({ stdout: "" })),
+    ]);
+
+    const statusJson = parseTailscaleJsonOutput(statusRes?.stdout);
+    if (statusJson?.Self) {
+      dnsName = String(statusJson.Self.DNSName || "").replace(/\.$/, "").trim();
+      machineName = String(statusJson.Self.HostName || "").trim();
+      keyExpiryIso = String(statusJson.Self.KeyExpiry || "").trim();
+      relayed = Boolean(statusJson.Self.Relay && !statusJson.Self.CurAddr);
+    }
+
+    const serveJson = parseTailscaleJsonOutput(serveRes?.stdout);
+    const funnelJson = parseTailscaleJsonOutput(funnelRes?.stdout);
+    const mergedCfg = funnelJson || serveJson;
+
+    const webHosts = mergedCfg?.Web && typeof mergedCfg.Web === "object" ? Object.keys(mergedCfg.Web) : [];
+    const allowFunnelObj = mergedCfg?.AllowFunnel && typeof mergedCfg.AllowFunnel === "object" ? mergedCfg.AllowFunnel : {};
+    const funnelHostKey = Object.keys(allowFunnelObj).find((k) => allowFunnelObj[k] === true) || "";
+    const activeHostKey = funnelHostKey || webHosts[0] || "";
+
+    if (activeHostKey) {
+      const hostOnly = activeHostKey.replace(/:\d+$/, "");
+      if (hostOnly && hostOnly.includes(".ts.net")) {
+        publicUrl = `https://${hostOnly}`;
+        if (!dnsName) dnsName = hostOnly;
       }
-      detail = text.slice(0, 180);
-    } catch (err) {
-      detail = err?.stderr?.trim?.() || err?.message || "";
+      if (funnelHostKey) {
+        funnelActive = true;
+        serveActive = false;
+        mode = "funnel";
+        running = true;
+      } else {
+        serveActive = true;
+        funnelActive = false;
+        mode = "serve";
+        running = true;
+      }
+    } else {
+      const rawText = String(funnelRes?.stdout || serveRes?.stdout || "").trim();
+      const urlMatch = rawText.match(/https:\/\/[a-zA-Z0-9.-]+\.ts\.net/);
+      if (urlMatch && !/no serve config/i.test(rawText)) {
+        publicUrl = urlMatch[0];
+        running = true;
+        if (/funnel on/i.test(rawText)) {
+          funnelActive = true;
+          mode = "funnel";
+        } else {
+          serveActive = true;
+          mode = "serve";
+        }
+      }
+      detail = rawText.slice(0, 180);
+    }
+    if (!detail && mergedCfg) {
+      detail = `${mode}:${publicUrl || dnsName}`;
     }
   }
   return {
     provider: "tailscale",
-    label: "Tailscale Funnel",
+    label: funnelActive ? "Tailscale 公网直连 (Funnel)" : (serveActive ? "Tailscale 私有组网" : "Tailscale"),
     installed: Boolean(bin),
     bin: bin || null,
+    edition,
     running,
+    mode,
+    serve_active: serveActive,
+    funnel_active: funnelActive,
+    dns_name: dnsName,
+    machine_name: machineName,
+    key_expiry_iso: keyExpiryIso,
+    relayed,
     public_url: publicUrl,
     mcp_url: publicUrl ? `${publicUrl}/mcp` : "",
     detail,
@@ -653,13 +731,19 @@ function safeNormalizeNgrokDomain(raw) {
   }
 }
 
-async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500, ttlMs = null } = {}) {
+export async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500, ttlMs = null } = {}) {
   const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
   if (!clean || !/^https?:\/\//i.test(clean)) return null;
+  const isNgrokUrl = /\.ngrok(?:-free)?\.(?:dev|app|io)\b/i.test(clean);
   const now = Date.now();
-  const effectiveTtlMs = ttlMs !== null ? Number(ttlMs) : getEffectivePublicProbeIntervalMs();
+  const effectiveTtlMs = ttlMs !== null ? Number(ttlMs)
+      : (isNgrokUrl ? getEffectivePublicProbeIntervalMs() : Math.min(getEffectivePublicProbeIntervalMs(), 60_000));
   const cached = publicProbeCache.get(clean);
-  if (!force && cached && now - cached.checkedAt < effectiveTtlMs) {
+  const cachedTtlMs =
+    cached?.result && !cached.result.ok && cached.result.error_code !== "ngrok_quota_exhausted"
+      ? Math.min(effectiveTtlMs, 3000)
+      : effectiveTtlMs;
+  if (!force && cached && now - cached.checkedAt < cachedTtlMs) {
     return cached.result;
   }
   const healthUrl = `${clean}/health`;
@@ -676,7 +760,7 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
     if (res.ok) {
       const json = await res.json().catch(() => null);
       bodyOk = json?.ok === true;
-      if (bodyOk) clearNgrokQuotaExhausted(now);
+      if (bodyOk && isNgrokUrl) clearNgrokQuotaExhausted(now);
     } else {
       const headerErr = res.headers?.get?.("ngrok-error-code") || "";
       const bodySnippet = await res.text().then((t) => String(t || "").slice(0, 2048)).catch(() => "");
@@ -697,7 +781,7 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
   } catch (err) {
     const curlFallback = await probePublicViaCurl(healthUrl, Math.max(2, Math.round(timeoutMs / 1000)));
     if (curlFallback) {
-      if (curlFallback.ok) clearNgrokQuotaExhausted(now);
+      if (curlFallback.ok && isNgrokUrl) clearNgrokQuotaExhausted(now);
       else if (curlFallback.error_code === "ngrok_quota_exhausted") {
         markNgrokQuotaExhausted(curlFallback.ngrok_error_code, now);
       }
@@ -1020,20 +1104,30 @@ export async function getTunnelStatus({
     publicProbe,
     sessionConfirmed,
   });
+  if (activeProvider === "tailscale" && tailscale?.label) {
+    tunnelLayer.label = tailscale.label;
+  }
   const activeProcessInfo = activeProvider === "ngrok"
     ? ngrok
     : (activeProvider === "cloudflare" ? cloudflare : (activeProvider === "tailscale" ? tailscale : null));
   const healthLayers = buildHealthLayers(localMcp, activeProcessInfo, tunnelLayer);
   const connectivity = buildConnectivitySummary(localMcp, tunnelLayer, healthLayers);
+  const lastVerifiedAt = (publicProbe?.ok ? publicProbe.checked_at : null)
+    || (activePublicUrl && publicProbeCache.get(activePublicUrl.replace(/\/+$/, ""))?.result?.ok
+        ? publicProbeCache.get(activePublicUrl.replace(/\/+$/, "")).result.checked_at
+        : null)
+    || (saved.last_verified_at && saved.public_url === activePublicUrl ? saved.last_verified_at : null);
 
   return {
     ok: true,
     platform: process.platform,
     bash_scripts_available: Boolean(resolveBash()),
     active_provider: activeProvider,
+    tailscale_mode: tailscale?.mode && tailscale.mode !== "off" ? tailscale.mode : (saved.tailscale_mode || "serve"),
     user_disabled: userDisabled,
     public_url: activePublicUrl,
     mcp_url: activeMcpUrl,
+    last_verified_at: lastVerifiedAt,
     ngrok_domain: savedNgrokDomain,
     custom_public_url: savedCustomPublicUrl,
     running_providers: runningList.map((p) => p.provider),
@@ -1152,7 +1246,7 @@ async function stopTailscaleOnly(expectedPort = Number(process.env.MAC_MCP_PORT 
   // Non-destructive port-ownership guard (borrowed from gemini-pc-agent):
   // inspect `tailscale funnel status --json` and skip teardown if `/` proxies a foreign port.
   try {
-    const { stdout } = await execFileAsync(bin, ["funnel", "status", "--json"], { timeout: 2500 });
+    const { stdout } = await execFileAsync(bin, ["serve", "status", "--json"], { timeout: 2500 });
     const raw = String(stdout || "").trim();
     if (raw) {
       const portRe = new RegExp(`:(?:${expectedPort})\\b`);
@@ -1164,8 +1258,10 @@ async function stopTailscaleOnly(expectedPort = Number(process.env.MAC_MCP_PORT 
       }
     }
   } catch {
-    // proceed to best-effort stop script when status JSON is unavailable
+    // proceed to best-effort stop when status JSON is unavailable
   }
+  await execFileAsync(bin, ["funnel", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
+  await execFileAsync(bin, ["serve", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
   const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
   if (fs.existsSync(stopScript)) {
     await runBashScript(stopScript, ["--funnel-only"], { timeout: 3000 }).catch(() => {});
@@ -1272,14 +1368,28 @@ async function waitForCloudflareReady(pid, logFile, { maxWaitMs = 15_000, seq = 
   return { ok: false, quicTimeout, error: `Cloudflare Tunnel 启动超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
 }
 
-async function startTailscaleTunnel({ port = 3847 } = {}) {
+async function startTailscaleTunnel({ port = 3847, mode = "funnel" } = {}) {
   await ensureLocalMcpServer(port);
-  const startScript = path.join(BIN_DIR, "start-tailscale-funnel");
-  await runBashScript(startScript, ["--port", String(port)], {
-    timeout: 20_000,
-    env: { ...process.env, MAC_MCP_PORT: String(port), MAC_MCP_NODE_BIN: process.execPath },
-  });
-  return probeTailscale();
+  const bin = findBinary([
+    ...tunnelBinaryCandidates("tailscale"),
+    ...(process.platform === "darwin" ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"] : []),
+  ]);
+  if (!bin) throw new Error("未检测到 Tailscale，请先安装并登录 Tailscale。");
+  if (mode === "serve") {
+    await execFileAsync(bin, ["funnel", "--https=443", "off"], { timeout: 5000 }).catch(() => {});
+    await execFileAsync(bin, ["serve", "--bg", String(port)], { timeout: 15_000 });
+    const probed = await probeTailscale();
+    if (!probed.running || !probed.public_url) {
+      throw new Error("Tailscale 私有组网启动后未获取到 ts.net 地址，请确认 Tailscale 已登录并开启 HTTPS。");
+    }
+    return probed;
+  }
+  await execFileAsync(bin, ["funnel", "--bg", String(port)], { timeout: 15_000 });
+  const probed = await probeTailscale();
+  if (!probed.running || !probed.funnel_active || !probed.public_url) {
+    throw new Error("Tailscale 公网直连（Funnel）未生效，请确认已使用开源版命令行并在后台开启 Funnel 权限。");
+  }
+  return probed;
 }
 
 function buildFastStatusSnapshot({
@@ -1393,6 +1503,9 @@ export async function switchTunnel({
   port = 3847,
   ngrokDomain,
   customPublicUrl,
+  tailscaleMode = "funnel",
+  verifyBeforeSwitch = false,
+  rollbackOnFail = false,
   forceRestart = false,
   waitForReady = true,
   onUpdate = null,
@@ -1413,6 +1526,9 @@ export async function switchTunnel({
   }
 
   const prev = loadTunnelState();
+  const prevTsProbe = prev.active_provider === "tailscale" ? await probeTailscale().catch(() => null) : null;
+  const prevTsMode = prevTsProbe?.funnel_active ? "funnel" : (prevTsProbe?.serve_active ? "serve" : (prev.tailscale_mode || "funnel"));
+
   const nextNgrokDomain =
     ngrokDomain !== undefined
       ? normalizeNgrokDomain(ngrokDomain)
@@ -1429,6 +1545,34 @@ export async function switchTunnel({
   if (normalized === "custom" && !nextCustomPublicUrl) {
     throw new Error("请先输入自定义公网域名（例如 https://mcp.yourdomain.com）");
   }
+
+  let customPreProbe = null;
+  if (normalized === "custom" && verifyBeforeSwitch) {
+    customPreProbe = await probePublicTunnelHealth(nextCustomPublicUrl, { force: true, timeoutMs: 6000 });
+    if (!customPreProbe?.ok) {
+      throw new Error(`新地址无法连通（${customPreProbe?.error || "健康检查未通过"}），已保持当前连接不变。`);
+    }
+  }
+
+  const tryRollback = async (errMessage) => {
+    if (!rollbackOnFail || !prev?.active_provider || prev.active_provider === "off") return;
+    if (prev.active_provider === normalized && (normalized !== "tailscale" || prevTsMode === tailscaleMode)) return;
+    try {
+      await switchTunnel({
+        provider: prev.active_provider,
+        port,
+        ngrokDomain: prev.ngrok_domain || "",
+        customPublicUrl: prev.custom_public_url || "",
+        tailscaleMode: prevTsMode,
+        verifyBeforeSwitch: false,
+        rollbackOnFail: false,
+        waitForReady: true,
+      });
+    } catch {
+      // best-effort rollback
+    }
+    throw new Error(`切换失败（${errMessage}），已自动恢复原连接。`);
+  };
 
   const mySeq = ++switchSeq;
 
@@ -1479,6 +1623,7 @@ export async function switchTunnel({
         ngrok_domain: nextNgrokDomain,
         custom_public_url: nextCustomPublicUrl,
         last_error: "",
+        ...(customPreProbe?.ok ? { last_verified_at: customPreProbe.checked_at } : {}),
         updated_at: nowTs,
       }),
     ]);
@@ -1488,6 +1633,7 @@ export async function switchTunnel({
       mcpUrl,
       ngrokDomain: nextNgrokDomain,
       customPublicUrl: nextCustomPublicUrl,
+      publicProbe: customPreProbe,
       updatedAt: nowTs,
       elapsedMs: Date.now() - t0,
     });
@@ -1653,25 +1799,57 @@ export async function switchTunnel({
     }
 
     const done = await finalizeBg();
-    if (done?.last_error) throw new Error(done.last_error);
-    return done || getTunnelStatus();
+    if (done?.last_error) {
+      await tryRollback(done.last_error);
+      throw new Error(done.last_error);
+    }
+    if (verifyBeforeSwitch && done?.public_url) {
+      const check = await probePublicTunnelHealth(done.public_url, { force: true, timeoutMs: 6000 });
+      if (!check?.ok) {
+        await tryRollback(check?.error || "新地址健康检查未通过");
+        throw new Error(check?.error || "新地址健康检查未通过");
+      }
+      await saveTunnelState({
+        ...loadTunnelState(),
+        last_verified_at: check.checked_at,
+      }).catch(() => {});
+    }
+    return done || getTunnelStatus({ probePublic: true, forceProbe: true });
   }
 
-  // Tailscale Funnel
-  const started = await startTailscaleTunnel({ port });
+  // Tailscale (Serve or Funnel)
+  let started;
+  try {
+    started = await startTailscaleTunnel({ port, mode: tailscaleMode === "serve" ? "serve" : "funnel" });
+  } catch (err) {
+    await tryRollback(err?.message || "Tailscale 启动失败");
+    throw err;
+  }
+  let tsProbe = null;
+  if (verifyBeforeSwitch && started?.public_url) {
+    tsProbe = await probePublicTunnelHealth(started.public_url, { force: true, timeoutMs: 6000 });
+    if (!tsProbe?.ok && tailscaleMode === "funnel") {
+      await tryRollback(tsProbe?.error || "Tailscale Funnel 地址无法连通");
+      throw new Error(tsProbe?.error || "Tailscale Funnel 地址无法连通");
+    }
+  }
   if (started?.mcp_url) {
     await fsp.mkdir(getRunDir(), { recursive: true });
     await fsp.writeFile(getPublicUrlPath(), `${started.mcp_url}\n`, "utf8");
   }
   await saveTunnelState({
     active_provider: normalized,
+    tailscale_mode: started?.mode || (tailscaleMode === "serve" ? "serve" : "funnel"),
+    user_disabled: false,
     public_url: started?.public_url || "",
     mcp_url: started?.mcp_url || "",
     ngrok_domain: nextNgrokDomain,
     custom_public_url: nextCustomPublicUrl,
+    last_error: "",
+    ...(tsProbe?.ok ? { last_verified_at: tsProbe.checked_at } : {}),
     updated_at: nowTs,
   });
-  return getTunnelStatus();
+  return getTunnelStatus({ probePublic: Boolean(verifyBeforeSwitch), forceProbe: Boolean(verifyBeforeSwitch) });
 }
 
 /**
@@ -1768,6 +1946,63 @@ export async function restoreSavedTunnelIfNeeded({
       }
     };
     return attemptStart(0);
+  }
+
+  if (provider === "tailscale") {
+    if (!alreadyServingMcpPort) {
+      await ensureLocalMcpServer(port).catch(() => {});
+      const waitDeadline = Date.now() + 2500;
+      while (Date.now() < waitDeadline) {
+        if (await isLocalMcpHealthy(port)) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+    const desiredMode = saved.tailscale_mode === "serve" ? "serve" : "funnel";
+    const probed = await probeTailscale().catch(() => ({ installed: false, running: false }));
+    const modeMatches = desiredMode === "serve" ? Boolean(probed.serve_active) : Boolean(probed.funnel_active);
+    if (probed.running && probed.public_url && modeMatches) {
+      const tsProbe = desiredMode === "funnel"
+        ? await probePublicTunnelHealth(probed.public_url, { force: true, timeoutMs: 6000 }).catch(() => null)
+        : null;
+      if (tsProbe?.ok) {
+        await saveTunnelState({
+          ...saved,
+          active_provider: "tailscale",
+          tailscale_mode: desiredMode,
+          public_url: probed.public_url,
+          mcp_url: probed.mcp_url || `${probed.public_url}/mcp`,
+          last_error: "",
+          last_verified_at: tsProbe.checked_at,
+          updated_at: tsProbe.checked_at,
+        }).catch(() => {});
+      }
+      const freshSnap = await getTunnelStatus({ port, probePublic: Boolean(tsProbe), forceProbe: false }).catch(() => null);
+      if (freshSnap) onUpdate?.(freshSnap);
+      return {
+        restored: false,
+        alreadyRunning: true,
+        provider: "tailscale",
+        public_url: probed.public_url,
+        mcp_url: probed.mcp_url || `${probed.public_url}/mcp`,
+      };
+    }
+    if (probed.installed) {
+      try {
+        const snap = await switchTunnel({
+          provider: "tailscale",
+          port,
+          tailscaleMode: desiredMode,
+          verifyBeforeSwitch: desiredMode === "funnel",
+          waitForReady: true,
+          onUpdate,
+        });
+        onUpdate?.(snap);
+        return { restored: true, provider: "tailscale", public_url: snap.public_url, mcp_url: snap.mcp_url };
+      } catch (err) {
+        return { restored: false, provider: "tailscale", error: err?.message || String(err) };
+      }
+    }
+    return { restored: false, skipped: true, provider: "tailscale", reason: "tailscale_not_installed" };
   }
 
   if (provider === "custom" && typeof saved.custom_public_url === "string" && saved.custom_public_url.trim()) {
@@ -2044,10 +2279,26 @@ export async function runTunnelWatchdogTick({
   }
 
   if (pub?.ok && localOk && processOk) {
+    const shouldBroadcast = wd.consecutiveFailures > 0 || wd.pendingPublicVerify || wd.lastPublicProbeAtMs === 0;
     wd.consecutiveFailures = 0;
     wd.backoffMs = 15_000;
     wd.pendingPublicVerify = false;
     wd.lastPublicProbeAtMs = nowMs;
+    if (shouldBroadcast && onUpdate) {
+      const verifiedIso = new Date(nowMs).toISOString();
+      try {
+        await saveStateFn({
+          ...saved,
+          last_error: "",
+          last_verified_at: verifiedIso,
+          updated_at: verifiedIso,
+        });
+      } catch {}
+      if (!probePublicHealthFn) {
+        const freshSnap = await getTunnelStatus({ port, probePublic: true, forceProbe: false }).catch(() => null);
+        if (freshSnap) onUpdate(freshSnap);
+      }
+    }
     return { action: "healthy", status: pub.status || 200, publicProbeSkipped: false, state: wd };
   }
 

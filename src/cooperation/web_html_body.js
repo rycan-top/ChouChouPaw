@@ -26,15 +26,6 @@ export function renderCooperationBody() {
       <span id="sseDot" class="dot"></span>
       <span id="sseStatusText">重连中</span>
     </span>
-    <button id="btnRefreshAllQuota" class="header-action-btn" type="button" title="立即强制刷新全部额度（Antigravity + Gemini App + 订阅池）" aria-label="立即刷新全部额度">
-      <svg class="refresh-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-      <span class="btn-label">立即刷新</span>
-    </button>
-    <button id="btnHeaderCheckUpdate" class="header-action-btn header-update-btn" type="button" title="检查应用更新（热更新 / 新版本）" aria-label="检查应用更新">
-      <svg class="update-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span class="btn-label">更新</span>
-      <span id="headerUpdateDot" class="update-blue-dot header-upd-dot" style="display:none;" aria-hidden="true"></span>
-    </button>
     <button id="btnQuickStyle" class="style-quick-btn" type="button" title="切换美学风格：宋代美学 / 水墨风" aria-label="切换美学风格">
       <span class="style-quick-dot" aria-hidden="true"></span>
       <span id="quickStyleLabel">宋韵</span>
@@ -183,6 +174,7 @@ export function renderCooperationBody() {
           </button>
         </div>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
+        <div id="queueVoiceNotice" class="queue-voice-banner" style="display:none;" role="status" aria-live="polite"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
             <details class="more-menu" style="position:relative;">
@@ -191,6 +183,12 @@ export function renderCooperationBody() {
                 <button id="btnAddQueueImages" class="more-item" type="button" title="选择或追加附件：图片直接发送；文本类文件（txt/md/json/csv/代码等，单文件 ≤512 KB）随消息附上；PDF/Office/压缩包暂不支持">+ 附件（图片 / 文件）</button>
               </div>
             </details>
+            <button id="btnQueueVoice" class="btn xs voice-mic-btn" type="button" aria-pressed="false" aria-label="语音输入" title="本地语音转文字（不上传录音）· 兜底快捷键：Mac 连按两下 Fn / Windows Win+H">
+              <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              <span class="voice-rec-dot" aria-hidden="true"></span>
+              <span class="voice-rec-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="btnQueueVoiceLabel" class="voice-mic-lbl">语音</span>
+            </button>
             <input id="queueImageFileInput" type="file" multiple style="display:none;" />
             <span id="queueImageCountHint" class="card-meta" style="display:none;"></span>
           </div>
@@ -352,19 +350,22 @@ flowchart LR
         <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 省额度查资料</span></summary>
         <div class="settings-advanced-body mcp-fold-inner">
           <div class="agent-list-bar">
-            <span class="agent-list-eyebrow">派单给本机 AI（任意端 Agent → 本机干活 AI）</span>
+            <div class="agent-list-bar-left">
+              <span class="agent-list-eyebrow">派单给本机 AI</span>
+              <button id="btnLocalAgentsHelp" class="agent-help-btn" type="button" aria-expanded="false" aria-label="查看派单说明" title="查看派单原理说明">?</button>
+              <span id="localAgentsScanStatus" class="agent-scan-status is-inline"></span>
+            </div>
             <div class="mcp-subcard-actions">
               <button id="btnLocalAgentsProbe" class="btn xs" type="button" title="仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试">一键探活</button>
               <button id="btnLocalAgentsRefresh" class="btn xs primary" type="button" title="重新扫描本机已安装的 Top 18 CLI 与 Top 20 桌面端（与额度页共用同一套扫描）">↻ 重新检测</button>
             </div>
           </div>
-          <div id="localAgentsScanStatus" class="agent-scan-status"></div>
-          <div class="agent-link-note">手机 / 平板 / 网页 / 桌面端 / CLI 等任意接入本 MCP 的 Agent 均可指挥派单（指挥端本身无需 CLI/CDP）；下方列表是这台电脑上负责干活的本机 AI（需具备 CLI 或桌面 CDP 可控通道），开关仅控制其能否被派活（查看额度请在「额度 → 管理模型」勾选）。</div>
+          <div id="localAgentsHelpNote" class="agent-link-note" hidden>手机 / 平板 / 网页 / 桌面端 / CLI 等任意接入本 MCP 的 Agent 均可指挥派单（指挥端本身无需 CLI/CDP）；下方列表是这台电脑上负责干活的本机 AI（需具备 CLI 或桌面 CDP 可控通道），开关仅控制其能否被派活（查看额度请在「额度 → 管理模型」勾选）。</div>
           <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
 
           <div class="agent-list-bar" style="margin-top:10px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-              <span class="agent-list-eyebrow">省额度 · 交给 Gemini 查资料（其他 AI → Gemini）</span>
+            <div class="agent-list-bar-left">
+              <span class="agent-list-eyebrow">交给 Gemini 查资料</span>
               <span id="researchScanStatus" class="card-meta"></span>
             </div>
             <div class="mcp-subcard-actions">
@@ -412,7 +413,7 @@ flowchart LR
           </span>
         </summary>
         <div class="settings-advanced-body mcp-fold-inner">
-          <div class="card-meta" style="margin-bottom:4px;">什么时候看：想知道 AI 刚刚在这台 Mac 上做了什么、是谁调用的，看这里的实时记录。</div>
+          <div class="card-meta" style="margin-bottom:4px;">什么时候看：想知道 AI 刚刚在这台电脑 上做了什么、是谁调用的，看这里的实时记录。</div>
           <div id="hudDrawerTools" class="mcp-tools-list"></div>
         </div>
       </details>
@@ -438,7 +439,7 @@ flowchart LR
         <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span id="mcpTunnelSummaryMeta" class="card-meta mcp-row-meta">检测中…</span></summary>
         <div class="settings-advanced-body mcp-fold-inner">
           <div class="mcp-subcard">
-            <div class="card-meta" style="margin-bottom:8px;">第一次接入或换域名时选隧道；状态条「公网隧道」连通后通常无需再改。</div>
+            <div class="card-meta" style="margin-bottom:8px;"></div>
             <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
           </div>
         </div>
@@ -449,6 +450,24 @@ flowchart LR
           <div class="mcp-subcard">
             <div class="card-meta" style="margin-bottom:8px;">AI 首次修改文件或执行命令时需在本机输入 PIN 确认，防误操作。</div>
             <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
+          </div>
+        </div>
+      </details>
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">MCP 命名</span><span id="mcpServerNameBadge" class="card-meta mcp-row-meta">mac-mcp-server</span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="mcp-subcard">
+            <div class="card-meta" style="margin-bottom:8px;">有多台电脑时给这台本机 MCP 起个名字（如 my-mac），在 AI 工具和 @ 提及里一眼分清连的是哪台。</div>
+            <div id="mcpIdentityRoot">
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
+                <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
+                <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
+              </div>
+              <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
+                保存后立即生效，无需重启；在 AI 工具里重新连接后就会显示这个新名字。
+              </div>
+            </div>
           </div>
         </div>
       </details>
@@ -556,35 +575,50 @@ flowchart LR
 </dialog>
 
 <!-- MULTI-ACCOUNT QUOTA MANAGER DIALOG -->
-<dialog id="quotaAccountDialog">
-  <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-    <h3 style="margin:0;">多账号管理</h3>
-    <button type="button" class="btn xs" onclick="document.getElementById('quotaAccountDialog').close()">完成</button>
+<dialog id="quotaAccountDialog" class="quota-mgr-dialog">
+  <div class="quota-mgr-head">
+    <div>
+      <h3 class="quota-mgr-title">多账号管理</h3>
+      <div class="card-meta" style="margin-top:2px;">切换查看各 Google 账号额度快照；实时登录切换请在 Antigravity / Gemini.app 内操作。</div>
+    </div>
+    <div class="quota-mgr-head-acts">
+      <button type="button" class="btn xs ghost quota-mgr-done-btn" onclick="document.getElementById('quotaAccountDialog').close()">完成</button>
+    </div>
   </div>
-  <div class="card-meta" style="margin-bottom:8px;">此处可添加或切换 Google 账号档案以查看各自额度快照；切换实时登录账号请在 Antigravity / Gemini.app 内操作。</div>
   <div id="quotaMgrList" class="quota-mgr-list"></div>
-  <form id="quotaAccountForm" method="dialog" style="border-top:1px solid var(--border); padding-top:10px;">
-    <div style="font-size:12px; font-weight:600; margin-bottom:8px;">添加 / 更新账号档案</div>
-    <div class="field">
-      <label>Google 邮箱 *</label>
-      <input id="qafEmail" type="email" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 alt@gmail.com" required />
+  <form id="quotaAccountForm" method="dialog" class="quota-mgr-form-wrap">
+    <div class="quota-mgr-sec">
+      <div class="quota-mgr-sec-head">
+        <span id="qafFormTitle" class="quota-mgr-sec-eyebrow">账号信息</span>
+        <span id="qafModeMeta" class="card-meta"></span>
+      </div>
+      <div class="quota-mgr-group">
+        <div class="field" style="margin-bottom:0;">
+          <label for="qafEmail">Google 邮箱 *</label>
+          <input id="qafEmail" type="email" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 alt@gmail.com" required />
+        </div>
+        <div class="quota-mgr-form-row2">
+          <div class="field" style="margin-bottom:0;">
+            <label for="qafLabel">备注别名（可选）</label>
+            <input id="qafLabel" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 主号 / 副号" />
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>订阅方案</label>
+            <input id="qafTier" type="hidden" value="auto" />
+            <div id="qafTierSeg" class="style-seg quota-mgr-tier-seg" role="radiogroup" aria-label="订阅方案">
+              <button type="button" class="style-seg-btn active" data-qaf-tier="auto" role="radio" aria-checked="true">自动</button>
+              <button type="button" class="style-seg-btn" data-qaf-tier="pro" role="radio" aria-checked="false">Pro</button>
+              <button type="button" class="style-seg-btn" data-qaf-tier="ultra" role="radio" aria-checked="false">Ultra</button>
+              <button type="button" class="style-seg-btn" data-qaf-tier="free" role="radio" aria-checked="false">Free</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="field">
-      <label>备注别名（可选）</label>
-      <input id="qafLabel" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 主号 / Ultra 副号 / 公司号" />
-    </div>
-    <div class="field">
-      <label>订阅方案</label>
-      <select id="qafTier">
-        <option value="auto">自动识别</option>
-        <option value="pro">Google AI Pro</option>
-        <option value="ultra">Google AI Ultra</option>
-        <option value="free">Google AI Free</option>
-      </select>
-    </div>
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-      <label style="font-size:12px; cursor:pointer;"><input id="qafSwitch" type="checkbox" checked /> 保存后立即切换查看</label>
-      <button type="submit" class="btn primary">保存账号</button>
+    <div id="quotaAccountAlertSection" class="quota-mgr-sec"></div>
+    <div class="quota-mgr-form-foot">
+      <label class="quota-mgr-chk"><input id="qafSwitch" type="checkbox" checked /> 保存后立即切换查看</label>
+      <button type="submit" id="btnQuotaMgrSave" class="btn sm primary">保存更改</button>
     </div>
   </form>
 </dialog>
@@ -693,7 +727,6 @@ flowchart LR
         <div id="settingsNativeDesktopSection" style="display:none;">
           <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
             <span>窗口与系统</span>
-            <span id="settingsNativeServerBadge" class="tag-quiet">协作 + Mac MCP</span>
           </div>
           <div class="settings-group">
             <div class="settings-row">
@@ -744,6 +777,30 @@ flowchart LR
                 <button id="btnSettingsOpenAx" class="btn xs" type="button">权限设置</button>
               </div>
             </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">自动检查应用更新</div>
+              <div class="settings-row-desc">启动后每天自动检查新版本，有更新会提醒你一键升级。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="开启自动检查应用更新">
+                <input id="chkAutoCheckUpdates" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">自动发现本机已登录账号</div>
+              <div class="settings-row-desc">只读本机各工具的登录文件，仅提取账号标识与查额度所需状态，绝不展示或上传密钥。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="开启自动发现本机已登录账号">
+                <input id="chkSettingsAutoDiscoverAccounts" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
           </div>
         </div>
 
@@ -855,22 +912,10 @@ flowchart LR
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">通知通路检测</div>
-              <div class="settings-row-desc">默认走原生 App 图标通知，低额度告警请在下方「用量告警」统一配置。</div>
+              <div class="settings-row-desc">默认走原生 App 图标通知，可点击右侧按钮验证系统通知通路。</div>
             </div>
             <div class="settings-row-actions">
               <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="settingsQuotaAlertsSection" style="margin-top:14px;">
-          <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-            <span>用量告警</span>
-            <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
-          </div>
-          <div class="settings-group">
-            <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
-              <div class="card-meta">正在读取用量告警配置…</div>
             </div>
           </div>
         </div>
@@ -933,39 +978,12 @@ flowchart LR
           </div>
           <div class="settings-row">
             <div class="settings-row-info">
-              <div class="settings-row-label">自动发现本机已登录账号</div>
-              <div class="settings-row-desc">打开额度页或点击「扫描本机」时，读取 Codex / Claude / Gemini / OpenCode 本地登录文件以发现账号并查额度，绝不展示或上传密钥。</div>
-            </div>
-            <div class="settings-row-actions" style="display:flex;align-items:center;gap:8px;">
-              <button type="button" class="btn xs ghost" id="btnResetIgnoredAccounts" style="display:none;">恢复已忽略</button>
-              <label class="hig-switch" aria-label="自动发现本机已登录账号">
-                <input id="chkAutoDiscoverAccounts" type="checkbox" checked />
-                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-              </label>
-            </div>
-          </div>
-          <div class="settings-row" id="settingsUnifiedBalancesSection" style="flex-direction:column;align-items:stretch;gap:6px;">
-            <div class="settings-row-info">
-              <div class="settings-row-label">按量余额（与额度页同源，只读）</div>
-              <div class="settings-row-desc">直接读取额度页同一条余额记录，不另算、不手填；查不到则明说。</div>
-            </div>
-            <div id="settingsUnifiedBalancesList" class="card-meta">正在读取余额…</div>
-          </div>
-          <div class="settings-row" id="settingsUnofficialChannelsSection" style="flex-direction:column;align-items:stretch;gap:8px;">
-            <div class="settings-row-info">
-              <div class="settings-row-label">非官方通道开关</div>
-              <div class="settings-row-desc">使用厂商未公开接口，可能随时失效；你的登录只在本机使用，不上传。</div>
-            </div>
-            <div id="settingsUnofficialChannelsList" class="card-meta">正在加载通道开关…</div>
-          </div>
-          <div class="settings-row">
-            <div class="settings-row-info">
-              <div class="settings-row-label">启用 Mac MCP Server</div>
-              <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台 Mac：读写文件、跑命令。开启后显示「MCP」标签页。</div>
+              <div class="settings-row-label">启用 MCP Server</div>
+              <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台电脑：读写文件、跑命令。开启后显示「MCP」标签页。</div>
             </div>
             <div class="settings-row-actions">
-              <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
-              <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
+              <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台电脑 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
+              <label class="hig-switch" aria-label="启用 MCP Server 扩展">
                 <input id="chkMcpFeatureEnabled" type="checkbox" />
                 <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
               </label>
@@ -984,6 +1002,31 @@ flowchart LR
 
         <div class="settings-group-title">队列自动化</div>
         <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">入队自动转发</div>
+              <div class="settings-row-desc" id="autoForwardDesc">其他智能体入队的任务，按下面的默认通道自动转发：网页版走 Web 扩展、Gemini.app 走桌面版新开会话；与「省额度查资料」共用同一个默认通道。关闭后退回纯队列领单。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="入队自动转发">
+                <input id="chkAutoDeliverGeminiApp" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row" id="settingsForwardChannelRow">
+            <div class="settings-row-info">
+              <div class="settings-row-label">默认通道</div>
+              <div class="settings-row-desc" id="forwardChannelDesc">调研委派和队列任务都按这个通道转发；单次任务指定了通道时以指定为准。自动 = 装了 Gemini.app 走桌面版，否则走网页版。</div>
+            </div>
+            <div class="settings-row-actions">
+              <div class="style-seg" role="group" aria-label="默认通道">
+                <button type="button" class="style-seg-btn" data-forward-target="auto">自动</button>
+                <button type="button" class="style-seg-btn" data-forward-target="gemini_web">网页版</button>
+                <button type="button" class="style-seg-btn" data-forward-target="gemini_app">Gemini.app</button>
+              </div>
+            </div>
+          </div>
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">答完自动跑测试校验</div>
@@ -1169,25 +1212,19 @@ flowchart LR
 <!-- MCP ENABLE REMINDER & AI PROMPTS DIALOG -->
 <dialog id="mcpEnableGuideDialog">
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-    <h3 id="mcpGuideDialogTitle" style="margin:0;">开启 Mac MCP 扩展能力 · 使用须知</h3>
+    <h3 id="mcpGuideDialogTitle" style="margin:0;">开启 MCP 扩展能力 · 使用须知</h3>
     <button type="button" id="btnCloseMcpGuideTop" class="btn xs">关闭</button>
   </div>
 
   <div class="mcp-guide-notices">
     <div class="mcp-guide-notice">
       <div class="mcp-guide-notice-title">三步接入（和引导弹窗第 5 步一致）</div>
-      <div>① 打开本页开关开启 MCP；② 到顶部「MCP」标签页选一个公网隧道域名（推荐 ngrok 固定域名），状态条两个绿点即就绪；③ 复制下方提示词发给你的 AI 工具照着配，它连接时在授权页填本机审批密码（<code>~/.gemini/mac-mcp-secrets.json</code> 里的 <code>approvalPassword</code>，不要发给任何人）。</div>
+      <div>① 打开本页开关开启 MCP；② 到顶部「MCP」标签页的「网络连接」在下面选一种连接方式并点「应用」，状态条两个绿点即就绪；③ 直接在对应卡片点「让 AI 帮我装」复制专属提示词（已自动填入当前域名与状态），连接时在授权页填本机审批密码（<code>~/.gemini/mac-mcp-secrets.json</code> 里的 <code>approvalPassword</code>，不要发给任何人）。</div>
     </div>
-    <div class="mcp-guide-notice warn">
-      <div class="mcp-guide-notice-title">注意：Gemini 桌面端要在「任务」模式里用</div>
-      <div>本地 Gemini 只有「任务」模式才会调用这台 Mac 的文件/命令工具，普通「对话」模式不会触发。AI 第一次改文件或跑命令要输本机 PIN 确认，不对劲可在「MCP」标签页点「急停」。</div>
-    </div>
+    <div class="settings-row-desc">说明：Gemini 桌面端只有「任务」模式会调用这台电脑的文件/命令工具，普通「对话」模式不会触发；AI 第一次改文件或跑命令要输本机 PIN 确认，不对劲可在「MCP」标签页点「急停」。</div>
   </div>
 
-  <div class="settings-group-title" style="margin-bottom:6px;">可直接复制发给 AI 的配置与排查提示词</div>
-  <div id="mcpGuidePromptsList" class="mcp-guide-prompts"></div>
-
-  <div style="display:flex;justify-content:flex-end;gap:8px;">
+  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
     <button type="button" id="btnCancelMcpEnable" class="btn">暂不开启</button>
     <button type="button" id="btnConfirmMcpEnable" class="btn primary">确认开启 MCP 能力</button>
   </div>
@@ -1237,7 +1274,7 @@ flowchart LR
         <span class="onb-card-title">本地协作引擎已就绪</span>
         <span id="onbEngineBadge" class="onb-perm-badge ok"><span class="ink-dot ok"></span><span>v${getCurrentAppVersion()}</span></span>
       </div>
-      <div class="onb-card-desc">所有提示词、会话归档与额度快照均保存在本机 <code>~/.gemini-cooperation/</code>，默认采用纯净协作模式运行（零公网暴露）。如需 Mac MCP 扩展，可随时在「设置」中开启。</div>
+      <div class="onb-card-desc">所有提示词、会话归档与额度快照均保存在本机 <code>~/.gemini-cooperation/</code>，默认采用纯净协作模式运行（零公网暴露）。如需 MCP 扩展，可随时在「设置」中开启。</div>
     </div>
     <div class="onb-card">
       <div class="onb-card-title">你将得到什么（预览）</div>
@@ -1351,18 +1388,18 @@ flowchart LR
     </div>
   </div>
 
-  <!-- Step 5: Connect AI tools via Mac MCP (optional) -->
+  <!-- Step 5: Connect AI tools via MCP (optional) -->
   <div class="onb-panel" data-onb-panel="5">
     <div class="onb-card">
-      <div class="onb-card-title">让 AI 工具操作这台 Mac（可选，不用可跳过）</div>
-      <div class="onb-card-desc">开启后，Gemini、Muse、agy 等 AI 工具能在这台 Mac 上读写文件、跑命令、改代码。只在本机用不需要这步；想让外面的 AI 工具连进来，按下面三步配。</div>
+      <div class="onb-card-title">让 AI 工具操作这台电脑（可选，不用可跳过）</div>
+      <div class="onb-card-desc">开启后，Gemini、Muse、agy 等 AI 工具能在这台电脑 上读写文件、跑命令、改代码。只在本机用不需要这步；想让外面的 AI 工具连进来，按下面三步配。</div>
     </div>
     <div class="onb-card">
       <div class="onb-card-title">三步接入</div>
       <div class="onb-card-desc">
-        ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 Mac MCP Server」，顶部会出现「MCP」标签页；<br />
-        ② <strong>选域名</strong>：到顶部「MCP」标签页的「网络连接」选一个隧道（推荐 ngrok 固定域名，重启不变），顶部状态条两个绿点即就绪；<br />
-        ③ <strong>发提示词</strong>：点设置里开关旁的「接入说明」，复制提示词发给你的 AI 工具照着配。它来连接时会弹授权页，填本机审批密码即可（在 <code>~/.gemini/mac-mcp-secrets.json</code> 的 <code>approvalPassword</code>，固定不变，不要发给任何人）。
+        ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 MCP Server」，顶部会出现「MCP」标签页；<br />
+        ② <strong>选连接方式</strong>：到顶部「MCP」标签页的「网络连接」，按「谁要连这台电脑」在下面选一种连接方式并点「应用」，顶部状态条两个绿点即就绪；<br />
+        ③ <strong>发提示词</strong>：在对应连接方式卡片点「让 AI 帮我装」复制专属提示词发给你的 AI 工具照着配。它来连接时会弹授权页，填本机审批密码即可（在 <code>~/.gemini/mac-mcp-secrets.json</code> 的 <code>approvalPassword</code>，固定不变，不要发给任何人）。
       </div>
     </div>
     <div class="onb-card">
@@ -1385,7 +1422,7 @@ flowchart LR
 <dialog id="auditDialog" class="sheet-dialog audit-sheet-dialog" aria-labelledby="auditDialogTitle">
   <div class="dialog-sticky-head">
     <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-      <h3 id="auditDialogTitle" style="margin:0;">Mac MCP 审计台与安全控制</h3>
+      <h3 id="auditDialogTitle" style="margin:0;">MCP 审计台与安全控制</h3>
       <span id="auditModalCountPill" class="tag-quiet" style="font-variant-numeric:tabular-nums;">加载中…</span>
     </div>
     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -1518,8 +1555,29 @@ flowchart LR
   <div class="update-result-foot">
     <button type="button" id="btnOpenWebExtDir" class="btn xs">在 Finder 打开插件目录</button>
     <button type="button" id="btnCopyChromeExtUrl" class="btn xs">复制 chrome://extensions</button>
+    <button type="button" id="btnCopyWebExtPrompt" class="btn xs" onclick="navigator.clipboard?.writeText('请帮我安装 Gemini Web 浏览器扩展：打开 chrome://extensions，开启右上角开发者模式，点击加载已解压的扩展程序，选择本项目目录下的 extensions/gemini-web-bridge 文件夹，然后打开 gemini.google.com 刷新验证在线状态。').then(()=>window.toast?.('✓ 已复制扩展安装提示词'))">复制安装提示词</button>
     <div style="flex:1;"></div>
     <button type="button" id="btnDoneWebExtGuide" class="btn xs primary">知道了</button>
+  </div>
+</dialog>
+
+<!-- RESEARCH TRIGGER GUIDE MODAL (v2 compact layout; body rendered by hud/ops.js) -->
+<dialog id="researchTriggerGuideDialog" class="update-result-dialog rj-guide-dialog" aria-labelledby="researchTriggerGuideTitle">
+  <div class="rj-v2-head">
+    <div class="rj-v2-head-text">
+      <h3 id="researchTriggerGuideTitle" class="rj-v2-title">把调研交给 Gemini</h3>
+      <p class="rj-v2-subtitle">其他 AI 一句话委派，结论自动回来，不占它的额度。</p>
+    </div>
+    <button type="button" id="btnCloseRjGuide" class="btn xs ghost rj-v2-close" aria-label="关闭弹窗">✕</button>
+  </div>
+  <div id="rjGuideBody" class="rj-v2-body"></div>
+  <div class="rj-v2-foot">
+    <div class="rj-v2-foot-channel">
+      <span id="rjGuideFootStatus" class="rj-v2-foot-status"></span>
+      <span class="rj-v2-foot-sep" aria-hidden="true">·</span>
+      <button type="button" id="btnRjGuideChannel" class="rj-v2-channel-link">改通道</button>
+    </div>
+    <button type="button" id="btnRjGuideDone" class="btn sm primary rj-v2-done-btn">知道了</button>
   </div>
 </dialog>
 

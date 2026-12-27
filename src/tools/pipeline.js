@@ -1,10 +1,75 @@
 import { z } from "zod";
 import { textResult } from "../utils.js";
+import { spillOversizedOutput } from "../response_guard.js";
 
 const MAX_PIPELINE_STEPS = 15;
-const DEFAULT_MAX_OUTPUT_CHARS = 4_000;
-const DEFAULT_MAX_TOTAL_CHARS = 14_000;
-const SUMMARY_OUTPUT_CHARS = 240;
+const DEFAULT_MAX_OUTPUT_CHARS = 2_500;
+const DEFAULT_MAX_TOTAL_CHARS = 9_000;
+const HARD_MAX_PIPELINE_TOTAL_CHARS = 16_000;
+const HARD_MAX_BATCH_TOTAL_CHARS = 16_000;
+const WAIT_COMPACT_THRESHOLD_CHARS = 4_000;
+const SUMMARY_OUTPUT_CHARS = 320;
+const SPILL_STEP_THRESHOLD_CHARS = 1_500;
+const COMPACT_SUCCESS_TOOLS = new Set([
+  "edit_file",
+  "write_file",
+  "apply_patch",
+  "rollback_file",
+  "diagnose_changes",
+  "write_handoff",
+  "run_shell",
+  "run_background_shell",
+  "stop_shell_job",
+  "set_active_workspace",
+  "open_terminal_session",
+  "close_terminal_session",
+  "send_terminal_command",
+  "send_terminal_key",
+  "queue_add",
+  "queue_complete",
+  "prompt_upsert",
+  "prompt_delete",
+  "folder_upsert",
+  "folder_delete",
+  "conv_organize",
+  "conv_delete",
+  "conv_export",
+  "conv_open",
+  "cooperation_sync",
+  "set_clipboard",
+  "send_notification",
+  "open_app_or_path",
+  "cancel_antigravity_task",
+  "manage_antigravity_worktree",
+  "start_desktop_task",
+  "start_antigravity_task",
+  "start_gemini_research",
+]);
+
+function summarizeStepConclusion(rawOut, maxChars = SUMMARY_OUTPUT_CHARS) {
+  const s = String(rawOut || "").trim();
+  if (s.length <= maxChars) return s;
+  const parsed = tryParseJson(s);
+  if (parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+    const v = parsed.value;
+    const picked = {};
+    for (const k of ["ok", "status", "task_id", "job_id", "exit_code", "count", "total", "added", "changed", "message", "summary", "error", "file_path", "export_path", "full_output_path"]) {
+      if (v[k] !== undefined && v[k] !== null && v[k] !== "") picked[k] = v[k];
+    }
+    if (Object.keys(picked).length > 0) {
+      const compact = JSON.stringify(picked);
+      if (compact.length <= maxChars) return compact;
+    }
+  }
+  const meaningful = s
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("[Write-Check]"))
+    .slice(0, 4)
+    .join(" | ");
+  const candidate = meaningful || s;
+  return candidate.length <= maxChars ? candidate : `${candidate.slice(0, maxChars - 1)}…`;
+}
 
 const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const STEP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -139,10 +204,10 @@ export function allocateWaterFillBudgets(lengths, totalBudget, perItemCap = Infi
  * tool handler from server.js, enforcing guardrails, emergency pause, PIN
  * approval, write footers, and audit logging per step with zero bypass.
  */
-export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool }) {
+export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool, freezeToolList = false }) {
   server.tool(
     "do_all_process",
-    "Harness batch runner: execute 1-15 MCP tools sequentially in ONE round-trip (supports cross-group calls, step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, water-filling budget, and per-step guardrails/pause/PIN/audit). Use for search->read->edit->diagnose->verify chains to avoid tool-call limits and save tokens.",
+    "Harness batch runner: execute 1-15 MCP tools sequentially (parallel=false) or concurrently (parallel=true) in ONE round-trip (supports cross-group calls, step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, water-filling budget, and per-step guardrails/pause/PIN/audit). Example: bundle 3 reads/searches with parallel=true instead of 3 separate tool calls.",
     {
       steps: z
         .array(
@@ -153,12 +218,11 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
               .record(z.string(), z.any())
               .optional()
               .default({})
-              .describe("Tool args (supports {{steps.<idOrIdx>.text|json.a.b}})"),
+              .describe("Tool args (supports {{steps.<idOrIdx>.text|json.a.b}} when parallel=false)"),
             return_output: z
               .enum(["always", "on_error", "summary"])
               .optional()
-              .default("always")
-              .describe("always | on_error (omit ok output) | summary (240c)"),
+              .describe("always | on_error (omit ok output) | summary (320c). Defaults to summary for ok write/verify steps, always for read steps."),
             continue_on_error: z
               .boolean()
               .optional()
@@ -168,12 +232,17 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         )
         .min(1)
         .max(MAX_PIPELINE_STEPS)
-        .describe("1..15 ordered steps"),
+        .describe("1..15 steps"),
+      parallel: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("Run independent steps concurrently (true) or sequentially (false, default). When true, {{steps...}} interpolation is disabled."),
       stop_on_error: z
         .boolean()
         .optional()
         .default(true)
-        .describe("Stop on first failure unless step.continue_on_error=true (default true)"),
+        .describe("Stop on first failure unless step.continue_on_error=true (default true; sequential mode)"),
       max_output_chars_per_step: z
         .number()
         .int()
@@ -181,15 +250,15 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         .max(20_000)
         .optional()
         .default(DEFAULT_MAX_OUTPUT_CHARS)
-        .describe("Per-step char cap (default 4000)"),
+        .describe("Per-step char cap (default 2500)"),
       max_total_chars: z
         .number()
         .int()
         .min(1000)
-        .max(36_000)
+        .max(20_000)
         .optional()
         .default(DEFAULT_MAX_TOTAL_CHARS)
-        .describe("Cumulative char cap across all steps (default 14000)"),
+        .describe("Cumulative char cap across all steps (default 9000, max 20000)"),
       allow_cross_group: z
         .boolean()
         .optional()
@@ -208,6 +277,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
     async (
       {
         steps,
+        parallel = false,
         stop_on_error = true,
         max_output_chars_per_step = DEFAULT_MAX_OUTPUT_CHARS,
         max_total_chars = DEFAULT_MAX_TOTAL_CHARS,
@@ -233,27 +303,47 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         seenIds.add(cleanId);
       }
 
+      if (parallel) {
+        const hasInterpolation = steps.some((s) => {
+          try {
+            return STEP_REF_RE.test(JSON.stringify(s.args || {}));
+          } catch {
+            return false;
+          } finally {
+            STEP_REF_RE.lastIndex = 0;
+          }
+        });
+        if (hasInterpolation) {
+          return textResult(
+            JSON.stringify({
+              ok: false,
+              error: "parallel=true does not support {{steps...}} interpolation; set parallel=false for dependent steps.",
+            }),
+            true,
+          );
+        }
+      }
+
       const stepMap = new Map();
       const rawResults = [];
       let failedSteps = 0;
       let stoppedEarly = false;
       let pausedForHandoff = false;
 
-      for (let i = 0; i < steps.length; i += 1) {
-        if (extra?.signal?.aborted) {
-          stoppedEarly = true;
-          break;
-        }
+      const resolveReturnMode = (step, toolName, ok) => {
+        if (!ok) return "always";
+        if (step.return_output) return step.return_output;
+        return COMPACT_SUCCESS_TOOLS.has(toolName) ? "summary" : "always";
+      };
+
+      const executeOneStep = async (step, i) => {
         const stepNum = i + 1;
-        const step = steps[i];
         const stepId = step.id ? String(step.id).trim() : undefined;
         const toolName = String(step.tool || "").trim();
-        const returnMode = step.return_output || "always";
         const stepStart = Date.now();
 
-        if (toolName === "do_all_process" || toolName === "run_pipeline" || toolName === "invoke_tool") {
-          failedSteps += 1;
-          rawResults.push({
+        if (toolName === "do_all_process" || toolName === "run_pipeline" || toolName === "invoke_tool" || toolName === "batch_invoke") {
+          return {
             step: stepNum,
             ...(stepId ? { id: stepId } : {}),
             tool: toolName,
@@ -261,20 +351,15 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             duration_ms: Date.now() - stepStart,
             rawOut: `Recursive ${toolName} calls are not allowed.`,
             returnMode: "always",
-          });
-          if (stop_on_error && !step.continue_on_error) {
-            stoppedEarly = i < steps.length - 1;
-            break;
-          }
-          continue;
+            handoffRequired: false,
+          };
         }
 
         const allowed = allow_cross_group
           ? (typeof hasTool === "function" ? hasTool(toolName) : isToolEnabled(toolName))
           : isToolEnabled(toolName);
         if (!allowed) {
-          failedSteps += 1;
-          rawResults.push({
+          return {
             step: stepNum,
             ...(stepId ? { id: stepId } : {}),
             tool: toolName,
@@ -282,23 +367,20 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             duration_ms: Date.now() - stepStart,
             rawOut: `Tool "${toolName}" is not registered or not enabled. Call find_tools(query) to inspect valid names.`,
             returnMode: "always",
-          });
-          if (stop_on_error && !step.continue_on_error) {
-            stoppedEarly = i < steps.length - 1;
-            break;
-          }
-          continue;
+            handoffRequired: false,
+          };
         }
 
         const unresolved = [];
-        const resolvedArgs = interpolateStepArgs(
-          step.args && typeof step.args === "object" ? step.args : {},
-          stepMap,
-          unresolved,
-        );
+        const resolvedArgs = parallel
+          ? (step.args && typeof step.args === "object" ? step.args : {})
+          : interpolateStepArgs(
+              step.args && typeof step.args === "object" ? step.args : {},
+              stepMap,
+              unresolved,
+            );
         if (unresolved.length > 0) {
-          failedSteps += 1;
-          rawResults.push({
+          return {
             step: stepNum,
             ...(stepId ? { id: stepId } : {}),
             tool: toolName,
@@ -306,12 +388,8 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             duration_ms: Date.now() - stepStart,
             rawOut: `Unresolved step interpolation reference(s): ${unresolved.slice(0, 5).join(", ")}`,
             returnMode: "always",
-          });
-          if (stop_on_error && !step.continue_on_error) {
-            stoppedEarly = i < steps.length - 1;
-            break;
-          }
-          continue;
+            handoffRequired: false,
+          };
         }
 
         try {
@@ -333,39 +411,30 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             }
           }
 
-          if (!ok) failedSteps += 1;
+          if (!parallel) {
+            const record = { rawText: rawOut, hasJson: parsed.ok, json: parsed.value };
+            stepMap.set(String(i), record);
+            if (stepId) stepMap.set(stepId, record);
+          }
 
-          const record = { rawText: rawOut, hasJson: parsed.ok, json: parsed.value };
-          stepMap.set(String(i), record);
-          if (stepId) stepMap.set(stepId, record);
-
-          rawResults.push({
+          return {
             step: stepNum,
             ...(stepId ? { id: stepId } : {}),
             tool: toolName,
             ok,
             duration_ms: Date.now() - stepStart,
             rawOut,
-            returnMode: ok ? returnMode : "always",
+            returnMode: resolveReturnMode(step, toolName, ok),
             handoffRequired,
-          });
-
-          if (handoffRequired) {
-            pausedForHandoff = true;
-            stoppedEarly = i < steps.length - 1;
-            break;
-          }
-          if (!ok && stop_on_error && !step.continue_on_error) {
-            stoppedEarly = i < steps.length - 1;
-            break;
-          }
+          };
         } catch (err) {
-          failedSteps += 1;
           const msg = err?.message || String(err);
-          const record = { rawText: msg, hasJson: false, json: null };
-          stepMap.set(String(i), record);
-          if (stepId) stepMap.set(stepId, record);
-          rawResults.push({
+          if (!parallel) {
+            const record = { rawText: msg, hasJson: false, json: null };
+            stepMap.set(String(i), record);
+            if (stepId) stepMap.set(stepId, record);
+          }
+          return {
             step: stepNum,
             ...(stepId ? { id: stepId } : {}),
             tool: toolName,
@@ -373,14 +442,41 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             duration_ms: Date.now() - stepStart,
             rawOut: msg,
             returnMode: "always",
-          });
-          if (stop_on_error && !step.continue_on_error) {
+            handoffRequired: false,
+          };
+        }
+      };
+
+      if (parallel) {
+        const parallelResults = await Promise.all(steps.map((s, idx) => executeOneStep(s, idx)));
+        for (const r of parallelResults) {
+          if (!r.ok) failedSteps += 1;
+          if (r.handoffRequired) pausedForHandoff = true;
+          rawResults.push(r);
+        }
+      } else {
+        for (let i = 0; i < steps.length; i += 1) {
+          if (extra?.signal?.aborted) {
+            stoppedEarly = true;
+            break;
+          }
+          const r = await executeOneStep(steps[i], i);
+          if (!r.ok) failedSteps += 1;
+          rawResults.push(r);
+          if (r.handoffRequired) {
+            pausedForHandoff = true;
+            stoppedEarly = i < steps.length - 1;
+            break;
+          }
+          if (!r.ok && stop_on_error && !steps[i].continue_on_error) {
             stoppedEarly = i < steps.length - 1;
             break;
           }
         }
       }
 
+      const effectiveMaxTotal = Math.min(max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS, HARD_MAX_PIPELINE_TOTAL_CHARS);
+      const effectivePerStep = Math.min(max_output_chars_per_step ?? DEFAULT_MAX_OUTPUT_CHARS, 4_000);
       // Max-min water-filling char budget across steps that emit output
       const fullStepIndices = [];
       const fullStepLengths = [];
@@ -393,7 +489,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         fullStepIndices.push(i);
         fullStepLengths.push(desiredLen);
       }
-      const allocated = allocateWaterFillBudgets(fullStepLengths, max_total_chars, max_output_chars_per_step);
+      const allocated = allocateWaterFillBudgets(fullStepLengths, effectiveMaxTotal, effectivePerStep);
       const budgetByIdx = new Map();
       for (let k = 0; k < fullStepIndices.length; k += 1) {
         budgetByIdx.set(fullStepIndices[k], allocated[k]);
@@ -402,13 +498,29 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       const results = rawResults.map((r, idx) => {
         let output;
         let truncated = false;
+        let omittedChars = 0;
+        let fullOutputPath = null;
         if (r.returnMode === "on_error") {
           output = `(ok; omitted ${r.rawOut.length} chars)`;
+        } else if (r.returnMode === "summary" && r.rawOut.length > SUMMARY_OUTPUT_CHARS) {
+          truncated = true;
+          const summary = summarizeStepConclusion(r.rawOut, SUMMARY_OUTPUT_CHARS);
+          omittedChars = Math.max(0, r.rawOut.length - summary.length);
+          if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
+            fullOutputPath = spillOversizedOutput(`step_${r.tool}`, r.rawOut);
+          }
+          const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+          output = `${summary}\n... [summarized; omitted ${omittedChars} chars${pathHint}]`;
         } else {
-          const cap = Math.max(120, budgetByIdx.get(idx) ?? max_output_chars_per_step);
+          const cap = Math.max(120, budgetByIdx.get(idx) ?? effectivePerStep);
           if (r.rawOut.length > cap) {
             truncated = true;
-            output = `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars]`;
+            omittedChars = r.rawOut.length - cap;
+            if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
+              fullOutputPath = spillOversizedOutput(`step_${r.tool}`, r.rawOut);
+            }
+            const pathHint = fullOutputPath ? `; inspect ${fullOutputPath} via read_file` : `; pass return_output="always" or call ${r.tool} with tighter range`;
+            output = `${r.rawOut.slice(0, cap)}\n... [truncated ${omittedChars} chars${pathHint}]`;
           } else {
             output = r.rawOut;
           }
@@ -421,12 +533,15 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           duration_ms: r.duration_ms,
           output,
           truncated,
+          ...(omittedChars > 0 ? { omitted_chars: omittedChars } : {}),
+          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
           ...(r.handoffRequired ? { handoff_required: true } : {}),
         };
       });
 
       const payload = {
         ok: failedSteps === 0,
+        parallel,
         total_steps: steps.length,
         executed_steps: results.length,
         failed_steps: failedSteps,
@@ -547,9 +662,10 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
       }
 
+      const effectiveBatchBudget = Math.min(max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS, HARD_MAX_BATCH_TOTAL_CHARS);
       const budgets = allocateWaterFillBudgets(
         rawItems.map((r) => r.rawOut.length),
-        max_total_chars,
+        effectiveBatchBudget,
         DEFAULT_MAX_OUTPUT_CHARS,
       );
       let failed = 0;
@@ -557,8 +673,13 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         if (!r.ok) failed += 1;
         const cap = Math.max(120, budgets[i] ?? DEFAULT_MAX_OUTPUT_CHARS);
         const truncated = r.rawOut.length > cap;
+        let fullOutputPath = null;
+        if (truncated && r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
+          fullOutputPath = spillOversizedOutput(`batch_${r.tool}`, r.rawOut);
+        }
+        const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
         const output = truncated
-          ? `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars]`
+          ? `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars${pathHint}]`
           : r.rawOut;
         return {
           index: r.index,
@@ -567,6 +688,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           ok: r.ok,
           duration_ms: r.duration_ms,
           truncated,
+          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
           output,
           ...(!truncated && r.parsed.ok ? { json: r.parsed.value } : {}),
         };
@@ -607,15 +729,15 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
   ]);
 
   function resolveWaitTool(kind, taskId) {
-    if (kind === "shell") return { kind: "shell", tool: "shell_job_status", args: { job_id: taskId } };
+    if (kind === "shell") return { kind: "shell", tool: "read_shell_job", args: { job_id: taskId } };
     if (kind === "local_agent") return { kind: "local_agent", tool: "get_local_agent_task", args: { task_id: taskId } };
     if (kind === "desktop") return { kind: "desktop", tool: "get_desktop_task_status", args: { task_id: taskId } };
     if (kind === "antigravity") return { kind: "antigravity", tool: "get_antigravity_task_status", args: { task_id: taskId } };
     if (kind === "research") return { kind: "research", tool: "get_research_job", args: { id: taskId } };
     // Auto-detect from common ID prefixes
     const id = String(taskId || "");
-    if (/^job[-_]/i.test(id) || /^sh[-_]/i.test(id)) return { kind: "shell", tool: "shell_job_status", args: { job_id: id } };
-    if (/^desktop[-_]/i.test(id)) return { kind: "desktop", tool: "get_desktop_task_status", args: { task_id: id } };
+    if (/^job[-_]/i.test(id) || /^sh[-_]/i.test(id)) return { kind: "shell", tool: "read_shell_job", args: { job_id: id } };
+    if (/^desk(?:top)?[-_]/i.test(id)) return { kind: "desktop", tool: "get_desktop_task_status", args: { task_id: id } };
     if (/^agy[-_]/i.test(id)) return { kind: "antigravity", tool: "get_antigravity_task_status", args: { task_id: id } };
     if (/^res[-_]/i.test(id) || /^research[-_]/i.test(id)) return { kind: "research", tool: "get_research_job", args: { id } };
     return { kind: "local_agent", tool: "get_local_agent_task", args: { task_id: id } };
@@ -633,21 +755,21 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
 
   server.tool(
     "wait_for_task",
-    "Wait for a background shell job, local agent task, desktop task, Antigravity CLI task, or research job to reach a terminal state in ONE tool call (eliminates repetitive status polling loops).",
+    "Wait server-side for a background shell job, desktop task, Antigravity CLI task, local agent task, or research job in ONE call. Use instead of polling get_desktop_task_status/read_shell_job in a loop.",
     {
       task_id: z.string().min(1).describe("Background job_id or task_id to wait for"),
       kind: z
         .enum(["auto", "shell", "local_agent", "desktop", "antigravity", "research"])
         .optional()
         .default("auto")
-        .describe("Task type (auto infers from ID prefix, defaulting to local_agent)"),
+        .describe("Task type (auto infers from ID prefix: job_/desk_/agy_/res_)"),
       timeout_seconds: z
         .number()
         .min(0.1)
-        .max(300)
+        .max(60)
         .optional()
-        .default(60)
-        .describe("Max seconds to wait before returning timed_out=true (default 60)"),
+        .default(15)
+        .describe("Max seconds to wait before returning timed_out=true (default 15, max 60; clamped to 20s in remote mode)"),
       poll_interval_ms: z
         .number()
         .int()
@@ -658,9 +780,10 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         .describe("Polling interval in milliseconds (default 1000)"),
     },
     { readOnlyHint: true },
-    async ({ task_id, kind = "auto", timeout_seconds = 60, poll_interval_ms = 1000 }, extra) => {
+    async ({ task_id, kind = "auto", timeout_seconds = 15, poll_interval_ms = 1000 }, extra) => {
       const startedAt = Date.now();
-      const deadline = startedAt + Math.round(timeout_seconds * 1000);
+      const effectiveTimeoutSec = freezeToolList ? Math.min(timeout_seconds, 20) : timeout_seconds;
+      const deadline = startedAt + Math.round(effectiveTimeoutSec * 1000);
       const spec = resolveWaitTool(kind, task_id);
       if (typeof hasTool === "function" && !hasTool(spec.tool)) {
         return textResult(
@@ -674,10 +797,14 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       let lastJson = null;
       let lastStatus = "running";
       let reachedTerminal = false;
+      const pollExtra = extra && typeof extra === "object"
+        ? { ...extra, __inPipeline: true, __suppressAudit: true }
+        : { __inPipeline: true, __suppressAudit: true };
 
       while (true) {
+        if (extra?.signal?.aborted) break;
         polls += 1;
-        const res = await invokeTool(spec.tool, spec.args, extra);
+        const res = await invokeTool(spec.tool, spec.args, pollExtra);
         lastText = extractResultText(res);
         const parsed = tryParseJson(lastText);
         lastJson = parsed.ok ? parsed.value : null;
@@ -694,9 +821,38 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
 
       const timedOut = !reachedTerminal;
       const isFailure = ["failed", "error", "cancelled", "canceled", "not_found", "timeout", "timed_out"].includes(lastStatus);
+      let compactPayload = {};
+      if (lastJson) {
+        const serialized = JSON.stringify(lastJson);
+        if (serialized.length <= WAIT_COMPACT_THRESHOLD_CHARS) {
+          compactPayload = { json: lastJson };
+        } else {
+          const fullOutputPath = lastJson.full_log_path || lastJson.full_output_path || spillOversizedOutput(`wait_${spec.kind}`, serialized);
+          const rawBody = String(lastJson.response || lastJson.output_tail || lastJson.result_markdown || lastJson.result || lastJson.error || "");
+          compactPayload = {
+            truncated: true,
+            ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+            summary: {
+              ...(lastJson.exit_code !== undefined ? { exit_code: lastJson.exit_code } : {}),
+              ...(lastJson.error ? { error: String(lastJson.error).slice(0, 500) } : {}),
+              ...(rawBody ? { tail: rawBody.length > 1800 ? rawBody.slice(-1800) : rawBody } : { head: serialized.slice(0, 1200) }),
+            },
+            hint: fullOutputPath ? `Full task result saved to ${fullOutputPath}; inspect via read_file(start_line/end_line/filter).` : "Result summarized; call the underlying status tool with tighter range if needed.",
+          };
+        }
+      } else if (lastText.length > DEFAULT_MAX_OUTPUT_CHARS) {
+        const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
+        compactPayload = {
+          truncated: true,
+          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+          output: `${lastText.slice(0, DEFAULT_MAX_OUTPUT_CHARS)}\n... [truncated ${lastText.length - DEFAULT_MAX_OUTPUT_CHARS} chars${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
+        };
+      } else {
+        compactPayload = { output: lastText };
+      }
       return textResult(
         JSON.stringify({
-          ok: !timedOut && !isFailure,
+          ok: !isFailure,
           timed_out: timedOut,
           kind: spec.kind,
           status_tool: spec.tool,
@@ -704,9 +860,10 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           status: lastStatus,
           polls,
           elapsed_ms: Date.now() - startedAt,
-          ...(lastJson ? { json: lastJson } : { output: lastText.slice(0, DEFAULT_MAX_OUTPUT_CHARS) }),
+          ...(timedOut ? { next_hint: `Task still running after ${effectiveTimeoutSec}s; call wait_for_task(task_id="${task_id}", kind="${spec.kind}") again to continue waiting.` } : {}),
+          ...compactPayload,
         }),
-        false,
+        isFailure,
       );
     },
   );

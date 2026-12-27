@@ -7,6 +7,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-providers-"));
 process.env.GC_PROVIDERS_DIR = dir;
 const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, detectLocalProviderPlan, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota, bindCliAuthSlot, readOpenCodeLocalKey, readKimiCodeLocalToken, parseGitHubCopilotQuota, parseCursorUsageQuota } =
   await import("../src/cooperation/providers.js");
+const { defaultQuotaEngine } = await import("../src/cooperation/quota_model.js");
 
 // defaults: only gemini enabled by default (B3: Muse personal card retired)
 let cfg = loadProvidersConfig();
@@ -32,7 +33,7 @@ const ds = cfg.providers.find(p => p.id === "deepseek");
 let snap = await fetchQuota(ds, ds.accounts[0], async () => ({ ok: true, json: async () => ({ balance_infos: [{ total_balance: "12.34", currency: "CNY" }] }) }));
 assert.equal(snap.balance.amount, "12.34");
 
-// sanitize drops junk/dupes, migrates muse_app to unavailable and strips manual calibration (B3)
+// sanitize drops junk/dupes, preserves muse_app AX adapter and strips manual calibration (B3)
 assert.equal(sanitizeConfig({ providers: [{ id: "a" }, { id: "a" }, {}] }).providers.length, 1);
 const aliasCfg = sanitizeConfig({
   providers: [
@@ -42,11 +43,11 @@ const aliasCfg = sanitizeConfig({
 });
 assert.equal(aliasCfg.providers[0].adapter, "gemini_existing");
 assert.equal(aliasCfg.providers[0].accounts[0].authType, "oauth_cli");
-assert.equal(aliasCfg.providers[1].adapter, "unavailable");
+assert.equal(aliasCfg.providers[1].adapter, "muse_app");
 assert.equal(aliasCfg.providers[1].accounts[0].authType, "session_ref");
 assert.equal(aliasCfg.providers[1].accounts[0].calibration, undefined);
 const museAliasSnap = await fetchQuota(aliasCfg.providers[1], aliasCfg.providers[1].accounts[0]);
-assert.equal(museAliasSnap.source, "unavailable");
+assert.equal(museAliasSnap.source, "muse_app_ax");
 assert.deepEqual(museAliasSnap.windows, []);
 
 assert.ok(Array.isArray(publicProvidersView().presets) && publicProvidersView().presets.length === 7);
@@ -278,7 +279,7 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
     assert.ok(!clientSrc.includes("!calOpen"), "collapsed card branch must not reference deleted calOpen variable");
     assert.ok(!clientSrc.includes("危险操作"), "edit modal must not render '危险操作' banner/title");
     assert.ok(!clientSrc.includes("prov-edit-sec is-danger"), "edit modal must not wrap buttons in red danger box");
-    assert.ok(clientSrc.includes('id="provEditDelAcctBtn"') && clientSrc.includes('id="provEditHideBtn"'), "edit modal must still render delete/hide buttons directly");
+    assert.ok(clientSrc.includes('data-prov-del-acct=') && clientSrc.includes('id="provEditHideBtn"') && !clientSrc.includes('清除账号与凭证'), "edit modal must render per-account delete + hide once, no duplicate clear-account button");
     assert.ok(clientSrc.includes('data-prov-open-edit="') && clientSrc.includes('class="prov-acct-pill is-active is-clickable"'), "active account pill must be a clickable button that opens edit modal");
     assert.ok(clientSrc.includes('id="provEditRenameAcctInput"') && clientSrc.includes('id="provEditRenameAcctBtn"'), "edit modal must allow editing current account name directly");
     assert.ok(clientSrc.includes('id="provEditNewAcctLabel" type="text" maxlength="40" placeholder="新增账号名称（如 个人号）" autocapitalize="off" autocorrect="off"'), "new account input must disable autocapitalize/autocorrect");
@@ -294,6 +295,11 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
 {
   const liveHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-live-quota-"));
   try {
+    // Opt-in unofficial channels default to OFF; explicitly enable for live parser verification
+    for (const pid of ["openai", "anthropic", "github-copilot", "cursor", "workbuddy"]) {
+      assert.equal(defaultQuotaEngine.isChannelEnabled(pid), false, `${pid} unofficial channel must default to OFF`);
+      defaultQuotaEngine.setChannelEnabled(pid, true);
+    }
     // 8a. Codex wham/usage via bound CLI slot (must not crash on undefined `estimated`)
     const codexDir = path.join(liveHome, ".codex");
     fs.mkdirSync(codexDir, { recursive: true });

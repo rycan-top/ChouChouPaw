@@ -105,6 +105,94 @@ export function getOAuthPersistenceStatus(
   };
 }
 
+export function listAuthorizedOAuthClients(
+  statePath = process.env.MAC_MCP_OAUTH_STATE_PATH || DEFAULT_STATE_PATH,
+) {
+  const raw = fs.existsSync(statePath) ? readJsonSafe(statePath, null) : null;
+  if (!raw || typeof raw !== "object") return [];
+  const clientsObj = raw.clients && typeof raw.clients === "object" ? raw.clients : {};
+  const accessObj = raw.accessTokens && typeof raw.accessTokens === "object" ? raw.accessTokens : {};
+  const refreshObj = raw.refreshTokens && typeof raw.refreshTokens === "object" ? raw.refreshTokens : {};
+  const now = Date.now();
+  const list = [];
+  for (const [clientId, rec] of Object.entries(clientsObj)) {
+    if (!rec || typeof rec !== "object") continue;
+    let activeAccess = 0;
+    let activeRefresh = 0;
+    let lastActiveMs = Number(rec.client_id_issued_at || 0) * 1000 || 0;
+    for (const tok of Object.values(accessObj)) {
+      if (tok?.clientId !== clientId) continue;
+      if (!tok.expiresAt || tok.expiresAt > now) activeAccess += 1;
+      if (Number(tok.createdAt) > lastActiveMs) lastActiveMs = Number(tok.createdAt);
+    }
+    for (const tok of Object.values(refreshObj)) {
+      if (tok?.clientId !== clientId) continue;
+      if (!tok.expiresAt || tok.expiresAt > now) activeRefresh += 1;
+      const t = Number(tok.lastRefreshedAt || tok.createdAt || 0);
+      if (t > lastActiveMs) lastActiveMs = t;
+    }
+    list.push({
+      client_id: clientId,
+      client_name: String(rec.client_name || "MCP Client"),
+      redirect_uris: Array.isArray(rec.redirect_uris) ? rec.redirect_uris.slice(0, 3) : [],
+      issued_at: rec.client_id_issued_at ? new Date(Number(rec.client_id_issued_at) * 1000).toISOString() : null,
+      last_active_at: lastActiveMs > 0 ? new Date(lastActiveMs).toISOString() : null,
+      active_access_tokens: activeAccess,
+      active_refresh_tokens: activeRefresh,
+    });
+  }
+  list.sort((a, b) => (Date.parse(b.last_active_at || b.issued_at || 0) || 0) - (Date.parse(a.last_active_at || a.issued_at || 0) || 0));
+  return list;
+}
+
+export function revokeOAuthClient(
+  clientId,
+  statePath = process.env.MAC_MCP_OAUTH_STATE_PATH || DEFAULT_STATE_PATH,
+) {
+  const targetId = String(clientId || "").trim();
+  if (!targetId) return { ok: false, error: "缺少 client_id" };
+  const raw = fs.existsSync(statePath) ? readJsonSafe(statePath, null) : null;
+  if (!raw || typeof raw !== "object") {
+    return { ok: false, error: "未找到 OAuth 授权状态文件" };
+  }
+  const clientsObj = raw.clients && typeof raw.clients === "object" ? { ...raw.clients } : {};
+  const accessObj = raw.accessTokens && typeof raw.accessTokens === "object" ? { ...raw.accessTokens } : {};
+  const refreshObj = raw.refreshTokens && typeof raw.refreshTokens === "object" ? { ...raw.refreshTokens } : {};
+  const existed = Boolean(clientsObj[targetId]);
+  delete clientsObj[targetId];
+  let removedAccess = 0;
+  let removedRefresh = 0;
+  for (const [k, v] of Object.entries(accessObj)) {
+    if (v?.clientId === targetId) {
+      delete accessObj[k];
+      removedAccess += 1;
+    }
+  }
+  for (const [k, v] of Object.entries(refreshObj)) {
+    if (v?.clientId === targetId) {
+      delete refreshObj[k];
+      removedRefresh += 1;
+    }
+  }
+  if (!existed && !removedAccess && !removedRefresh) {
+    return { ok: false, error: "未找到该已授权客户端" };
+  }
+  writeJsonSecure(statePath, {
+    ...raw,
+    clients: clientsObj,
+    accessTokens: accessObj,
+    refreshTokens: refreshObj,
+  });
+  return {
+    ok: true,
+    client_id: targetId,
+    removed_access_tokens: removedAccess,
+    removed_refresh_tokens: removedRefresh,
+    status: getOAuthPersistenceStatus(statePath),
+    clients: listAuthorizedOAuthClients(statePath),
+  };
+}
+
 /**
  * Ensure a persistent approval password exists for the OAuth consent page.
  */
@@ -377,7 +465,7 @@ export class OAuth21Provider {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>授权接入本机 Mac MCP</title>
+  <title>授权接入本机 MCP</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -487,8 +575,8 @@ export class OAuth21Provider {
 </head>
 <body>
   <div class="card">
-    <h1>授权访问本机 Mac MCP</h1>
-    <p>客户端请求连接到你 Mac 上的 <strong>${escapeHtml(getEffectiveServerName())}</strong>（读写代码/配置、执行终端命令及控制 macOS 应用）。请输入你本机生成的审批密码以确认授权。</p>
+    <h1>授权访问本机 MCP</h1>
+    <p>客户端请求连接到你电脑上的 <strong>${escapeHtml(getEffectiveServerName())}</strong>（读写代码/配置、执行终端命令及控制本机应用）。请输入你本机生成的审批密码以确认授权。</p>
     <div class="meta">
       <div><span class="label">客户端名称：</span>${escapeHtml(parsed.client.client_name)}</div>
       <div><span class="label">回调域名：</span>${escapeHtml(redirectHost)}</div>
@@ -648,11 +736,9 @@ export class OAuth21Provider {
     }
 
     if (grantType === "refresh_token") {
+      this._reloadStateIfChanged();
       const refreshToken = params.get("refresh_token") || "";
       let stored = this.state.refreshTokens[refreshToken];
-      if (!stored && refreshToken && this._reloadStateIfChanged()) {
-        stored = this.state.refreshTokens[refreshToken];
-      }
       if (!stored || stored.expiresAt < Date.now()) {
         return { status: 400, json: { error: "invalid_grant", error_description: "Invalid or expired refresh_token" } };
       }
@@ -721,10 +807,8 @@ export class OAuth21Provider {
 
   verifyAccessToken(token) {
     if (!token) return null;
-    let record = this.state.accessTokens[token];
-    if (!record && this._reloadStateIfChanged()) {
-      record = this.state.accessTokens[token];
-    }
+    this._reloadStateIfChanged();
+    const record = this.state.accessTokens[token];
     if (!record) return null;
     if (record.expiresAt && record.expiresAt < Date.now()) {
       delete this.state.accessTokens[token];

@@ -15,3 +15,4 @@ RESEARCH_NOTE.md
 .env
 .env.local
 secrets.env
+.workbuddy/

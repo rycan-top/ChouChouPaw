@@ -182,13 +182,14 @@ export function assertPathAllowed(resolvedPath) {
 
 /**
  * Truncate large strings safely so tool responses stay bounded.
+ * Default cap is 12,000 chars (reduced from 100k to protect cloud client context).
  */
-export function truncateText(text, maxChars = 100_000) {
+export function truncateText(text, maxChars = 12_000) {
   if (typeof text !== "string" || text.length <= maxChars) {
     return text;
   }
   const omitted = text.length - maxChars;
-  return `${text.slice(0, maxChars)}\n\n...[truncated ${omitted} characters]`;
+  return `${text.slice(0, maxChars)}\n\n...[truncated ${omitted} characters; narrow query or read in smaller chunks]`;
 }
 
 /**
@@ -217,32 +218,146 @@ function measureToolResultChars(result) {
   return total;
 }
 
-function extractToolErrorSummary(result) {
+function extractShellNonZeroSummary(raw) {
+  const exitMatch = raw.match(/Exit code:\s*(-?\d+)/i);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : null;
+  const stderrIdx = raw.indexOf("--- STDERR ---");
+  const outIdx = raw.indexOf("--- OUTPUT ---");
+  const body = stderrIdx >= 0
+    ? raw.slice(stderrIdx + 14)
+    : (outIdx >= 0 ? raw.slice(outIdx + 14) : raw);
+  const tailLines = body
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("[distilled") && !l.startsWith("CWD:") && !l.startsWith("Exit code:"));
+  const tail = tailLines.slice(-2).join(" | ");
+  const prefix = Number.isFinite(exitCode) ? `exit=${exitCode}` : "shell_error";
+  const combined = tail ? `${prefix}: ${tail}` : prefix;
+  return redactSecrets(combined).replace(/\s+/g, " ").trim().slice(0, 260);
+}
+
+export function extractToolErrorSummary(result, toolName = "") {
   const raw = result?.content?.find((p) => typeof p?.text === "string" && p.text.trim())?.text || "";
   if (!raw) return "tool returned isError=true";
   const trimmed = raw.trim();
   if (trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
-      const picked =
+      let picked =
         parsed?.error ||
         parsed?.message ||
+        parsed?.stderr_tail ||
         parsed?.stderr ||
-        (Array.isArray(parsed?.steps)
-          ? parsed.steps.find((s) => s && (s.ok === false || s.error))?.error
-          : "") ||
         "";
+      if (!picked && Array.isArray(parsed?.results)) {
+        const failedItem = parsed.results.find((s) => s && (s.ok === false || s.error));
+        if (failedItem) {
+          const detail = failedItem.error || failedItem.output || "step failed";
+          picked = `${failedItem.tool || "step"}: ${detail}`;
+        }
+      }
+      if (!picked && Array.isArray(parsed?.steps)) {
+        const failedStep = parsed.steps.find((s) => s && (s.ok === false || s.error));
+        if (failedStep) picked = failedStep.error || failedStep.output || "step failed";
+      }
+      if (typeof parsed?.exit_code === "number" && parsed.exit_code !== 0) {
+        const prefix = `exit=${parsed.exit_code}`;
+        picked = picked ? `${prefix}: ${picked}` : prefix;
+      }
       if (picked) {
         const clean = redactSecrets(String(picked)).replace(/\s+/g, " ").trim();
         return clean.slice(0, 260);
       }
     } catch {}
   }
+  if (toolName === "run_shell") {
+    return extractShellNonZeroSummary(trimmed);
+  }
   return redactSecrets(trimmed).replace(/\s+/g, " ").slice(0, 260);
+}
+
+export function classifyToolOutcome(toolName, result, err = null) {
+  if (err) {
+    const msg = String(err?.message || err || "");
+    if (/timed?\s*out|timeout/i.test(msg)) return { outcome: "error", error_kind: "timeout" };
+    if (/ENOENT|not found|does not exist|no such file|unknown tool/i.test(msg)) return { outcome: "error", error_kind: "not_found" };
+    if (/EACCES|EPERM|permission denied|outside allowed|not allowed/i.test(msg)) return { outcome: "error", error_kind: "permission" };
+    if (/invalid arguments|validation|zod/i.test(msg)) return { outcome: "error", error_kind: "validation" };
+    return { outcome: "error", error_kind: "runtime" };
+  }
+  if (!result?.isError) {
+    return { outcome: "ok", error_kind: null };
+  }
+  const raw = result?.content?.find((p) => typeof p?.text === "string" && p.text.trim())?.text || "";
+  const trimmed = raw.trim();
+  let parsed = null;
+  if (trimmed.startsWith("{")) {
+    try { parsed = JSON.parse(trimmed); } catch {}
+  }
+  if (parsed?.guardrail_blocked === true) return { outcome: "blocked", error_kind: "guardrail" };
+  if (parsed?.control_paused === true) return { outcome: "blocked", error_kind: "paused" };
+  if (parsed?.pin_approval_required === true) return { outcome: "pending_approval", error_kind: "pin_required" };
+  if (parsed?.handoff_required === true || parsed?.user_confirmed_required === true) {
+    return { outcome: "pending_approval", error_kind: "approval_required" };
+  }
+  if (/\buser_confirmed\b|requires.*approval|awaiting.*approval|waiting.*approval/i.test(trimmed)) {
+    return { outcome: "pending_approval", error_kind: "approval_required" };
+  }
+  if (/guardrail|blocked by safety|control_paused|currently paused/i.test(trimmed)) {
+    return { outcome: "blocked", error_kind: "guardrail" };
+  }
+  if (toolName === "run_shell") {
+    if (/\(timed out\)|timed?\s*out/i.test(trimmed)) return { outcome: "error", error_kind: "timeout" };
+    if ((typeof parsed?.exit_code === "number" && parsed.exit_code !== 0) || /^Exit code:\s*-?[1-9]\d*/m.test(trimmed)) {
+      return { outcome: "error", error_kind: "shell_nonzero" };
+    }
+  }
+  if (toolName === "edit_file" && /old_text|not found in|no match|ambiguous|multiple matches|mismatch/i.test(trimmed)) {
+    return { outcome: "error", error_kind: "edit_mismatch" };
+  }
+  if (/ENOENT|not found|does not exist|no such file|unknown tool/i.test(trimmed)) {
+    return { outcome: "error", error_kind: "not_found" };
+  }
+  if (/EACCES|EPERM|permission denied|outside allowed|not allowed|forbidden/i.test(trimmed)) {
+    return { outcome: "error", error_kind: "permission" };
+  }
+  if (/invalid arguments|validation|zod|provide at least one|required/i.test(trimmed)) {
+    return { outcome: "error", error_kind: "validation" };
+  }
+  if (/timed?\s*out|timeout/i.test(trimmed)) {
+    return { outcome: "error", error_kind: "timeout" };
+  }
+  if (toolName === "do_all_process" || toolName === "batch_invoke") {
+    return { outcome: "error", error_kind: "step_failed" };
+  }
+  return { outcome: "error", error_kind: "runtime" };
+}
+
+function extractBatchMeta(toolName, result) {
+  if (toolName !== "do_all_process" && toolName !== "batch_invoke" && toolName !== "wait_for_task") {
+    return {};
+  }
+  const raw = result?.content?.find((p) => typeof p?.text === "string" && p.text.trim())?.text || "";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (toolName === "wait_for_task") {
+      const polls = Number(parsed?.polls);
+      return Number.isFinite(polls) && polls > 0 ? { polls } : {};
+    }
+    const steps = Number(parsed?.executed_steps ?? parsed?.total_calls ?? parsed?.results?.length ?? 0);
+    return Number.isFinite(steps) && steps > 0 ? { batch_steps: steps } : {};
+  } catch {
+    return {};
+  }
 }
 
 export function withAudit(toolName, handler) {
   return async (args, extra) => {
+    if (extra?.__suppressAudit === true) {
+      return await handler(args, extra);
+    }
     const start = Date.now();
     const eventId = `${start}-${Math.random().toString(36).slice(2, 7)}`;
     const caller = currentCaller();
@@ -252,17 +367,22 @@ export function withAudit(toolName, handler) {
       const result = await handler(args, extra);
       const durationMs = Date.now() - start;
       const responseChars = measureToolResultChars(result);
-      const ok = !result?.isError;
-      const errorSummary = ok ? undefined : extractToolErrorSummary(result);
+      const { outcome, error_kind } = classifyToolOutcome(toolName, result, null);
+      const ok = outcome === "ok";
+      const errorSummary = ok ? undefined : extractToolErrorSummary(result, toolName);
+      const batchMeta = extractBatchMeta(toolName, result);
       appendAuditLog({
         tool: toolName,
         args,
         ok,
+        outcome,
+        ...(error_kind ? { error_kind } : {}),
         durationMs,
         response_chars: responseChars,
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
+        ...batchMeta,
         ...(errorSummary ? { error: errorSummary } : {}),
       });
       emitToolEvent({
@@ -272,9 +392,12 @@ export function withAudit(toolName, handler) {
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
-        status: ok ? "ok" : "error",
+        status: outcome,
+        outcome,
+        error_kind,
         elapsed_ms: durationMs,
         response_chars: responseChars,
+        ...batchMeta,
         error: ok ? null : (errorSummary || null),
       });
       if (ok && MUTATING_FILE_TOOLS.has(toolName)) {
@@ -283,15 +406,19 @@ export function withAudit(toolName, handler) {
       return result;
     } catch (err) {
       const durationMs = Date.now() - start;
+      const { outcome, error_kind } = classifyToolOutcome(toolName, null, err);
+      const errMsg = redactSecrets(String(err?.message || err || "unknown error")).slice(0, 260);
       appendAuditLog({
         tool: toolName,
         args,
         ok: false,
+        outcome,
+        error_kind,
         durationMs,
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
-        error: err?.message || String(err),
+        error: errMsg,
       });
       emitToolEvent({
         id: eventId,
@@ -300,9 +427,11 @@ export function withAudit(toolName, handler) {
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
-        status: "error",
+        status: outcome,
+        outcome,
+        error_kind,
         elapsed_ms: durationMs,
-        error: err?.message || String(err),
+        error: errMsg,
       });
       throw err;
     }

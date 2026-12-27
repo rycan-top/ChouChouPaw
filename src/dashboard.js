@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { homeDir, openExternal, resolveGit } from "./platform.js";
 import { getControlState, setControlPaused, setControlTransportTrace } from "./control.js";
 import { getSnapshotDir, listAllSnapshots } from "./snapshot.js";
-import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
+import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled, queryAuditLog } from "./audit.js";
 
 const TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "agy-tasks");
 
@@ -198,7 +198,7 @@ function renderDashboardHtml() {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Antigravity Task Monitor · Mac MCP</title>
+<title>Antigravity Task Monitor · MCP</title>
 <style>
   :root {
     color-scheme: dark light;
@@ -606,23 +606,9 @@ timer = setInterval(() => { if (autoRefresh) refreshAll(); }, 2500);
 </html>`;
 }
 
-async function readRecentAuditEntries(limit = 100) {
-  const logPath = getAuditLogPath();
-  if (!logPath || !fs.existsSync(logPath)) {
-    return { path: logPath, entries: [] };
-  }
-  const raw = await fsp.readFile(logPath, "utf8").catch(() => "");
-  const lines = raw.trim().split("\n").filter(Boolean);
-  const recent = lines.slice(-limit).reverse();
-  const entries = [];
-  for (const line of recent) {
-    try {
-      entries.push(JSON.parse(line));
-    } catch {
-      // skip malformed line
-    }
-  }
-  return { path: logPath, entries };
+async function readRecentAuditEntries(opts = {}) {
+  const normalized = typeof opts === "number" ? { limit: opts } : (opts || {});
+  return queryAuditLog(normalized);
 }
 
 async function readRecentTraceEntries(limit = 100) {
@@ -671,7 +657,7 @@ function renderAuditHtml() {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Mac MCP 审计日志 · 控制与快照</title>
+  <title>MCP 审计日志 · 控制与快照</title>
   <style>
     :root {
       color-scheme: dark light;
@@ -952,7 +938,7 @@ function renderAuditHtml() {
       <span class="brand-icon" aria-hidden="true">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       </span>
-      <span>Mac MCP 审计日志与安全控制</span>
+      <span>MCP 审计日志与安全控制</span>
     </div>
     <nav class="nav-seg" aria-label="主导航">
       <a href="/dashboard">任务监控</a>
@@ -980,14 +966,32 @@ function renderAuditHtml() {
         <input id="filterInput" placeholder="按工具名 / 路径 / RPC 方法过滤…" />
       </div>
     </div>
-    <div class="path-strip">
+    <div class="path-strip" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
       <span class="meta" id="pathLabel">加载中…</span>
+      <div id="auditFiltersBar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="tab active" data-win="24h" style="padding:3px 9px;font-size:12px;">24h</button>
+        <button class="tab" data-win="5h" style="padding:3px 9px;font-size:12px;">5h</button>
+        <button class="tab" data-win="7d" style="padding:3px 9px;font-size:12px;">7d</button>
+        <button class="tab" data-win="all" style="padding:3px 9px;font-size:12px;">全部</button>
+        <span style="opacity:0.4;">|</span>
+        <button class="tab active" data-outcome="" style="padding:3px 9px;font-size:12px;">全部分类</button>
+        <button class="tab" data-outcome="error" style="padding:3px 9px;font-size:12px;">执行失败</button>
+        <button class="tab" data-outcome="blocked" style="padding:3px 9px;font-size:12px;">安全拦截</button>
+        <button class="tab" data-outcome="pending_approval" style="padding:3px 9px;font-size:12px;">待确认</button>
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;margin-left:6px;cursor:pointer;">
+          <input type="checkbox" id="includeShellNonZero" checked /> 计入 shell 非零退出
+        </label>
+      </div>
     </div>
+    <div id="auditSummaryStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px;"></div>
     <div id="content" class="table-card"></div>
   </div>
 <script>
 let activeTab = 'audit';
-let auditData = { path: '', entries: [] };
+let auditWindow = '24h';
+let auditOutcomeFilter = '';
+let includeShellNonZero = true;
+let auditData = { path: '', entries: [], summary: null };
 let snapData = { dir: '', snapshots: [] };
 let traceData = { enabled: false, path: '', entries: [] };
 let ctrlData = { paused: false, reason: '', updatedAt: null };
@@ -1023,16 +1027,61 @@ function render() {
   const q = document.getElementById('filterInput').value.trim().toLowerCase();
   const root = document.getElementById('content');
   if (activeTab === 'audit') {
-    document.getElementById('pathLabel').textContent = '日志文件: ' + (auditData.path || '(disabled)');
+    const sum = auditData.summary;
+    const sumEl = document.getElementById('auditSummaryStrip');
+    const filtersEl = document.getElementById('auditFiltersBar');
+    if (filtersEl) filtersEl.style.display = 'flex';
+    const winLabel = sum ? (' · 窗口: ' + sum.window) : '';
+    document.getElementById('pathLabel').textContent = '日志文件: ' + (auditData.path || '(disabled)') + winLabel;
+    if (sumEl && sum) {
+      const c = sum.counts || {};
+      const be = sum.batch_efficiency || {};
+      const topCallers = (sum.by_caller || []).slice(0, 5)
+        .map(x => {
+          const avg = x.calls ? Math.round(x.total_response_chars / x.calls) : 0;
+          return esc(x.caller) + ': ' + x.calls + '次 / ' + (x.total_response_chars / 1000).toFixed(1) + 'k字 (均' + avg + 'c · 大返回' + x.large_response_rate + '%)';
+        })
+        .join('<br>') || '暂无';
+      const fmtCard = (title, val, sub) =>
+        '<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.03);">' +
+        '<div style="font-size:11px;opacity:0.7;">' + title + '</div>' +
+        '<div style="font-size:18px;font-weight:600;margin:2px 0;">' + val + '</div>' +
+        '<div style="font-size:11px;opacity:0.72;word-break:break-word;">' + sub + '</div></div>';
+      const totalCharsWindow = (sum.by_caller || []).reduce((acc, x) => acc + (x.total_response_chars || 0), 0);
+      sumEl.style.display = 'grid';
+      sumEl.innerHTML =
+        fmtCard('窗口总调用 (' + esc(sum.window) + ')', esc(c.total ?? 0), '成功 ' + esc(c.ok ?? 0) + ' · 总返回 ' + (totalCharsWindow / 1000).toFixed(1) + 'k字') +
+        fmtCard('执行错误率', esc((sum.error_rate ?? 0) + '%'), '失败 ' + esc(sum.effective_errors ?? c.error ?? 0) + ' (shell非零 ' + esc(c.shell_nonzero ?? 0) + ')') +
+        fmtCard('安全拦截 / 待确认', esc((c.blocked ?? 0) + ' / ' + (c.pending_approval ?? 0)), '不计入错误率') +
+        fmtCard('批量节省调用(估)', esc(be.estimated_saved_calls ?? 0), 'batch ' + esc((be.do_all_process_calls ?? 0) + (be.batch_invoke_calls ?? 0)) + ' · wait ' + esc(be.wait_for_task_calls ?? 0)) +
+        fmtCard('按客户端统计 (调用 / 返回字数)', esc((sum.by_caller || []).length) + ' 端', topCallers);
+    } else if (sumEl) {
+      sumEl.style.display = 'none';
+    }
     const rows = (auditData.entries || []).filter(e => !q || JSON.stringify(e).toLowerCase().includes(q));
     if (!rows.length) {
       root.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
       return;
     }
-    root.innerHTML = '<table><thead><tr><th>时间</th><th>工具</th><th>状态</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
-      rows.map(e => '<tr><td>' + esc((e.timestamp || '').replace('T', ' ').slice(0, 19)) + '</td><td><code>' + esc(e.tool) + '</code></td><td><span class="' + (e.ok ? 'pill-ok' : 'pill-err') + '">' + (e.ok ? 'OK' : 'ERR') + '</span></td><td>' + esc(e.durationMs ?? '-') + ' ms</td><td><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? ' | ERR: ' + esc(e.error) : '') + '</code></td></tr>').join('') +
+    const outcomeBadge = (e) => {
+      const o = e.outcome || (e.ok === false ? 'error' : 'ok');
+      if (o === 'ok') return '<span class="pill-ok">OK</span>';
+      if (o === 'blocked') return '<span class="badge paused">拦截</span>';
+      if (o === 'pending_approval') return '<span class="badge paused">待确认</span>';
+      return '<span class="pill-err">ERR' + (e.error_kind ? ' · ' + esc(e.error_kind) : '') + '</span>';
+    };
+    root.innerHTML = '<table><thead><tr><th>时间</th><th>调用方</th><th>工具</th><th>结果</th><th>耗时 / 体积</th><th>详情</th></tr></thead><tbody>' +
+      rows.map(e => {
+        const chars = typeof e.response_chars === 'number' ? (e.response_chars >= 1000 ? (e.response_chars / 1000).toFixed(1) + 'k' : e.response_chars + 'c') : '-';
+        const detail = e.error ? ('ERR: ' + e.error) : JSON.stringify(e.args || {});
+        return '<tr><td>' + esc((e.timestamp || '').replace('T', ' ').slice(0, 19)) + '</td><td>' + esc(e.caller || '-') + '</td><td><code>' + esc(e.tool) + '</code></td><td>' + outcomeBadge(e) + '</td><td>' + esc(e.durationMs ?? '-') + ' ms / ' + esc(chars) + '</td><td><details><summary style="cursor:pointer;"><code>' + esc(detail.slice(0, 110)) + (detail.length > 110 ? '…' : '') + '</code></summary><pre style="white-space:pre-wrap;font-size:11px;margin:6px 0 0;">' + esc(detail) + '\nargs=' + esc(JSON.stringify(e.args || {})) + '</pre></details></td></tr>';
+      }).join('') +
       '</tbody></table>';
   } else if (activeTab === 'snapshots') {
+    const sumEl = document.getElementById('auditSummaryStrip');
+    const filtersEl = document.getElementById('auditFiltersBar');
+    if (sumEl) sumEl.style.display = 'none';
+    if (filtersEl) filtersEl.style.display = 'none';
     document.getElementById('pathLabel').textContent = '快照目录: ' + (snapData.dir || '');
     const rows = (snapData.snapshots || []).filter(s => !q || (s.targetPath + ' ' + s.id).toLowerCase().includes(q));
     if (!rows.length) {
@@ -1072,8 +1121,14 @@ function render() {
 }
 
 async function loadAll() {
+  const qs = new URLSearchParams({
+    limit: '200',
+    window: auditWindow,
+    include_shell_nonzero: includeShellNonZero ? '1' : '0',
+  });
+  if (auditOutcomeFilter) qs.set('outcome', auditOutcomeFilter);
   const [a, s, t, c] = await Promise.all([
-    fetch('/api/dashboard/audit?limit=120').then(r => r.json()).catch(() => ({ path: '', entries: [] })),
+    fetch('/api/dashboard/audit?' + qs.toString()).then(r => r.json()).catch(() => ({ path: '', entries: [], summary: null })),
     fetch('/api/dashboard/snapshots?limit=80').then(r => r.json()).catch(() => ({ dir: '', snapshots: [] })),
     fetch('/api/dashboard/trace?limit=120').then(r => r.json()).catch(() => ({ enabled: false, path: '', entries: [] })),
     fetch('/api/dashboard/control').then(r => r.json()).catch(() => ({ paused: false, reason: '', updatedAt: null })),
@@ -1098,13 +1153,34 @@ document.getElementById('togglePauseBtn').onclick = async () => {
   }
 };
 
-document.querySelectorAll('.tab').forEach(btn => {
+document.querySelectorAll('.tab[data-tab]').forEach(btn => {
   btn.onclick = () => {
     activeTab = btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.tab[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
     render();
   };
 });
+document.querySelectorAll('#auditFiltersBar [data-win]').forEach(btn => {
+  btn.onclick = () => {
+    auditWindow = btn.dataset.win;
+    document.querySelectorAll('#auditFiltersBar [data-win]').forEach(b => b.classList.toggle('active', b === btn));
+    loadAll();
+  };
+});
+document.querySelectorAll('#auditFiltersBar [data-outcome]').forEach(btn => {
+  btn.onclick = () => {
+    auditOutcomeFilter = btn.dataset.outcome;
+    document.querySelectorAll('#auditFiltersBar [data-outcome]').forEach(b => b.classList.toggle('active', b === btn));
+    loadAll();
+  };
+});
+const shellCb = document.getElementById('includeShellNonZero');
+if (shellCb) {
+  shellCb.onchange = () => {
+    includeShellNonZero = shellCb.checked;
+    loadAll();
+  };
+}
 document.getElementById('filterInput').oninput = render;
 document.getElementById('refreshBtn').onclick = loadAll;
 loadAll();
@@ -1137,8 +1213,16 @@ export async function handleDashboardRequest(req, res, pathname, url) {
   }
 
   if (pathname === "/api/dashboard/audit" && req.method === "GET") {
-    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 100)));
-    const payload = await readRecentAuditEntries(limit);
+    const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get("limit") || 120)));
+    const payload = await readRecentAuditEntries({
+      limit,
+      window: url.searchParams.get("window") || "24h",
+      tool: url.searchParams.get("tool") || undefined,
+      caller: url.searchParams.get("caller") || undefined,
+      outcome: url.searchParams.get("outcome") || undefined,
+      error_kind: url.searchParams.get("error_kind") || undefined,
+      include_shell_nonzero: url.searchParams.get("include_shell_nonzero") !== "0" && url.searchParams.get("include_shell_nonzero") !== "false",
+    });
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(payload));
     return true;

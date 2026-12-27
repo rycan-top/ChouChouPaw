@@ -1,7 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
   setAccountSecret, hasAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
+  scanUnregisteredAgentApps, detectRegionForBrandKey,
   getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot,
   PRESET_PROVIDERS, EXTRA_DETECTABLE_PROVIDERS,
 } from "../providers.js";
@@ -59,6 +64,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     sendJson(res, 200, {
       ok: true,
       items,
+      unregisteredApps: scanUnregisteredAgentApps(),
       config: publicProvidersView(),
       discovery: discoverLocalAccounts({ installedItems: items }),
       discoverySettings: getDiscoverySettings(),
@@ -88,7 +94,214 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     return true;
   }
   if (req.method !== "POST") { sendJson(res, 405, { ok: false, error: "method not allowed" }); return true; }
+  if (pathname === "/api/cooperation/providers/calibrate") {
+    sendJson(res, 410, {
+      ok: false,
+      error: "手动校准入口已在 B3 退役，请使用自动额度通道。",
+    });
+    return true;
+  }
+  if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
   const body = await readJsonBody(req).catch(() => ({}));
+  if (pathname === "/api/cooperation/providers/muse-sync") {
+    const cfg = loadProvidersConfig();
+    let p = cfg.providers.find((x) => x.id === "muse" || x.adapter === "muse_app");
+    if (!p) {
+      p = {
+        id: "muse",
+        name: "Muse（个人版）",
+        adapter: "muse_app",
+        baseUrl: "",
+        enabled: true,
+        order: cfg.providers.length + 1,
+        activeAccountId: "muse-main",
+        accounts: [{ id: "muse-main", label: "主账号", plan: "", authType: "session_ref", authRef: "keychain:quota:muse-main" }],
+      };
+      cfg.providers.push(p);
+    }
+    const a = p.accounts.find((x) => x.id === (body.accountId || p.activeAccountId)) || p.accounts[0];
+    if (!a) { sendJson(res, 404, { ok: false, error: "未找到 Muse 账号" }); return true; }
+    const usedRaw = Number(body.usedPercent ?? body.used_pct);
+    if (!Number.isFinite(usedRaw)) {
+      sendJson(res, 400, { ok: false, error: "缺少有效的 usedPercent 数值" });
+      return true;
+    }
+    const resetLabel = String(body.resetLabel || body.reset_label || "").trim().slice(0, 60);
+    const resetAt = String(body.resetAt || body.reset_at || "").trim() || (resetLabel ? parseResetLabelToIso(resetLabel) : "");
+    a.museSync = {
+      label: String(body.label || "周限额").trim().slice(0, 24) || "周限额",
+      usedPercent: Math.min(100, Math.max(0, usedRaw)),
+      resetLabel,
+      resetAt,
+      source: "muse_app_ax",
+      syncedAt: new Date().toISOString(),
+    };
+    if (body.plan && String(body.plan).trim()) {
+      a.plan = String(body.plan).trim().slice(0, 20);
+    }
+    const acctName = String(body.accountName || "").trim();
+    if (acctName && (!a.label || a.label === "主账号")) {
+      a.label = acctName.slice(0, 48);
+    }
+    defaultQuotaEngine.clearThrottle(p.id);
+    saveProvidersConfig(cfg);
+    const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "muse_sync" });
+    const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
+    sendJson(res, 200, {
+      ok: true,
+      config: publicProvidersView(),
+      snapshot,
+      history: getQuotaHistory(p.id, a.id, 30),
+      low_alerts: alertRes.active,
+      quota_notifications: alertRes.notifications,
+      quota_notification_deliveries: alertRes.deliveries,
+    });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/workbuddy-sync") {
+    const cfg = loadProvidersConfig();
+    const isIntl = String(body.region || "").trim().toLowerCase() === "intl";
+    const targetPid = isIntl ? "workbuddy-intl" : "workbuddy";
+    let p = cfg.providers.find((x) => x.id === targetPid);
+    if (!p) {
+      p = {
+        id: targetPid,
+        name: isIntl ? "WorkBuddy（国际版）" : "WorkBuddy",
+        adapter: "local_auto",
+        baseUrl: isIntl ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn",
+        enabled: true,
+        order: cfg.providers.length + 1,
+        activeAccountId: `${targetPid}-main`,
+        accounts: [{ id: `${targetPid}-main`, label: "主账号", plan: "", authType: "session_ref", authRef: `keychain:quota:${targetPid}-main` }],
+      };
+      cfg.providers.push(p);
+    }
+    const a = p.accounts.find((x) => x.id === (body.accountId || p.activeAccountId)) || p.accounts[0];
+    if (!a) { sendJson(res, 404, { ok: false, error: "未找到 WorkBuddy 账号" }); return true; }
+    const remNum = Number(body.remaining);
+    if (!Number.isFinite(remNum) || remNum < 0) {
+      sendJson(res, 400, { ok: false, error: "缺少有效的 remaining 积分数值" });
+      return true;
+    }
+    const candidateSync = {
+      remaining: remNum,
+      ...(body.reported_remaining !== undefined && Number.isFinite(Number(body.reported_remaining)) ? { reported_remaining: Number(body.reported_remaining) } : {}),
+      total: body.total !== undefined && body.total !== null && Number.isFinite(Number(body.total)) ? Number(body.total) : null,
+      plan: String(body.plan || "").trim().slice(0, 24),
+      accountName: String(body.accountName || "").trim().slice(0, 48),
+      breakdown: body.breakdown && typeof body.breakdown === "object" ? body.breakdown : undefined,
+      packages: Array.isArray(body.packages) ? body.packages : undefined,
+      resetAt: String(body.resetAt || body.reset_at || "").trim().slice(0, 40),
+      region: isIntl ? "intl" : "cn",
+      source: "workbuddy_panel_ax",
+      syncedAt: new Date().toISOString(),
+    };
+    // Consistency guard: if page-reported total disagrees with sum of pools by > 1,
+    // mark "同步异常" and preserve the last trusted workbuddySync values!
+    const pkgList = Array.isArray(candidateSync.packages) ? candidateSync.packages : [];
+    const poolSum = pkgList.length
+      ? Math.round(pkgList.reduce((s, pk) => s + (Number.isFinite(Number(pk?.remaining)) ? Number(pk.remaining) : 0), 0) * 100) / 100
+      : null;
+    const reportedNum = candidateSync.reported_remaining;
+    const hasConsistencyMismatch = poolSum !== null && Number.isFinite(reportedNum) && Math.abs(reportedNum - poolSum) > 1;
+    if (hasConsistencyMismatch && a.workbuddySync && Number.isFinite(Number(a.workbuddySync.remaining))) {
+      a.workbuddySync = {
+        ...a.workbuddySync,
+        syncAnomaly: true,
+        syncAnomalyNote: `同步异常：页面总计(${reportedNum})与分池之和(${poolSum})不一致，已保留上次可信值`,
+        lastAnomalyAt: new Date().toISOString(),
+      };
+    } else if (hasConsistencyMismatch) {
+      a.workbuddySync = {
+        ...candidateSync,
+        remaining: poolSum,
+        syncAnomaly: true,
+        syncAnomalyNote: `同步异常：页面总计(${reportedNum})与分池之和(${poolSum})不一致，暂按分池之和显示`,
+        lastAnomalyAt: new Date().toISOString(),
+      };
+    } else {
+      a.workbuddySync = {
+        ...candidateSync,
+        ...(poolSum !== null ? { remaining: poolSum } : {}),
+        syncAnomaly: false,
+        syncAnomalyNote: "",
+      };
+    }
+    if (body.plan && String(body.plan).trim()) {
+      a.plan = String(body.plan).trim().slice(0, 20);
+    }
+    defaultQuotaEngine.clearThrottle(p.id);
+    saveProvidersConfig(cfg);
+    const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "workbuddy_panel_sync" });
+    const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
+    sendJson(res, 200, {
+      ok: true,
+      config: publicProvidersView(),
+      snapshot,
+      history: getQuotaHistory(p.id, a.id, 30),
+      low_alerts: alertRes.active,
+      quota_notifications: alertRes.notifications,
+      quota_notification_deliveries: alertRes.deliveries,
+    });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/open-app") {
+    const ALLOWED_APPS = {
+      zcode: ["ZCode"],
+      "zhipu-coding": ["ZCode"],
+      zhipu: ["ZCode"],
+      zai: ["ZCode"],
+      workbuddy: ["WorkBuddy AI", "WorkBuddy", "CodeBuddy"],
+      "workbuddy-intl": ["WorkBuddy AI", "WorkBuddy", "CodeBuddy"],
+      muse: ["Muse"],
+      cursor: ["Cursor"],
+      windsurf: ["Windsurf"],
+      trae: ["Trae", "TRAE"],
+      "trae-intl": ["Trae", "TRAE"],
+      qoder: ["Qoder"],
+      kiro: ["Kiro"],
+      claude: ["Claude"],
+      anthropic: ["Claude"],
+      openai: ["ChatGPT", "Codex"],
+      gemini: ["Antigravity", "Gemini"],
+    };
+    const key = String(body.appId || body.providerId || "").trim().toLowerCase();
+    const candidates = ALLOWED_APPS[key];
+    if (!candidates) {
+      sendJson(res, 400, { ok: false, error: "不支持启动该应用" });
+      return true;
+    }
+    if (process.platform !== "darwin") {
+      sendJson(res, 400, { ok: false, error: "仅 macOS 支持一键打开桌面应用" });
+      return true;
+    }
+    const home = os.homedir();
+    let appName = "";
+    for (const name of candidates) {
+      if (
+        fs.existsSync(path.join("/Applications", `${name}.app`)) ||
+        fs.existsSync(path.join(home, "Applications", `${name}.app`))
+      ) {
+        appName = name;
+        break;
+      }
+    }
+    if (!appName) {
+      sendJson(res, 404, { ok: false, notInstalled: true, error: `本机未安装 ${candidates[0]}.app，请先下载安装后再登录` });
+      return true;
+    }
+    await new Promise((resolve) => {
+      execFile("open", ["-a", appName], { timeout: 5000 }, (err) => {
+        if (err) {
+          sendJson(res, 500, { ok: false, error: `打开 ${appName} 失败：${err.message || err}` });
+        } else {
+          sendJson(res, 200, { ok: true, appName });
+        }
+        resolve();
+      });
+    });
+    return true;
+  }
   if (pathname === "/api/cooperation/providers/discovery-settings") {
     const settings = updateDiscoverySettings({
       enabled: body.enabled,
@@ -100,7 +313,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       ok: true,
       settings,
       discovery: discoverLocalAccounts(),
-      importable: discoverImportableKeyConfigs(),
+      ...(body.skipImportable ? {} : { importable: discoverImportableKeyConfigs() }),
     });
     return true;
   }
@@ -136,11 +349,28 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     return true;
   }
   if (pathname === "/api/cooperation/providers/quick-add-key") {
-    const pid = String(body.providerId || "").trim().toLowerCase();
+    const rawPid = String(body.providerId || "").trim().toLowerCase();
+    const rawBrand = String(body.brand || "").trim().toLowerCase();
+    const rawRegion = String(body.region || "").trim().toLowerCase();
     const rawKey = String(body.key || "").trim();
-    if (!pid || !rawKey) {
+    if ((!rawPid && !rawBrand) || !rawKey) {
       sendJson(res, 400, { ok: false, error: "请选择厂商并填写 API Key" });
       return true;
+    }
+    let pid = rawPid;
+    let resolvedRegion = rawRegion;
+    if (rawBrand) {
+      const det = await detectRegionForBrandKey(rawBrand, rawKey, {
+        explicitRegion: rawRegion,
+        baseUrl: String(body.baseUrl || "").trim(),
+        fetchImpl: fetch,
+      });
+      if (!det.ok && det.needsRegionChoice) {
+        sendJson(res, 200, det);
+        return true;
+      }
+      pid = det.providerId || rawPid;
+      resolvedRegion = det.region || rawRegion;
     }
     const cfg = loadProvidersConfig();
     let p = cfg.providers.find((x) => x.id === pid);
@@ -152,6 +382,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       }
       p = {
         ...preset,
+        ...(resolvedRegion ? { region: resolvedRegion } : {}),
         enabled: true,
         order: cfg.providers.length + 1,
         activeAccountId: `${pid}-main`,
@@ -176,11 +407,14 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (detPlan?.plan) acct.plan = detPlan.plan;
     p.activeAccountId = acct.id;
     setAccountSecret(acct.authRef, rawKey);
+    defaultQuotaEngine.clearThrottle(p.id);
     saveProvidersConfig(cfg);
-    const snapshot = await fetchQuota(p, acct);
+    const snapshot = await fetchQuota(p, acct, fetch, undefined, { force: true, reason: "add_key" });
     const alertRes = await evaluateProviderAlertIfEnabled(p, acct, snapshot);
     sendJson(res, 200, {
       ok: true,
+      providerId: p.id,
+      region: resolvedRegion || p.region || "",
       accountId: acct.id,
       config: publicProvidersView(),
       snapshot,
@@ -216,7 +450,17 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       }
     }
     const cfg = saveProvidersConfig(incoming);
-    sendJson(res, 200, { ok: true, config: publicProvidersView(), saved: cfg.providers.length, planHints });
+    // Clean up per-account unofficial channel switch state when an account is deleted
+    for (const prevP of prevCfg.providers || []) {
+      const nextP = (cfg.providers || []).find((x) => x.id === prevP.id);
+      const nextIds = new Set((nextP?.accounts || []).map((a) => a.id));
+      for (const prevA of prevP.accounts || []) {
+        if (!nextIds.has(prevA.id)) {
+          try { defaultQuotaEngine.clearAccountChannelSwitch(prevP.id, prevA.id); } catch {}
+        }
+      }
+    }
+    sendJson(res, 200, { ok: true, config: publicProvidersView(), saved: cfg.providers.length, planHints, channelSwitches: defaultQuotaEngine.getChannelSwitchesView() });
     return true;
   }
   if (pathname === "/api/cooperation/providers/bind-cli-slot") {
@@ -226,12 +470,13 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (!p || !a) { sendJson(res, 404, { ok: false, error: "账号不存在" }); return true; }
     const resBind = bindCliAuthSlot(p.id, a.id);
     if (!resBind.ok) { sendJson(res, 400, resBind); return true; }
+    defaultQuotaEngine.clearThrottle(p.id);
     const detected = detectLocalProviderPlan(p.id);
     if (detected.plan) {
       a.plan = detected.plan;
       saveProvidersConfig(cfg);
     }
-    const snapshot = await fetchQuota(p, a);
+    const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "bind_cli" });
     sendJson(res, 200, { ok: true, config: publicProvidersView(), snapshot });
     return true;
   }
@@ -241,21 +486,18 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const a = p?.accounts.find((x) => x.id === body.accountId);
     if (!a) { sendJson(res, 404, { ok: false, error: "账号不存在" }); return true; }
     setAccountSecret(a.authRef, String(body.key || "").trim());
+    defaultQuotaEngine.clearThrottle(p.id);
     sendJson(res, 200, { ok: true, config: publicProvidersView() });
-    return true;
-  }
-  if (pathname === "/api/cooperation/providers/calibrate" || pathname === "/api/cooperation/providers/muse-sync") {
-    sendJson(res, 410, {
-      ok: false,
-      error: "手动校准与 Muse 消费版同步入口已在 B3 退役，请使用自动额度通道。",
-    });
     return true;
   }
   if (pathname === "/api/cooperation/providers/quota") {
     const cfg = loadProvidersConfig();
     const p = cfg.providers.find((x) => x.id === body.providerId) || cfg.providers[0];
     const a = p.accounts.find((x) => x.id === body.accountId) || p.accounts[0];
-    const snapshot = await fetchQuota(p, a);
+    const isAuto = Boolean(body.auto);
+    const isForce = body.force === true || !isAuto;
+    const reason = String(body.reason || "");
+    const snapshot = await fetchQuota(p, a, fetch, undefined, { auto: isAuto, force: isForce, reason });
     const localPlan = detectLocalProviderPlan(p.id);
     const resolvedPlan = String(snapshot?.plan || localPlan.plan || "").trim().slice(0, 20);
     let configChanged = false;

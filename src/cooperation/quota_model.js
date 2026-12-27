@@ -38,6 +38,7 @@ export const WINDOW_UNITS = Object.freeze([
 
 export const QUOTA_SOURCES = Object.freeze([
   "official",
+  "panel_sync",
   "unofficial",
   "local_cache",
   "unavailable",
@@ -45,6 +46,7 @@ export const QUOTA_SOURCES = Object.freeze([
 
 export const QUOTA_SOURCE_LABELS = Object.freeze({
   official: "官方",
+  panel_sync: "面板同步",
   unofficial: "非官方通道",
   local_cache: "本机缓存",
   unavailable: "查不到",
@@ -72,7 +74,7 @@ export const ERROR_CODES = Object.freeze([
 ]);
 
 export const COPY_UNOFFICIAL_NOTICE =
-  "使用厂商未公开接口，可能随时失效；你的登录只在本机使用，不上传。";
+  "通过本机登录凭据调用厂商未公开接口，接口可能变更，账号风险自担；凭据仅在本机使用、不上传。";
 export const COPY_UNAVAILABLE =
   "这家查不到额度，cooperation 不显示猜测数字。";
 export const COPY_CREDITS_MULTIPLIER_NOTE =
@@ -84,8 +86,10 @@ export function formatLoginExpiredCopy(toolName = "原工具") {
 }
 
 export const CHANNEL_SWITCHES_SETTING_KEY = "quota_channel_switches_v1";
-export const DEFAULT_MIN_REFRESH_INTERVAL_MS = 60_000;
-export const DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS = 90_000;
+export const DEFAULT_MIN_REFRESH_INTERVAL_MS = 120_000;
+export const DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS = 300_000;
+export const WAKE_MIN_REFRESH_INTERVAL_MS = 60_000;
+export const UNOFFICIAL_WAKE_MIN_INTERVAL_MS = 90_000;
 export const MAX_RATE_LIMIT_BACKOFF_MS = 60 * 60 * 1000; // 1 hour
 
 // Strict allowlist for official-command adapters (no shell interpolation, ever)
@@ -110,36 +114,50 @@ export const PROVIDER_CHANNEL_META = Object.freeze({
   gemini: { name: "Gemini / Antigravity", source: "official", defaultEnabled: true, toggleable: false },
   deepseek: { name: "DeepSeek", source: "official", defaultEnabled: true, toggleable: false },
   moonshot: { name: "Kimi", source: "official", defaultEnabled: true, toggleable: false },
-  "kimi-code": { name: "Kimi Code", source: "official", defaultEnabled: true, toggleable: false },
-  zhipu: { name: "GLM", source: "official", defaultEnabled: true, toggleable: false },
+  "moonshot-intl": { name: "Kimi（国际版）", source: "official", defaultEnabled: true, toggleable: false },
+  "kimi-code": { name: "Kimi Code", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Kimi Code" },
+  "kimi-code-intl": { name: "Kimi Code（国际）", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Kimi Code" },
+  zhipu: { name: "智谱 GLM", source: "official", defaultEnabled: true, toggleable: false },
+  "zhipu-coding": { name: "GLM Coding Plan", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "ZCode" },
+  zcode: { name: "ZCode", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "ZCode" },
   zai: { name: "Z.ai", source: "official", defaultEnabled: true, toggleable: false },
   minimax: { name: "MiniMax", source: "official", defaultEnabled: true, toggleable: false },
+  "minimax-intl": { name: "MiniMax（国际版）", source: "official", defaultEnabled: true, toggleable: false },
+  "minimax-plan": { name: "MiniMax M Plan", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "MiniMax" },
+  "minimax-plan-intl": { name: "MiniMax M Plan（国际版）", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "MiniMax" },
   openrouter: { name: "OpenRouter", source: "official", defaultEnabled: true, toggleable: false },
+  "vercel-ai-gateway": { name: "Vercel AI Gateway", source: "official", defaultEnabled: true, toggleable: false, toolName: "Vercel" },
+  aihubmix: { name: "AiHubMix", source: "official", defaultEnabled: true, toggleable: false, toolName: "AiHubMix" },
+  "302ai": { name: "302.AI", source: "official", defaultEnabled: true, toggleable: false, toolName: "302.AI" },
+  modelscope: { name: "ModelScope 魔搭", source: "official", defaultEnabled: true, toggleable: false, toolName: "ModelScope" },
   opencode: { name: "OpenCode Go", source: "official", defaultEnabled: true, toggleable: false },
   "opencode-go": { name: "OpenCode Go", source: "official", defaultEnabled: true, toggleable: false },
-  openai: { name: "Codex / OpenAI", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Codex" },
-  codex: { name: "Codex", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Codex" },
-  anthropic: { name: "Claude", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Claude Code" },
-  claude: { name: "Claude", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Claude Code" },
-  workbuddy: { name: "WorkBuddy AI", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "WorkBuddy" },
-  "github-copilot": { name: "GitHub Copilot", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "GitHub Copilot" },
-  cursor: { name: "Cursor", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Cursor" },
-  "command-code": { name: "Command Code", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Command Code" },
-  windsurf: { name: "Windsurf", source: "local_cache", defaultEnabled: true, toggleable: false, toolName: "Windsurf" },
+  openai: { name: "Codex / OpenAI", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Codex" },
+  codex: { name: "Codex", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Codex" },
+  anthropic: { name: "Claude", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Claude Code" },
+  claude: { name: "Claude", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Claude Code" },
+  workbuddy: { name: "WorkBuddy", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "WorkBuddy" },
+  "workbuddy-intl": { name: "WorkBuddy（国际版）", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "WorkBuddy" },
+  "github-copilot": { name: "GitHub Copilot", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "GitHub Copilot" },
+  cursor: { name: "Cursor", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Cursor" },
+  "command-code": { name: "Command Code", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Command Code" },
+  windsurf: { name: "Windsurf", source: "local_cache", defaultEnabled: false, toggleable: true, toolName: "Windsurf" },
   kiro: { name: "Kiro", source: "official", defaultEnabled: true, toggleable: false, toolName: "Kiro" },
   "muse-code": { name: "Muse Code", source: "official", defaultEnabled: true, toggleable: false, toolName: "Muse Code" },
   qoder: { name: "Qoder", source: "official", defaultEnabled: true, toggleable: false, toolName: "Qoder" },
   amp: { name: "Amp", source: "official", defaultEnabled: true, toggleable: false, toolName: "Amp" },
   "factory-droid": { name: "Factory Droid", source: "official", defaultEnabled: true, toggleable: false, toolName: "Factory Droid" },
-  "ollama-cloud": { name: "Ollama Cloud", source: "official", defaultEnabled: true, toggleable: false, toolName: "Ollama Cloud" },
-  "bailian-plan": { name: "百炼", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼 CLI" },
-  supergrok: { name: "SuperGrok", source: "unofficial", defaultEnabled: true, toggleable: true, toolName: "Grok" },
+  "bailian-plan": { name: "阿里云百炼", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼 CLI" },
+  "bailian-intl": { name: "阿里云百炼（国际站）", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼国际站" },
+  supergrok: { name: "SuperGrok", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Grok" },
   xai: { name: "xAI API", source: "official", defaultEnabled: true, toggleable: false, toolName: "xAI Console" },
   "opencode-zen": { name: "OpenCode Zen", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "OpenCode" },
   trae: { name: "Trae", source: "unavailable", defaultEnabled: false, toggleable: false, toolName: "Trae" },
-  muse: { name: "Muse（个人版）", source: "unavailable", defaultEnabled: true, toggleable: false, toolName: "Muse" },
+  "trae-intl": { name: "Trae（国际版）", source: "unavailable", defaultEnabled: false, toggleable: false, toolName: "Trae" },
+  muse: { name: "Muse（个人版）", source: "panel_sync", defaultEnabled: true, toggleable: false, toolName: "Muse.app" },
   siliconflow: { name: "SiliconFlow", source: "unavailable", defaultEnabled: true, toggleable: false, toolName: "SiliconFlow" },
-  qwen: { name: "Qwen 通义", source: "unavailable", defaultEnabled: true, toggleable: false, toolName: "通义控制台" },
+  "siliconflow-intl": { name: "SiliconFlow（国际版）", source: "official", defaultEnabled: true, toggleable: false, toolName: "SiliconFlow" },
+  qwen: { name: "阿里云百炼", source: "unavailable", defaultEnabled: true, toggleable: false, toolName: "阿里云百炼控制台" },
 });
 
 /**
@@ -280,9 +298,16 @@ export function normalizeQuotaPackages(rawPackages) {
   return out.length ? out : null;
 }
 
+export function resolveAccountDisplayLabel(rawLabel, { hasKey = false, providerId = "" } = {}) {
+  const s = String(rawLabel || "").trim();
+  if (s && s !== "主账号") return s;
+  if (providerId === "workbuddy" || providerId === "workbuddy-intl") return "微信已登录";
+  return hasKey ? "API Key 账号" : "本机已登录";
+}
+
 export function maskAccountLabel(label) {
   const s = String(label || "").trim();
-  if (!s) return "主账号";
+  if (!s || s === "主账号") return "本机已登录";
   if (s.includes("@")) {
     const [local, domain] = s.split("@");
     if (local && domain) {
@@ -302,7 +327,10 @@ export function statusMessageForRecord(record, toolName = "") {
     return COPY_UNAVAILABLE;
   }
   if (record?.status === "disabled" || record?.errorCode === "channel_disabled") {
-    return "非官方通道已关闭，开启后可自动查询。";
+    const hasSaved = Boolean((Array.isArray(record?.windows) && record.windows.length > 0) || (Array.isArray(record?.packages) && record.packages.length > 0) || record?.updatedAt);
+    return hasSaved
+      ? "非官方通道已关闭，已保留上次同步数据。"
+      : "非官方通道未开启，开启后可自动查询。";
   }
   if (record?.status === "channel_invalid" || record?.errorCode === "channel_broken") {
     return "通道暂时失效，已保留上次同步数据，将在下个周期自动重试。";
@@ -337,13 +365,14 @@ export function normalizeQuotaRecord(raw = {}) {
     : [];
   const packages = normalizeQuotaPackages(raw.packages);
 
-  // Enforce iron rule: unavailable / disabled / not_installed / not_logged_in never expose fake numbers
-  const clearNumbers = status === "unavailable" || status === "disabled" || status === "not_installed" || status === "not_logged_in";
+    // Enforce iron rule: unavailable / not_installed / not_logged_in never expose fake numbers.
+    // Disabled channels preserve last-good numbers (and clear nothing if none existed).
+    const clearNumbers = status === "unavailable" || status === "not_installed" || status === "not_logged_in" || (status === "channel_invalid" && raw.clearWindows === true);
 
   const rec = {
     providerId,
     accountId: String(raw.accountId || `${providerId || "unknown"}-main`).trim(),
-    accountLabel: String(raw.accountLabel || "主账号").trim(),
+    accountLabel: resolveAccountDisplayLabel(raw.accountLabel, { providerId }),
     region,
     plan: raw.plan ? String(raw.plan).trim() : null,
     windows: clearNumbers ? [] : windows,
@@ -403,7 +432,7 @@ export function applyErrorTransition(prevRecord, errorCode, {
       break;
     case "channel_disabled":
       nextStatus = "disabled";
-      keepLastGood = false;
+      keepLastGood = true;
       break;
     case "unavailable":
       nextStatus = "unavailable";
@@ -514,44 +543,111 @@ export function createQuotaEngine({
     }
   }
 
-  function loadSwitchOverrides() {
+  function normalizeAccountSwitchKey(providerId, accountId = "") {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || "").trim();
+    return aid ? `${pid}:${aid}` : `${pid}:*`;
+  }
+
+  function loadSwitchStore() {
+    let rawObj = null;
     if (typeof getSettingFn === "function") {
       try {
         const raw = getSettingFn(CHANNEL_SWITCHES_SETTING_KEY);
         if (raw) {
           const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) rawObj = parsed;
         }
       } catch {}
     }
-    try {
-      const p = resolveSwitchesPath();
-      if (fs.existsSync(p)) {
-        const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    if (!rawObj) {
+      try {
+        const p = resolveSwitchesPath();
+        if (fs.existsSync(p)) {
+          const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) rawObj = parsed;
+        }
+      } catch {}
+    }
+    if (!rawObj) {
+      return {
+        version: 2,
+        accounts: {},
+        migration: { migratedProviders: [], noticeDismissed: true },
+      };
+    }
+    if (rawObj.version === 2 && rawObj.accounts && typeof rawObj.accounts === "object") {
+      const cleanAccounts = {};
+      for (const [k, v] of Object.entries(rawObj.accounts)) {
+        if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
       }
-    } catch {}
-    return {};
+      const mig = rawObj.migration && typeof rawObj.migration === "object" ? rawObj.migration : {};
+      const migratedProviders = Array.isArray(mig.migratedProviders)
+        ? mig.migratedProviders.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
+        : [];
+      return {
+        version: 2,
+        accounts: cleanAccounts,
+        migration: {
+          v2MigratedAt: mig.v2MigratedAt || null,
+          migratedProviders,
+          noticeDismissed: mig.noticeDismissed !== undefined ? Boolean(mig.noticeDismissed) : migratedProviders.length === 0,
+        },
+      };
+    }
+    // Legacy v1 flat map ({ [providerId]: boolean }):
+    // Migrate previously enabled channels to OFF and surface a one-time panel notice (never silently continue).
+    const migratedProviders = [];
+    for (const [k, v] of Object.entries(rawObj)) {
+      if (v === true) {
+        const pid = String(k || "").trim().toLowerCase();
+        if (pid && !migratedProviders.includes(pid)) migratedProviders.push(pid);
+      }
+    }
+    const migratedStore = {
+      version: 2,
+      accounts: {},
+      migration: {
+        v2MigratedAt: new Date(nowFn()).toISOString(),
+        migratedProviders,
+        noticeDismissed: migratedProviders.length === 0,
+      },
+    };
+    saveSwitchStore(migratedStore);
+    return migratedStore;
   }
 
-  function saveSwitchOverrides(map) {
-    const clean = {};
-    for (const [k, v] of Object.entries(map || {})) {
-      if (typeof v === "boolean") clean[String(k).toLowerCase()] = v;
+  function saveSwitchStore(store) {
+    const cleanAccounts = {};
+    for (const [k, v] of Object.entries(store?.accounts || {})) {
+      if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
     }
+    const mig = store?.migration && typeof store.migration === "object" ? store.migration : {};
+    const migratedProviders = Array.isArray(mig.migratedProviders)
+      ? [...new Set(mig.migratedProviders.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+    const payload = {
+      version: 2,
+      accounts: cleanAccounts,
+      migration: {
+        v2MigratedAt: mig.v2MigratedAt || null,
+        migratedProviders,
+        noticeDismissed: mig.noticeDismissed !== undefined ? Boolean(mig.noticeDismissed) : migratedProviders.length === 0,
+      },
+    };
     if (typeof setSettingFn === "function") {
       try {
-        setSettingFn(CHANNEL_SWITCHES_SETTING_KEY, JSON.stringify(clean));
+        setSettingFn(CHANNEL_SWITCHES_SETTING_KEY, JSON.stringify(payload));
       } catch {}
     }
     try {
       const p = resolveSwitchesPath();
       fs.mkdirSync(path.dirname(p), { recursive: true });
       const tmp = `${p}.tmp.${process.pid}`;
-      fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), { encoding: "utf8", mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, p);
     } catch {}
-    return clean;
+    return payload;
   }
 
   function getProviderChannelMeta(providerId) {
@@ -562,7 +658,9 @@ export function createQuotaEngine({
     const defaultEnabled = adapter?.defaultEnabled !== undefined
       ? Boolean(adapter.defaultEnabled)
       : (meta.defaultEnabled !== undefined ? Boolean(meta.defaultEnabled) : source !== "unavailable");
-    const toggleable = source === "unofficial";
+    const toggleable = adapter?.toggleable !== undefined
+      ? Boolean(adapter.toggleable)
+      : (meta.toggleable !== undefined ? Boolean(meta.toggleable) : source === "unofficial");
     return {
       providerId: pid,
       name: adapter?.name || meta.name || pid,
@@ -573,33 +671,43 @@ export function createQuotaEngine({
     };
   }
 
-  function isChannelEnabled(providerId) {
+  function isChannelEnabled(providerId, accountId = "") {
     const info = getProviderChannelMeta(providerId);
     if (!info.toggleable) return info.source !== "unavailable";
-    const overrides = loadSwitchOverrides();
-    if (Object.prototype.hasOwnProperty.call(overrides, info.providerId)) {
-      return Boolean(overrides[info.providerId]);
+    const store = loadSwitchStore();
+    const acctKey = normalizeAccountSwitchKey(info.providerId, accountId);
+    if (accountId && Object.prototype.hasOwnProperty.call(store.accounts, acctKey)) {
+      return Boolean(store.accounts[acctKey]);
+    }
+    const wildcardKey = normalizeAccountSwitchKey(info.providerId, "");
+    if (Object.prototype.hasOwnProperty.call(store.accounts, wildcardKey)) {
+      return Boolean(store.accounts[wildcardKey]);
     }
     return info.defaultEnabled;
   }
 
-  function setChannelEnabled(providerId, enabled) {
+  function setChannelEnabled(providerId, enabled, accountId = "") {
     const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || "").trim();
     const info = getProviderChannelMeta(pid);
-    const overrides = loadSwitchOverrides();
-    overrides[pid] = Boolean(enabled);
-    saveSwitchOverrides(overrides);
+    const store = loadSwitchStore();
+    const key = normalizeAccountSwitchKey(pid, aid);
+    store.accounts[key] = Boolean(enabled);
+    saveSwitchStore(store);
+    if (enabled) {
+      throttleState.delete(pid);
+    }
     if (!enabled && info.toggleable) {
-      // Immediately clear numbers on cached records for this provider when disabled
+      // Transition cached records for this provider/account to disabled while preserving last-good numbers & updatedAt
       const map = loadCacheMap();
       let changed = false;
       for (const [k, rec] of map.entries()) {
-        if (rec.providerId === pid) {
+        if (rec.providerId === pid && (!aid || rec.accountId === aid)) {
           map.set(k, applyErrorTransition(rec, "channel_disabled", {
             providerId: pid,
             accountId: rec.accountId,
             accountLabel: rec.accountLabel,
-            source: "unofficial",
+            source: rec.source || "unofficial",
             toolName: info.toolName,
           }));
           changed = true;
@@ -610,8 +718,36 @@ export function createQuotaEngine({
     return getChannelSwitchesView();
   }
 
+  function clearAccountChannelSwitch(providerId, accountId) {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || "").trim();
+    if (!pid || !aid) return getChannelSwitchesView();
+    const store = loadSwitchStore();
+    const key = normalizeAccountSwitchKey(pid, aid);
+    if (Object.prototype.hasOwnProperty.call(store.accounts, key)) {
+      delete store.accounts[key];
+      saveSwitchStore(store);
+    }
+    const map = loadCacheMap();
+    const rk = recordKey(pid, aid);
+    if (map.has(rk)) {
+      map.delete(rk);
+      persistCacheMap();
+    }
+    return getChannelSwitchesView();
+  }
+
+  function dismissChannelMigrationNotice() {
+    const store = loadSwitchStore();
+    if (!store.migration.noticeDismissed) {
+      store.migration.noticeDismissed = true;
+      saveSwitchStore(store);
+    }
+    return getChannelSwitchesView();
+  }
+
   function getChannelSwitchesView() {
-    const overrides = loadSwitchOverrides();
+    const store = loadSwitchStore();
     const seen = new Set();
     const items = [];
     const allIds = [...new Set([...Object.keys(PROVIDER_CHANNEL_META), ...adapters.keys()])];
@@ -621,9 +757,11 @@ export function createQuotaEngine({
       seen.add(pid);
       const info = getProviderChannelMeta(pid);
       if (!info.toggleable) continue;
-      const enabled = Object.prototype.hasOwnProperty.call(overrides, pid)
-        ? Boolean(overrides[pid])
-        : info.defaultEnabled;
+      const wildcardKey = normalizeAccountSwitchKey(pid, "");
+      const hasAnyAcctOn = Object.entries(store.accounts).some(([k, v]) => v === true && k.startsWith(`${pid}:`));
+      const enabled = Object.prototype.hasOwnProperty.call(store.accounts, wildcardKey)
+        ? Boolean(store.accounts[wildcardKey])
+        : (hasAnyAcctOn ? true : info.defaultEnabled);
       items.push({
         providerId: pid,
         name: info.name,
@@ -633,9 +771,19 @@ export function createQuotaEngine({
         enabled,
       });
     }
+    const migProviders = Array.isArray(store.migration?.migratedProviders) ? store.migration.migratedProviders : [];
+    const migrationNotice = migProviders.length > 0 && !store.migration?.noticeDismissed
+      ? {
+          migratedProviders: migProviders,
+          migratedAt: store.migration?.v2MigratedAt || null,
+        }
+      : null;
     return {
       notice: COPY_UNOFFICIAL_NOTICE,
       items,
+      accountSwitches: { ...store.accounts },
+      migrationNotice,
+      anyEnabled: items.some((x) => x.enabled) || Object.values(store.accounts).some(Boolean),
     };
   }
 
@@ -752,7 +900,7 @@ export function createQuotaEngine({
   async function runUsage(providerId, account, { force = false, fetchImpl: overrideFetch = null, nowMs = nowFn() } = {}) {
     const pid = String(providerId || "").trim().toLowerCase();
     const aid = String(account?.id || account?.accountId || `${pid}-main`).trim();
-    const albl = String(account?.label || account?.accountLabel || "主账号").trim();
+    const albl = resolveAccountDisplayLabel(account?.label || account?.accountLabel, { hasKey: Boolean(account?.hasKey), providerId: pid });
     const info = getProviderChannelMeta(pid);
     const prev = getCachedRecord(pid, aid);
 
@@ -767,12 +915,12 @@ export function createQuotaEngine({
       return putRecord(unavail);
     }
 
-    if (info.toggleable && !isChannelEnabled(pid)) {
-      const disabledRec = applyErrorTransition(null, "channel_disabled", {
+    if (info.toggleable && !isChannelEnabled(pid, aid)) {
+      const disabledRec = applyErrorTransition(prev, "channel_disabled", {
         providerId: pid,
         accountId: aid,
         accountLabel: albl,
-        source: "unofficial",
+        source: info.source || "unofficial",
         toolName: info.toolName,
       });
       return putRecord(disabledRec);
@@ -853,12 +1001,81 @@ export function createQuotaEngine({
     }
   }
 
+  function checkThrottle(providerId, accountId = "", { force = false, reason = "", nowMs = nowFn() } = {}) {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || `${pid}-main`).trim();
+    const info = getProviderChannelMeta(pid);
+    const prev = getCachedRecord(pid, aid);
+    if (force) return { allowed: true, cachedRecord: prev };
+    const isWake = reason === "wake" || reason === "startup" || reason === "system_wake";
+    const baseMin = info.source === "unofficial"
+      ? (isWake ? Math.min(unofficialMinIntervalMs, UNOFFICIAL_WAKE_MIN_INTERVAL_MS) : unofficialMinIntervalMs)
+      : (isWake ? Math.min(minIntervalMs, WAKE_MIN_REFRESH_INTERVAL_MS) : minIntervalMs);
+    const tState = throttleState.get(pid);
+    if (!tState || !(tState.lastAttemptMs > 0)) return { allowed: true, cachedRecord: prev };
+    const elapsed = Math.max(0, nowMs - tState.lastAttemptMs);
+    if (tState.rateLimited && elapsed < tState.backoffMs) {
+      return {
+        allowed: false,
+        reason: "rate_limited",
+        retryAfterMs: tState.backoffMs - elapsed,
+        cachedRecord: prev,
+      };
+    }
+    if (tState.authPaused) {
+      return {
+        allowed: false,
+        reason: "auth_paused",
+        retryAfterMs: 0,
+        cachedRecord: prev,
+      };
+    }
+    if (prev && prev.status === "ok" && elapsed < baseMin) {
+      return {
+        allowed: false,
+        reason: "min_interval",
+        retryAfterMs: baseMin - elapsed,
+        cachedRecord: prev,
+      };
+    }
+    return { allowed: true, cachedRecord: prev };
+  }
+
+  function recordThrottleOutcome(providerId, record, { nowMs = nowFn() } = {}) {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const info = getProviderChannelMeta(pid);
+    const baseMin = info.source === "unofficial" ? unofficialMinIntervalMs : minIntervalMs;
+    const prevState = throttleState.get(pid) || { lastAttemptMs: 0, backoffMs: baseMin, rateLimited: false, authPaused: false };
+    if (record?.status === "ok") {
+      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: false });
+      return;
+    }
+    if (record?.errorCode === "rate_limited") {
+      const nextBackoff = Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.max(baseMin * 2, (prevState.backoffMs || baseMin) * 2));
+      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: nextBackoff, rateLimited: true, authPaused: false });
+      return;
+    }
+    if (record?.errorCode === "auth_expired" || record?.status === "login_expired") {
+      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: true });
+      return;
+    }
+    throttleState.set(pid, { ...prevState, lastAttemptMs: nowMs });
+  }
+
+  function clearThrottle(providerId = "") {
+    const pid = String(providerId || "").trim().toLowerCase();
+    if (pid) throttleState.delete(pid);
+    else throttleState.clear();
+  }
+
   return {
     registerAdapter,
     getAdapter: (id) => adapters.get(String(id || "").trim().toLowerCase()) || null,
     listAdapters: () => [...adapters.values()],
     isChannelEnabled,
     setChannelEnabled,
+    clearAccountChannelSwitch,
+    dismissChannelMigrationNotice,
     getChannelSwitchesView,
     getProviderChannelMeta,
     getCachedRecord,
@@ -866,6 +1083,9 @@ export function createQuotaEngine({
     putRecord,
     clearCache,
     runUsage,
+    checkThrottle,
+    recordThrottleOutcome,
+    clearThrottle,
     getThrottleState: (id) => throttleState.get(String(id || "").trim().toLowerCase()) || null,
   };
 }
@@ -876,11 +1096,13 @@ export function createQuotaEngine({
 export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { prevRecord = null, channelEnabled = true } = {}) {
   const pid = String(provider?.id || snapshot?.providerId || "").trim().toLowerCase();
   const aid = String(account?.id || snapshot?.accountId || `${pid}-main`).trim();
-  const albl = String(account?.label || "主账号").trim();
+  const albl = resolveAccountDisplayLabel(account?.label, { hasKey: Boolean(account?.hasKey), providerId: pid });
   const meta = PROVIDER_CHANNEL_META[pid] || {};
   const toolName = meta.toolName || provider?.name || pid;
 
-  if (meta.source === "unofficial" && !channelEnabled) {
+  const rawSource = String(snapshot?.source || "");
+  const isOfficialKeyMode = (pid === "zcode" || pid === "zhipu-coding") && Boolean(account?.hasKey) && rawSource !== "zcode_local" && rawSource !== "unofficial";
+  if (meta.source === "unofficial" && !channelEnabled && !isOfficialKeyMode) {
     return applyErrorTransition(null, "channel_disabled", {
       providerId: pid,
       accountId: aid,
@@ -896,15 +1118,16 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
       providerId: pid,
       accountId: aid,
       accountLabel: albl,
-      source: meta.source || "official",
+      source: isOfficialKeyMode ? "official" : (meta.source || "official"),
       toolName,
     });
   }
 
-  const rawSource = String(snapshot?.source || "");
-  let source = meta.source || "official";
-  if (rawSource === "codex_local" || rawSource === "claude_local" || rawSource === "workbuddy_api") {
+  let source = isOfficialKeyMode ? "official" : (meta.source || "official");
+  if (rawSource === "codex_local" || rawSource === "claude_local" || rawSource === "workbuddy_api" || rawSource === "zcode_local" || rawSource === "unofficial") {
     source = "unofficial";
+  } else if (rawSource === "muse_app_ax" || rawSource === "workbuddy_panel_ax") {
+    source = "panel_sync";
   } else if (rawSource === "local_cache") {
     source = "local_cache";
   } else if (rawSource === "manual" || rawSource === "local_detected") {
@@ -976,17 +1199,25 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
     }
   }
 
-  let region = null;
+  let region = snapshot?.region === "cn" || snapshot?.region === "intl" ? snapshot.region : null;
   const baseUrl = String(provider?.baseUrl || "").toLowerCase();
-  if (baseUrl.includes(".cn") || baseUrl.includes("bigmodel") || baseUrl.includes("aliyun") || baseUrl.includes("tencent")) {
-    region = "cn";
-  } else if (baseUrl.includes("z.ai") || baseUrl.includes("workbuddy.ai") || baseUrl.includes(".com") || baseUrl.includes(".ai")) {
-    if (pid === "zhipu" || pid === "zai" || pid === "workbuddy" || pid === "minimax" || pid === "moonshot" || pid === "siliconflow") {
-      region = baseUrl.includes("moonshot.cn") || baseUrl.includes("minimax.cn") || baseUrl.includes("siliconflow.cn") ? "cn" : "intl";
+  if (!region) {
+    if (baseUrl.includes(".cn") || baseUrl.includes("bigmodel") || baseUrl.includes("aliyun") || baseUrl.includes("tencent")) {
+      region = "cn";
+    } else if (baseUrl.includes("z.ai") || baseUrl.includes("workbuddy.ai") || baseUrl.includes(".com") || baseUrl.includes(".ai")) {
+      if (pid === "zhipu" || pid === "zai" || pid === "zcode" || pid === "zhipu-coding" || pid === "workbuddy" || pid === "minimax" || pid === "moonshot" || pid === "siliconflow") {
+        region = baseUrl.includes("moonshot.cn") || baseUrl.includes("minimax.cn") || baseUrl.includes("siliconflow.cn") ? "cn" : "intl";
+      }
     }
   }
 
-  const hasData = windows.length > 0 || Boolean(packages?.length);
+  const hasData = (windows.length > 0 || Boolean(packages?.length))
+    && snapshot?.status !== "channel_invalid"
+    && snapshot?.status !== "login_expired"
+    && snapshot?.status !== "disabled"
+    && snapshot?.status !== "not_logged_in"
+    && snapshot?.status !== "not_installed"
+    && snapshot?.status !== "unavailable";
   let status = "ok";
   let errorCode = null;
   if (!hasData) {
@@ -994,6 +1225,15 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
       status = "unavailable";
       errorCode = "unavailable";
       source = "unavailable";
+    } else if (snapshot?.status === "disabled" || snapshot?.errorCode === "channel_disabled") {
+      status = "disabled";
+      errorCode = "channel_disabled";
+    } else if (snapshot?.status === "login_expired" || snapshot?.errorCode === "auth_expired") {
+      status = "login_expired";
+      errorCode = "auth_expired";
+    } else if (snapshot?.status === "channel_invalid" || snapshot?.status === "local_logged_in" || snapshot?.errorCode === "channel_broken") {
+      status = "channel_invalid";
+      errorCode = "channel_broken";
     } else if (snapshot?.status === "not_installed") {
       status = "not_installed";
       errorCode = "not_installed";
@@ -1003,10 +1243,13 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
       rawSource === "opencode_go" ||
       rawSource === "claude_local" ||
       rawSource === "codex_local" ||
+      rawSource === "zcode_local" ||
       rawSource === "workbuddy_api" ||
       rawSource === "unofficial" ||
       rawSource === "official" ||
-      rawSource === "local_cache"
+      rawSource === "local_cache" ||
+      rawSource === "muse_app_ax" ||
+      rawSource === "workbuddy_panel_ax"
     ) {
       status = "not_logged_in";
       errorCode = "not_logged_in";
@@ -1017,10 +1260,14 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
     }
   }
 
+  const resolvedLabel = snapshot?.accountLabel
+    ? resolveAccountDisplayLabel(snapshot.accountLabel, { hasKey: Boolean(account?.hasKey), providerId: pid })
+    : albl;
+
   return normalizeQuotaRecord({
     providerId: pid,
     accountId: aid,
-    accountLabel: maskAccountLabel(albl),
+    accountLabel: maskAccountLabel(resolvedLabel),
     region,
     plan: snapshot?.plan || account?.plan || null,
     windows,
@@ -1030,6 +1277,8 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
     updatedAt: hasData ? (snapshot?.updatedAt || new Date().toISOString()) : (prevRecord?.updatedAt || null),
     errorCode,
     stale: false,
+    ...(status !== "ok" ? { clearWindows: true } : {}),
+    ...(status !== "ok" && snapshot?.note ? { statusMessage: snapshot.note } : {}),
   });
 }
 

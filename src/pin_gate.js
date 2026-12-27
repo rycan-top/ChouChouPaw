@@ -229,7 +229,7 @@ function timingSafePinEqual(a, b) {
 function sendLocalPinNotification(tool, pin) {
   if (process.env.MAC_MCP_DISABLE_NOTIFY === "1") return;
   sendNotification(
-    "Mac MCP 本地 PIN 授权",
+    "MCP 本地 PIN 授权",
     `工具 ${tool} 请求写/执行权限 · 本地 PIN: ${pin}`,
   ).catch(() => {});
 }

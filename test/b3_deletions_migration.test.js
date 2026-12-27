@@ -52,11 +52,14 @@ try {
     assert.equal(allProviderIds.has(noQuotaId), false, `no-quota tool '${noQuotaId}' must not appear in quota/add-account providers`);
   }
   assert.ok(allProviderIds.has("muse") && allProviderIds.has("muse-code"), "Muse must be split into Muse (personal) and Muse Code");
-  assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse")?.adapter, "unavailable");
+  assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse")?.adapter, "muse_app");
   assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse-code")?.adapter, "local_auto");
-  for (const unavailId of ["muse", "trae", "siliconflow", "qwen"]) {
+  for (const unavailId of ["trae", "siliconflow", "qwen"]) {
     assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === unavailId)?.adapter, "unavailable", `${unavailId} must be unavailable`);
   }
+  assert.ok(html.includes("https://ai.meta.com/muse/"), "Muse personal official URL must point to ai.meta.com/muse/");
+  assert.ok(html.includes("https://dev.meta.ai/products/muse-code"), "Muse Code official URL must point to dev.meta.ai");
+  assert.equal(html.includes("https://muse.app/"), false, "broken muse.app URL must not remain in HTML");
   for (const removedId of ["zed", "cherry-cloud", "lmstudio-cloud"]) {
     assert.equal(allProviderIds.has(removedId), false, `${removedId} must be removed from quota providers`);
   }
@@ -105,19 +108,22 @@ try {
     });
     assert.equal(rCal.status, 410, "/api/cooperation/providers/calibrate must be retired (410)");
 
-    const rMuse = await fetch(`http://127.0.0.1:${port}/api/cooperation/providers/muse-sync`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ usedPercent: 30 }),
-    });
-    assert.equal(rMuse.status, 410, "/api/cooperation/providers/muse-sync must be retired (410)");
-
     const pageHtml = await fetch(`http://127.0.0.1:${port}/cooperation`).then((r) => r.text());
     const tokMatch = pageHtml.match(/window\.__COOPERATION_TOKEN__\s*=\s*"([^"]+)"/) || pageHtml.match(/const\s+TOKEN\s*=\s*"([^"]+)"/);
     const authHeaders = {
       "Content-Type": "application/json",
       ...(tokMatch ? { "X-Cooperation-Token": tokMatch[1] } : {}),
     };
+    const rMuse = await fetch(`http://127.0.0.1:${port}/api/cooperation/providers/muse-sync`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ usedPercent: 28, plan: "免费版", resetLabel: "12月23日重置" }),
+    });
+    assert.equal(rMuse.status, 200, "/api/cooperation/providers/muse-sync must accept authenticated Muse.app AX sync");
+    const museJson = await rMuse.json();
+    assert.equal(museJson.ok, true);
+    assert.equal(museJson.snapshot?.windows?.[0]?.usedPercent, 28);
+    assert.equal(museJson.snapshot?.source, "muse_app_ax");
     const rTrack = await fetch(`http://127.0.0.1:${port}/api/cooperation/quota/track`, {
       method: "POST",
       headers: authHeaders,

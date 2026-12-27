@@ -95,11 +95,41 @@
     }
   }
 
-  // ===== 2. TUNNEL ONE-CLICK SELECTOR (IN SETTINGS DIALOG) =====
+  // ===== 2. TUNNEL SELECTOR (UNIFIED SELECT -> APPLY -> VERIFY/ROLLBACK + OAUTH REVOKE) =====
   let tunnelConfigFocus = "";
+  let tunnelPendingOption = "";
+  let tunnelTsMode = ""; // "" (auto) | "serve" | "funnel"
+  let tunnelCfMode = ""; // "" (auto) | "named" | "quick"
+  let tunnelMoreOpen = false;
   let tunnelSwitchSeq = 0;
   let tunnelStartingFallbackTimer = null;
   let autoTunnelApplyAttempted = false;
+  let oauthClientsOpen = false;
+  let oauthClientsLoading = false;
+  let oauthClientsList = null;
+
+  function formatVerifiedHm(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return hh + ":" + mm;
+  }
+
+  async function loadOAuthClientsList() {
+    oauthClientsLoading = true;
+    renderTunnelSelector();
+    try {
+      const res = await api("/api/cooperation/tunnel/oauth-clients");
+      oauthClientsList = Array.isArray(res?.clients) ? res.clients : [];
+    } catch {
+      oauthClientsList = [];
+    } finally {
+      oauthClientsLoading = false;
+      renderTunnelSelector();
+    }
+  }
 
   async function submitTunnelSwitch(payload, successMsg, { silent = false } = {}) {
     const seq = ++tunnelSwitchSeq;
@@ -108,37 +138,9 @@
       clearTimeout(tunnelStartingFallbackTimer);
       tunnelStartingFallbackTimer = null;
     }
-    // 0ms optimistic UI switch: turn chip immediately to 连接中 instead of lingering red
-    if (tunnelState && payload?.provider) {
-      const nextProv = payload.provider;
-      const optNgrok = payload.ngrok_domain !== undefined ? payload.ngrok_domain : (tunnelState.ngrok_domain || "");
-      const optCustom = payload.custom_public_url !== undefined ? payload.custom_public_url : (tunnelState.custom_public_url || "");
-      const optUrl = nextProv === "custom" && optCustom
-        ? (optCustom.replace(/\/+$/, "") + "/mcp")
-        : (nextProv === "ngrok" && optNgrok ? ("https://" + optNgrok.replace(/^https?:\/\//i, "").replace(/\/mcp\/?$/i, "").replace(/\/+$/, "") + "/mcp") : (nextProv === "off" ? "" : tunnelState.mcp_url));
-      const nextStarting = nextProv === "ngrok" || nextProv === "cloudflare" || nextProv === "tailscale";
-      const prevLayer = tunnelState.tunnel_layer || {};
-      tunnelState = {
-        ...tunnelState,
-        active_provider: nextProv,
-        ngrok_domain: optNgrok,
-        custom_public_url: optCustom,
-        mcp_url: optUrl,
-        starting: nextStarting,
-        last_error: "",
-        tunnel_layer: {
-          ...prevLayer,
-          provider: nextProv,
-          label: nextProv === "ngrok" ? "ngrok" : (nextProv === "custom" ? "自定义域名" : (nextProv === "off" ? "未开启" : nextProv)),
-          state: nextProv === "off" ? "off" : (nextStarting ? "connecting" : "unknown"),
-          mcp_url: optUrl,
-          probe_error: null,
-        },
-      };
-      tunnelConfigFocus = nextProv;
-      renderTunnelSelector();
-      renderMcpStatusPill();
-    }
+    tunnelSwitching = true;
+    if (!silent) toast("应用中，正在切换并验证连接…");
+    renderTunnelSelector();
     try {
       const res = await api("/api/cooperation/tunnel/switch", {
         method: "POST",
@@ -147,12 +149,17 @@
       if (seq !== tunnelSwitchSeq) return false;
       const prevLocal = tunnelState?.local_mcp || null;
       tunnelState = res?.local_mcp ? res : { ...res, ...(prevLocal ? { local_mcp: prevLocal } : {}) };
+      if (res?.options_view?.options) tunnelOptionsView = res.options_view;
       tunnelConfigFocus = res.active_provider || "";
+      tunnelPendingOption = "";
+      tunnelTsMode = "";
+      tunnelCfMode = "";
+      tunnelUrlEditing = false;
+      tunnelSwitching = false;
       renderTunnelSelector();
       renderMcpStatusPill();
       if (res.starting) {
         if (!silent && successMsg) toast(successMsg + "（后台握手连接中…）");
-        // Safety fallback poll in case SSE missed the background completion event
         tunnelStartingFallbackTimer = setTimeout(() => {
           tunnelStartingFallbackTimer = null;
           if (seq === tunnelSwitchSeq && tunnelState?.starting) {
@@ -161,30 +168,42 @@
         }, 4500);
       } else {
         const layerState = res?.tunnel_layer?.state;
-        if (layerState === "connected") {
-          if (!silent) toast("✓ " + (successMsg || "公网隧道已连通"));
+        if (layerState === "connected" || res.active_provider === "off") {
+          if (!silent) toast("✓ " + (successMsg || "连接方式已生效"));
         } else if (layerState === "disconnected") {
-          if (!silent) toast("隧道未连通：" + (res?.tunnel_layer?.probe_error || res?.last_error || "请检查隧道进程与网络"));
+          if (!silent) toast("连接未连通：" + (res?.tunnel_layer?.probe_error || res?.last_error || "请检查隧道进程与网络"));
         } else if (!silent && successMsg) {
           toast(successMsg);
         }
-        if (res.active_provider && res.active_provider !== "off" && layerState !== "connected") {
-          setTimeout(() => {
-            if (seq === tunnelSwitchSeq) refreshTunnelStatus({ probe: true, force: true });
-          }, 300);
-        }
       }
+      return true;
     } catch (err) {
-      if (seq !== tunnelSwitchSeq) return;
+      if (seq !== tunnelSwitchSeq) return false;
       if (prevState) tunnelState = prevState;
-      if (!silent) toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
+      tunnelSwitching = false;
+      if (!silent) toast(err?.message || "切换失败，已保持原连接");
       renderTunnelSelector();
       renderMcpStatusPill();
       refreshTunnelStatus({ probe: true });
+      return false;
     }
   }
 
   let tunnelUrlEditing = false;
+  let tunnelLocalSavedAddrs = {};
+  function getLocalSavedNetAddr(targetKey) {
+    if (!targetKey) return "";
+    if (tunnelLocalSavedAddrs[targetKey]) return tunnelLocalSavedAddrs[targetKey];
+    try { return localStorage.getItem("gc-net-addr-" + targetKey) || ""; } catch { return ""; }
+  }
+  function setLocalSavedNetAddr(targetKey, val) {
+    if (!targetKey) return;
+    tunnelLocalSavedAddrs[targetKey] = val;
+    try {
+      if (val) localStorage.setItem("gc-net-addr-" + targetKey, val);
+      else localStorage.removeItem("gc-net-addr-" + targetKey);
+    } catch {}
+  }
 
   function normalizeUserTunnelAddress(raw, mode) {
     const s = String(raw || "").trim();
@@ -204,234 +223,404 @@
     const root = document.getElementById("tunnelSelectorRoot");
     if (!root) return;
     if (!tunnelState) {
-      root.innerHTML = '<div class="card-meta">正在检测隧道状态…</div>';
+      root.innerHTML = '<div class="card-meta">正在检测这台电脑的连接状态…</div>';
       return;
     }
 
     const active = tunnelState.active_provider || "off";
-    const providers = tunnelState.providers || {};
-    const panelMode = tunnelConfigFocus || active;
-    const options = [
-      ["ngrok", "ngrok", providers.ngrok],
-      ["cloudflare", "Cloudflare", providers.cloudflare],
-      ["tailscale", "Tailscale", providers.tailscale],
-      ["custom", "自定义地址", providers.custom],
-      ["off", "关闭", null],
-    ];
+    const activeOptionId = tunnelOptionsView?.active_option_id || active;
+    const activeOptionTitle = tunnelOptionsView?.active_option_title || (active === "off" ? "已关闭" : active);
+    const opts = Array.isArray(tunnelOptionsView?.options) ? tunnelOptionsView.options : [];
+    const optById = Object.fromEntries(opts.map((o) => [o.id, o]));
+    const tsServeOpt = optById.tailscale_serve || null;
+    const tsFunnelOpt = optById.tailscale_funnel || null;
+    const cfNamedOpt = optById.cloudflare_named || null;
+    const cfQuickOpt = optById.cloudflare_quick || null;
+    const ngrokOpt = optById.ngrok || null;
 
-    const btnsHtml = options
-      .map(([key, label, info]) => {
-        const disabled = tunnelSwitching || (info && info.installed === false);
-        const title = info && info.installed === false ? (label + " 未安装") : ("切换到 " + label);
-        const isActive = active === key;
-        const isPendingFocus = !isActive && panelMode === key && (key === "ngrok" || key === "custom");
-        return (
-          '<button type="button" class="ops-seg-btn ' + (isActive ? "active" : (isPendingFocus ? "focus" : "")) + '" data-tunnel-switch="' + key + '" title="' + esc(title) + '"' + (disabled ? " disabled" : "") + '>' +
-            esc(label) + (info && info.installed === false ? " (未装)" : "") +
-          '</button>'
-        );
-      })
-      .join("");
+    const tabForOptId = (oid) => {
+      if (oid === "tailscale_serve" || oid === "tailscale_funnel" || oid === "tailscale") return "tailscale";
+      if (oid === "cloudflare_named" || oid === "cloudflare_quick" || oid === "cloudflare") return "cloudflare";
+      if (oid === "ngrok") return "ngrok";
+      if (oid === "custom") return "custom";
+      return "off";
+    };
 
-    let domainEditorHtml = "";
-    let mergedUrlIntoEditor = false;
-    const startingBadge = tunnelState.starting
-      ? '<span class="card-meta" style="white-space:nowrap;">连接中…</span>'
-      : "";
-    const copyInlineBtn = tunnelState.mcp_url
-      ? '<button id="btnCopyTunnelUrl" class="btn xs" type="button" title="' + esc("复制 " + tunnelState.mcp_url) + '">复制</button>'
-      : "";
+    const activeTab = tabForOptId(activeOptionId);
+    const selectedId = tunnelPendingOption || activeOptionId;
+    const selectedTab = tabForOptId(selectedId);
+    const activeTsMode = tunnelTsMode
+      || (selectedId === "tailscale_funnel" || tsFunnelOpt?.active ? "funnel" : "serve");
+    const activeCfMode = tunnelCfMode
+      || (selectedId === "cloudflare_quick" || cfQuickOpt?.active ? "quick" : "named");
 
-    if (panelMode === "ngrok" || panelMode === "custom") {
-      const savedFullUrl = panelMode === "ngrok"
-        ? (tunnelState.ngrok_domain
-            ? ("https://" + tunnelState.ngrok_domain.replace(/^https?:\/\//i, "").replace(/\/mcp$/i, "") + "/mcp")
-            : (active === "ngrok" ? (tunnelState.mcp_url || "") : ""))
-        : (tunnelState.custom_public_url ? (tunnelState.custom_public_url.replace(/\/+$/, "").replace(/\/mcp$/i, "") + "/mcp") : "");
-      const hasSaved = Boolean(savedFullUrl);
-      const isEditing = tunnelUrlEditing || !hasSaved;
-      mergedUrlIntoEditor = true;
-      const copyEditorBtn = hasSaved
-        ? '<button id="btnCopyTunnelUrl" class="btn xs" type="button" data-copy-url="' + esc(savedFullUrl) + '" title="' + esc("复制 " + savedFullUrl) + '">复制</button>'
-        : "";
-      const placeholder = panelMode === "ngrok"
-        ? "填写完整公网地址（如 https://xxx.ngrok-free.dev/mcp）"
-        : "填写完整公网地址（如 https://mcp.yourdomain.com/mcp）";
-      domainEditorHtml =
-        '<div class="ops-domain-row">' +
-          '<input id="tunnelFullUrlInput" type="url" value="' + esc(savedFullUrl) + '" placeholder="' + esc(placeholder) + '" style="flex:1;min-width:180px;" ' + ((tunnelSwitching || !isEditing) ? "readonly" : "") + (tunnelSwitching ? " disabled" : "") + ' />' +
-          (hasSaved && !isEditing ? startingBadge + copyEditorBtn : "") +
-          (isEditing
-            ? '<button id="btnSaveTunnelAddress" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>保存</button>'
-            : '<button id="btnEditTunnelAddress" class="btn xs" type="button"' + (tunnelSwitching ? " disabled" : "") + '>编辑</button>') +
-        '</div>' +
-        (panelMode === "custom"
-          ? '<div class="card-meta" style="margin-top:4px;">保存后自动连接并校验（将公网 HTTPS 反向代理到 <code>127.0.0.1:3847</code>）。</div>'
-          : '<div class="card-meta" style="margin-top:4px;">填写完整地址后点「保存」将自动绑定并连接公网隧道。</div>');
-    }
+    const effectiveTargetId = selectedTab === "tailscale"
+      ? (activeTsMode === "funnel" ? "tailscale_funnel" : "tailscale_serve")
+      : (selectedTab === "cloudflare"
+          ? (activeCfMode === "quick" ? "cloudflare_quick" : "cloudflare_named")
+          : selectedTab);
+    const isPendingChange = effectiveTargetId !== activeOptionId;
+    const selectedOpt = optById[effectiveTargetId] || null;
+    const selectedTitle = selectedOpt
+      ? selectedOpt.title
+      : (effectiveTargetId === "custom" ? "自定义地址" : (effectiveTargetId === "off" ? "关闭远程连接" : effectiveTargetId));
 
-    const urlLine = mergedUrlIntoEditor
-      ? ""
-      : (tunnelState.mcp_url
-          ? '<div class="ops-url-row">' +
-              '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
-              startingBadge +
-              copyInlineBtn +
-            '</div>'
-          : (tunnelState.starting
-              ? '<div class="card-meta" style="margin-top:6px;">隧道进程已拉起，正在分配公网地址…</div>'
-              : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>'));
-
+    // 1. Top 1-line current connection bar + expandable OAuth clients
+    const verifiedHm = formatVerifiedHm(tunnelOptionsView?.last_verified_at || tunnelState.last_verified_at || tunnelState.tunnel_layer?.checked_at);
+    const curConnected = active !== "off" && tunnelState.tunnel_layer?.state === "connected";
+    const curDisconnected = active !== "off" && tunnelState.tunnel_layer?.state === "disconnected";
+    const curDotCls = curConnected ? "ok" : (curDisconnected ? "danger" : "");
+    const curStateWord = active === "off" ? "未开启" : (curConnected ? "已连通" : (curDisconnected ? "未连通" : "连接中"));
     const oauthInfo = tunnelState.oauth_persistence || null;
-    const hasFixedDomain =
-      (active === "ngrok" && Boolean(tunnelState.ngrok_domain)) ||
-      (active === "custom" && Boolean(tunnelState.custom_public_url));
-    const oauthMetaParts = [];
-    if (hasFixedDomain) {
-      oauthMetaParts.push("✓ 固定地址 · 重启自恢复");
-    } else if (active === "ngrok") {
-      oauthMetaParts.push("⚠ 未填固定地址 · 建议填写后保存");
-    } else if (active === "cloudflare") {
-      oauthMetaParts.push("⚠ 临时域名 · 重启会变");
-    }
-    if (oauthInfo) {
-      const modeBadge = oauthInfo.exists
-        ? ("已授权 " + (oauthInfo.client_count || 0) + " 个客户端")
-        : "授权后自动保存";
-      oauthMetaParts.push(modeBadge);
-    }
-    const oauthLine = oauthMetaParts.length
-      ? '<div class="card-meta" style="margin-top:6px;">' + esc(oauthMetaParts.join(" · ")) + '</div>'
-      : "";
+    const clientCount = oauthInfo?.exists ? (oauthInfo.client_count || 0) : 0;
 
-    const layerErrCode = tunnelState.tunnel_layer?.error_code || "";
-    const isNgrokQuotaExhausted =
-      layerErrCode === "ngrok_quota_exhausted" ||
-      tunnelState.connectivity?.status === "quota_exhausted" ||
-      (panelMode === "ngrok" && tunnelState.ngrok_usage?.quota_exhausted);
-
-    let quotaAlertHtml = "";
-    if (isNgrokQuotaExhausted) {
-      const switchBtns =
-        (active !== "cloudflare" ? '<button type="button" class="btn xs primary" data-tunnel-quick-switch="cloudflare">切到 Cloudflare</button>' : "") +
-        (providers.tailscale?.installed && active !== "tailscale" ? '<button type="button" class="btn xs" data-tunnel-quick-switch="tailscale">切到 Tailscale</button>' : "");
-      quotaAlertHtml =
-        '<div class="ops-tunnel-alert is-err">' +
-          '<div class="ops-tunnel-alert-title">ngrok 本月额度已用完，下月 1 日恢复</div>' +
-          (switchBtns ? '<div class="ops-tunnel-alert-actions">' + switchBtns + '</div>' : "") +
+    let oauthListHtml = "";
+    if (oauthClientsOpen) {
+      if (oauthClientsLoading && !oauthClientsList) {
+        oauthListHtml = '<div class="card-meta" style="margin-top:6px;">正在读取已授权客户端…</div>';
+      } else if (!oauthClientsList || !oauthClientsList.length) {
+        oauthListHtml = '<div class="card-meta" style="margin-top:6px;">当前暂无已授权客户端。</div>';
+      } else {
+        oauthListHtml = '<div style="margin-top:6px;border:1px solid var(--border);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:6px;">' +
+          oauthClientsList.map((c) => {
+            const shortId = String(c.client_id || "").slice(0, 14);
+            const activeStr = c.last_active_at ? ("最近活跃 " + formatVerifiedHm(c.last_active_at)) : "";
+            return (
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">' +
+                '<div style="min-width:0;flex:1;">' +
+                  '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(c.client_name || "MCP Client") + ' <code style="font-size:10.5px;opacity:.7;">' + esc(shortId) + '</code></div>' +
+                  '<div class="card-meta" style="font-size:11px;">' + esc([activeStr, "令牌 " + (c.active_refresh_tokens || 0)].filter(Boolean).join(" · ")) + '</div>' +
+                '</div>' +
+                '<button type="button" class="btn xs danger" data-oauth-revoke="' + esc(c.client_id) + '">停止授权</button>' +
+              '</div>'
+            );
+          }).join("") +
         '</div>';
-    } else if (panelMode === "ngrok" && tunnelState.ngrok_usage) {
-      const u = tunnelState.ngrok_usage;
-      const mbUsed = (Number(u.outbound_bytes || 0) / (1024 * 1024)).toFixed(1);
-      const sevCls = u.level === "critical" ? "is-err" : (u.level === "warn" ? "is-warn" : "");
-      const sevHint = u.level === "critical"
-        ? " · 接近免费上限，建议提前切换"
-        : (u.level === "warn" ? " · 已超过 70% 免费额度" : "");
-      quotaAlertHtml =
-        '<div class="ops-ngrok-usage ' + sevCls + '">' +
-          '本月估算用量（估算）：' + Number(u.requests || 0).toLocaleString() + ' / ' + Number(u.request_limit || 20000).toLocaleString() +
-          ' 次（' + u.request_pct + '%） · 出站 ' + mbUsed + ' MB / 1 GB（' + u.outbound_pct + '%）' + sevHint +
-        '</div>';
-    }
-
-    let cfProtoNoteHtml = "";
-    if (panelMode === "cloudflare" && providers.cloudflare) {
-      const cfNote = providers.cloudflare.quic_fallback_note ||
-        ((providers.cloudflare.protocol || "http2") === "http2" ? "默认使用 HTTP/2 连接，避开 QUIC 超时。" : "");
-      if (cfNote) {
-        cfProtoNoteHtml = '<div class="card-meta" style="margin-top:4px;">' + esc(cfNote) + '</div>';
       }
     }
 
-    let cardsHtml = "";
-    if (tunnelOptionsView && Array.isArray(tunnelOptionsView.options) && tunnelOptionsView.options.length) {
-      const optCards = tunnelOptionsView.options.map((opt) => {
-        const isOn = Boolean(opt.active);
-        const stCls = opt.status?.state === "connected" ? "ok" : (opt.status?.state === "disconnected" ? "danger" : "");
-        return (
-          '<div class="ops-net-card' + (isOn ? ' is-active' : '') + '" data-net-option="' + esc(opt.id) + '" style="border:1px solid var(--line,rgba(128,128,128,.2));border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px;">' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
-              '<strong>' + esc(opt.title) + '</strong>' +
-              '<div style="display:flex;gap:4px;align-items:center;">' +
-                (opt.recommended ? '<span class="pill ok" style="font-size:10px;">推荐</span>' : '') +
-                (opt.public_exposure ? '<span class="pill warn" style="font-size:10px;">公网入口</span>' : '') +
-                '<span class="card-meta" style="font-size:11px;">' + esc(opt.ready_badge || "") + '</span>' +
-              '</div>' +
-            '</div>' +
-            '<div class="card-meta" style="font-size:11.5px;">' + esc(opt.audience) + '</div>' +
-            '<div class="card-meta" style="font-size:11px;">' + esc(opt.cost_and_limits) + '</div>' +
-            '<div style="display:flex;align-items:center;gap:6px;font-size:11.5px;">' +
-              '<span class="ink-dot ' + stCls + '"></span>' +
-              '<span>' + esc(opt.status?.label || "未开启") + '</span>' +
-            '</div>' +
-            (opt.address
-              ? '<div style="display:flex;align-items:center;gap:6px;"><code style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + esc(opt.address) + '</code><button type="button" class="btn xs ghost" data-net-copy-addr="' + esc(opt.address) + '">复制</button></div>'
-              : '') +
-            (Array.isArray(opt.warnings) && opt.warnings.length
-              ? '<div class="card-meta" style="font-size:11px;color:var(--warn,#b45309);">' + esc(opt.warnings[0]) + '</div>'
-              : '') +
-            '<div style="display:flex;gap:6px;margin-top:auto;padding-top:4px;">' +
-              '<button type="button" class="btn xs ' + (isOn ? 'ghost' : 'primary') + '" data-net-enable="' + esc(opt.id) + '">' + (isOn ? '当前已开启' : '开启此方式') + '</button>' +
-              '<button type="button" class="btn xs ghost" data-net-ai-prompt="' + esc(opt.id) + '">让 AI 帮我装</button>' +
-            '</div>' +
-          '</div>'
-        );
-      }).join("");
-      cardsHtml =
-        '<div class="ops-net-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:10px 0;">' +
-          optCards +
+    const oauthDrawerHtml = oauthClientsOpen
+      ? '<div class="ops-net-oauth-drawer" style="position:fixed;top:0;right:0;bottom:0;width:min(340px,88vw);background:var(--surface,#fff);border-left:1px solid var(--border);box-shadow:-8px 0 24px rgba(0,0,0,.12);z-index:60;padding:56px 14px 14px;overflow:auto;box-sizing:border-box;">'
+        + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;"><strong>已授权客户端</strong>'
+        + '<button id="btnCloseOAuthDrawer" class="btn xs ghost" type="button">关闭</button></div>'
+        + (oauthListHtml || '<div class="card-meta">当前暂无已授权客户端。</div>')
+        + '</div>'
+      : '';
+    const topSummaryHtml =
+      '<div class="ops-net-top-summary" style="margin-bottom:8px;">' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">' +
+          '<strong style="font-size:14px;">网络连接</strong>' +
+          '<span class="ink-dot ' + curDotCls + '"></span>' +
+          '<strong>' + esc(active === "off" ? "仅本机" : activeOptionTitle) + '</strong>' +
+          '<span class="tag-quiet">' + esc(curStateWord) + '</span>' +
+          (tunnelState.mcp_url
+            ? '<code class="ops-net-addr-code" style="word-break:break-all;" title="' + esc(tunnelState.mcp_url) + '">' + esc(tunnelState.mcp_url) + '</code>' +
+              '<button id="btnCopyTunnelUrl" class="btn xs ghost" type="button">复制</button>'
+            : '') +
+          (verifiedHm ? '<span class="card-meta" style="font-size:11px;">上次验证 ' + esc(verifiedHm) + '</span>' : '') +
+          '<span style="flex:1;"></span>' +
+          '<label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">' +
+            '<input type="checkbox" id="chkTunnelAutoFailover"' + (tunnelOptionsView?.auto_failover !== false ? ' checked' : '') + ' />' +
+            '<span>故障自动切换（默认开）</span>' +
+          '</label>' +
+          '<button id="btnToggleOAuthClients" class="btn xs ghost" type="button">已授权 ' + clientCount + '</button>' +
         '</div>' +
-        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0 8px;cursor:pointer;">' +
-          '<input type="checkbox" id="chkTunnelAutoFailover"' + (tunnelOptionsView.auto_failover ? ' checked' : '') + ' />' +
-          '<span>故障时自动切换到另一套并通知我</span>' +
-        '</label>';
+      '</div>' + oauthDrawerHtml;
+
+    // 2. Five compact tabs with status dots (click only switches panel below; never mutates active connection)
+    const tabDotCls = (tabKey) => {
+      if (tabKey === "tailscale") {
+        if (tsServeOpt?.active || tsFunnelOpt?.active) return curConnected ? "ok" : "warn";
+        return (tsServeOpt?.installed || tsFunnelOpt?.installed) ? "ok" : "";
+      }
+      if (tabKey === "cloudflare") {
+        if (cfNamedOpt?.active || cfQuickOpt?.active) return curConnected ? "ok" : "warn";
+        return (cfNamedOpt?.installed || cfQuickOpt?.installed) ? "ok" : "";
+      }
+      if (tabKey === "ngrok") {
+        if (ngrokOpt?.quota_exhausted) return "danger";
+        if (ngrokOpt?.active) return curConnected ? "ok" : "warn";
+        return ngrokOpt?.installed ? "ok" : "";
+      }
+      if (tabKey === "custom") return activeTab === "custom" ? (curConnected ? "ok" : "warn") : "";
+      return activeTab === "off" ? "ok" : "";
+    };
+    const fiveTabs = [
+      { key: "tailscale", label: "Tailscale" },
+      { key: "cloudflare", label: "Cloudflare" },
+      { key: "ngrok", label: "ngrok" },
+      { key: "custom", label: "自定义地址" },
+      { key: "off", label: "关闭连接" },
+    ];
+    const tabsBarHtml =
+      '<div class="style-seg ops-net-tabs" role="tablist" aria-label="这台电脑的远程连接方式" style="margin-bottom:8px;display:flex;width:100%;">' +
+        fiveTabs.map((t) =>
+          '<button type="button" class="style-seg-btn' + (selectedTab === t.key ? ' active' : '') + '" role="tab" aria-selected="' + (selectedTab === t.key ? 'true' : 'false') + '" data-net-tab="' + esc(t.key) + '" style="display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:1 1 0;">' +
+            '<span class="ink-dot ' + tabDotCls(t.key) + '"></span>' +
+            '<span>' + esc(t.label) + '</span>' +
+          '</button>'
+        ).join("") +
+      '</div>';
+
+    // 3. Compact single-panel body for the selected tab ONLY (status line + address/config line + unified AI install prompt line)
+    const unifiedAiPrompt = [
+      "请帮我把「这台电脑」的 Gemini Cooperation 远程连接配置好并验证连通：",
+      "- 当前状态：" + (active === "off" ? "未开启远程连接" : (activeOptionTitle + "（" + curStateWord + "）")),
+      ...(tunnelState.mcp_url ? ["- 当前地址：" + tunnelState.mcp_url] : []),
+      "- 当前查看方式：" + selectedTitle,
+      "请先判断我要连什么（云端 AI 还是自己的设备），选出最适合这台电脑的连接方式，帮我完成安装配置并验证 /health 与 /mcp 可连通。",
+    ].join("\n");
+
+    let subModeSegHtml = "";
+    if (selectedTab === "tailscale" && tsServeOpt && tsFunnelOpt) {
+      subModeSegHtml =
+        '<div class="ops-net-subseg" role="group" aria-label="Tailscale 模式" style="margin-bottom:6px;">' +
+          '<button type="button" class="ops-net-subseg-btn' + (activeTsMode === "funnel" ? ' active' : '') + '" data-net-ts-mode="funnel">公网直连（推荐）' + (tsFunnelOpt.active ? ' · 当前' : '') + '</button>' +
+          '<button type="button" class="ops-net-subseg-btn' + (activeTsMode === "serve" ? ' active' : '') + '" data-net-ts-mode="serve">私有组网' + (tsServeOpt.active ? ' · 当前' : '') + '</button>' +
+        '</div>';
+    } else if (selectedTab === "cloudflare" && cfNamedOpt && cfQuickOpt) {
+      subModeSegHtml =
+        '<div class="ops-net-subseg" role="group" aria-label="Cloudflare 模式" style="margin-bottom:6px;">' +
+          '<button type="button" class="ops-net-subseg-btn' + (activeCfMode === "named" ? ' active' : '') + '" data-net-cf-mode="named">自有域名' + (cfNamedOpt.active ? ' · 当前' : '') + '</button>' +
+          '<button type="button" class="ops-net-subseg-btn' + (activeCfMode === "quick" ? ' active' : '') + '" data-net-cf-mode="quick">临时地址' + (cfQuickOpt.active ? ' · 当前' : '') + '</button>' +
+        '</div>';
     }
 
-    root.innerHTML =
-      '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
-      quotaAlertHtml +
-      cardsHtml +
-      domainEditorHtml +
-      cfProtoNoteHtml +
-      urlLine +
-      oauthLine;
+    const currentInputDefault = (() => {
+      const localOverride = getLocalSavedNetAddr(effectiveTargetId) || getLocalSavedNetAddr(selectedTab);
+      if (effectiveTargetId === "ngrok") {
+        if (localOverride) return localOverride;
+        return tunnelState.ngrok_domain ? ("https://" + tunnelState.ngrok_domain.replace(/^https?:\/\//i, "").replace(/\/mcp$/i, "") + "/mcp") : (selectedOpt?.address || "");
+      }
+      if (effectiveTargetId === "cloudflare_named") {
+        return localOverride || selectedOpt?.address || tunnelState.custom_public_url || "";
+      }
+      if (effectiveTargetId === "custom") {
+        return localOverride || (tunnelState.custom_public_url ? (tunnelState.custom_public_url.replace(/\/+$/, "").replace(/\/mcp$/i, "") + "/mcp") : "");
+      }
+      return localOverride || selectedOpt?.address || "";
+    })();
+    const inputPlaceholder = effectiveTargetId === "ngrok"
+      ? "填写 ngrok 地址（如 https://xxx.ngrok-free.dev/mcp）"
+      : "填写这台电脑的远程地址（如 https://mcp.yourdomain.com/mcp）";
 
+    const panelStatusDot = selectedOpt?.status?.state === "connected" ? "ok" : (selectedOpt?.status?.state === "disconnected" || selectedOpt?.quota_exhausted ? "danger" : "");
+    const panelStatusLabel = selectedTab === "off"
+      ? "关闭后仅在这台电脑本机可用"
+      : (selectedOpt?.quota_exhausted
+          ? (selectedOpt.ready_badge || "本月额度已用完")
+          : (selectedOpt?.status?.label || (effectiveTargetId === activeOptionId ? curStateWord : "未开启")));
+
+    const modeDesc = selectedTab === "tailscale"
+      ? (activeTsMode === "funnel"
+          ? "公网直连（Funnel）：给云端 AI（Gemini / Muse 等）连进来用，MCP 场景优先选这个。"
+          : "私有组网：只在自己设备间连（同账号设备访问），云端 AI 连不进来。")
+      : selectedTab === "cloudflare"
+        ? (activeCfMode === "named"
+            ? "自有隧道：有自己域名时用，地址固定、适合长期使用，需要填你的域名地址。"
+            : "临时地址：没域名时用，地址由工具自动生成、你不用输入，生成后会显示在这里可复制。")
+        : selectedTab === "custom"
+          ? "自定义地址：已有其他隧道或反向代理时，把现成的连接地址填进来即可。"
+          : "";
+    const aiInstallPrompt = [
+      "请帮我在这台电脑上安装并配置 Gemini Cooperation 的「" + selectedTitle + "」远程连接：",
+      "- 当前状态：" + (selectedOpt?.ready_badge || panelStatusLabel),
+      ...(currentInputDefault ? ["- 已有地址：" + currentInputDefault] : []),
+      "请完成所需工具的安装与配置，给出连接地址，并验证 /health 与 /mcp 可连通；需要我授权时告诉我步骤。",
+    ].join("\n");
+    const aiConfigurePrompt = [
+      "请帮我检查并配置这台电脑 Gemini Cooperation 的「" + selectedTitle + "」远程连接（工具已安装，不用重装）：",
+      "- 当前状态：" + (active === "off" ? "未开启远程连接" : (activeOptionTitle + "（" + curStateWord + "）")),
+      ...(tunnelState.mcp_url ? ["- 当前地址：" + tunnelState.mcp_url] : []),
+      ...(currentInputDefault ? ["- 该方式地址：" + currentInputDefault] : []),
+      "请确认连接是否连通，给出我要填到 AI 工具里的连接地址，并指导我完成授权步骤。",
+    ].join("\n");
+    const selectedProviderInfo = tunnelState.providers?.[selectedTab] || null;
+    const isSelectedToolInstalled =
+      selectedTab === "custom"
+        ? true
+        : (selectedProviderInfo && typeof selectedProviderInfo.installed === "boolean"
+            ? selectedProviderInfo.installed
+            : selectedOpt?.ready_badge !== "未安装");
+    const aiPromptBtnsHtml = selectedTab === "off" ? ''
+      : '<span class="ops-net-ai-btns">'
+        + (!isSelectedToolInstalled ? '<button type="button" class="btn xs ghost" id="btnNetAiInstallPrompt">让 AI 帮我装</button>' : '')
+        + '<button type="button" class="btn xs ghost" id="btnNetAiConfigurePrompt">让 AI 帮我配</button></span>';
+
+    const copyIconSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const emptyAddrText = effectiveTargetId === "cloudflare_quick"
+      ? "应用后自动生成（双击可自定义地址）"
+      : "双击填写连接地址";
+    const panelAddrInline = selectedTab === "off"
+      ? '<span class="card-meta">关闭后仅在这台电脑本机可用</span>'
+      : (tunnelUrlEditing
+          ? '<span class="ops-net-addr-edit-wrap">'
+              + '<input id="tunnelFullUrlInput" type="url" value="' + esc(currentInputDefault) + '" placeholder="' + esc(inputPlaceholder) + '" class="ops-net-addr-edit-input"' + (tunnelSwitching ? ' disabled' : '') + ' />'
+              + '<button type="button" class="btn xs primary" id="btnNetSaveAddr">保存</button>'
+              + '<button type="button" class="btn xs ghost" id="btnNetCancelAddr">取消</button>'
+            + '</span>'
+          : '<span class="ops-net-addr-inline">'
+              + '<code class="ops-net-addr-code ops-net-addr-inline-code' + (currentInputDefault ? '' : ' is-placeholder') + '" data-net-addr-text="1" title="双击编辑地址">' + esc(currentInputDefault || emptyAddrText) + '</code>'
+              + (currentInputDefault
+                  ? '<button type="button" class="btn xs ghost ops-net-copy-btn" data-net-copy-addr="' + esc(currentInputDefault) + '" aria-label="复制地址" title="复制地址">' + copyIconSvg + '</button>'
+                  : '')
+              + (currentInputDefault && effectiveTargetId === "cloudflare_quick" ? '<span class="card-meta" style="font-size:11px;">自动生成</span>' : '')
+            + '</span>');
+    const panelHtml =
+      '<div class="ops-net-card" style="padding:10px 12px;margin-bottom:8px;">' +
+        subModeSegHtml +
+        '<div class="ops-net-status-row" style="margin-bottom:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;">' +
+          '<span class="ink-dot ' + panelStatusDot + '"></span>' +
+          '<strong style="font-size:12.5px;">' + esc(selectedTitle) + '</strong>' +
+          '<span style="font-size:12.5px;">' + esc(modeDesc || panelStatusLabel) + '</span>' +
+          '<span class="card-meta" style="font-size:12.5px;">' + esc(panelStatusLabel) + '</span>' +
+          '<span style="margin-left:auto;display:inline-flex;gap:6px;">' +
+            (isPendingChange ? '<button id="btnCancelTunnelChoice" class="btn xs ghost" type="button"' + (tunnelSwitching ? ' disabled' : '') + '>取消</button>' : '') +
+            '<button id="btnApplyTunnelChoice" class="btn xs ' + (effectiveTargetId === "off" ? 'danger' : 'primary') + '" type="button" title="' + esc(isPendingChange ? ('已选「' + selectedTitle + '」，点击应用生效') : '应用当前选择') + '"' + (tunnelSwitching || selectedOpt?.quota_exhausted ? ' disabled' : '') + '>' +
+              (tunnelSwitching ? '应用中…' : (effectiveTargetId === "off" ? '应用（断开连接）' : '应用')) +
+            '</button>' +
+          '</span>' +
+        '</div>' +
+        '<div class="ops-net-inline-bar">' +
+          panelAddrInline +
+          aiPromptBtnsHtml +
+        '</div>' +
+      '</div>';
+
+
+    root.innerHTML = topSummaryHtml + tabsBarHtml + panelHtml;
+
+    const askConfirm = (msg, opts) => (typeof window.__gcConfirm === "function" ? window.__gcConfirm(msg, opts) : Promise.resolve(window.confirm(msg)));
+
+    // Tab switch: ONLY changes selected panel view, NEVER changes active connection!
+    document.getElementById("btnCloseOAuthDrawer")?.addEventListener("click", () => { oauthClientsOpen = false; renderTunnelSelector(); });
+    root.querySelectorAll("[data-net-tab]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (tunnelSwitching) return;
+        if (window.__gcNetAddrDirty) {
+          const ok = await askConfirm("地址已修改但未保存，切换后将丢失。确认切换吗？", { title: "放弃未保存的地址", confirmText: "确认切换" });
+          if (!ok) return;
+        }
+        window.__gcNetAddrDirty = false;
+        const tabKey = btn.dataset.netTab;
+        if (!tabKey) return;
+        if (tabKey === "tailscale") {
+          tunnelPendingOption = activeTsMode === "funnel" ? "tailscale_funnel" : "tailscale_serve";
+        } else if (tabKey === "cloudflare") {
+          tunnelPendingOption = activeCfMode === "quick" ? "cloudflare_quick" : "cloudflare_named";
+        } else {
+          tunnelPendingOption = tabKey;
+        }
+        tunnelUrlEditing = false;
+        renderTunnelSelector();
+      };
+    });
+
+    // In-tab Tailscale / Cloudflare mode toggle: ONLY switches selected state, never auto-connects
+    root.querySelectorAll("[data-net-ts-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        if (tunnelSwitching) return;
+        const mode = btn.dataset.netTsMode;
+        if (!mode || mode === activeTsMode) return;
+        tunnelTsMode = mode;
+        tunnelPendingOption = mode === "funnel" ? "tailscale_funnel" : "tailscale_serve";
+        tunnelUrlEditing = false;
+        window.__gcNetAddrDirty = false;
+        renderTunnelSelector();
+      };
+    });
+    root.querySelectorAll("[data-net-cf-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        if (tunnelSwitching) return;
+        const mode = btn.dataset.netCfMode;
+        if (!mode || mode === activeCfMode) return;
+        tunnelCfMode = mode;
+        tunnelPendingOption = mode === "quick" ? "cloudflare_quick" : "cloudflare_named";
+        tunnelUrlEditing = false;
+        window.__gcNetAddrDirty = false;
+        renderTunnelSelector();
+      };
+    });
+
+    const openAddrEdit = () => {
+      if (tunnelSwitching || selectedTab === "off") return;
+      tunnelUrlEditing = true;
+      renderTunnelSelector();
+      const inp = document.getElementById("tunnelFullUrlInput");
+      if (inp) {
+        inp.focus();
+        try { inp.select(); } catch {}
+      }
+    };
+    root.querySelectorAll("[data-net-edit-addr]").forEach((btn) => {
+      btn.onclick = openAddrEdit;
+    });
+    const netAddrInput = document.getElementById("tunnelFullUrlInput");
+    const netSaveBtn = document.getElementById("btnNetSaveAddr");
+    const netCancelBtn = document.getElementById("btnNetCancelAddr");
+    const saveInlineNetAddr = async () => {
+      if (!netAddrInput) return;
+      const rawVal = netAddrInput.value.trim();
+      const parsed = rawVal ? normalizeUserTunnelAddress(rawVal, effectiveTargetId === "ngrok" ? "ngrok" : "custom") : { fullUrl: "", ngrokDomain: "", customBase: "" };
+      const finalAddr = rawVal ? parsed.fullUrl : "";
+      if (netSaveBtn) netSaveBtn.disabled = true;
+      try {
+        await api("/api/cooperation/tunnel/save-address", {
+          method: "POST",
+          body: JSON.stringify({ target: effectiveTargetId, tab: selectedTab, address: finalAddr }),
+        });
+      } catch {}
+      setLocalSavedNetAddr(effectiveTargetId, finalAddr);
+      if (selectedTab === "custom" || effectiveTargetId === "cloudflare_named") {
+        if (tunnelState) tunnelState.custom_public_url = parsed.customBase || "";
+      } else if (effectiveTargetId === "ngrok") {
+        if (tunnelState) tunnelState.ngrok_domain = parsed.ngrokDomain || "";
+      }
+      if (selectedOpt && finalAddr) selectedOpt.address = finalAddr;
+      window.__gcNetAddrDirty = false;
+      tunnelUrlEditing = false;
+      toast(finalAddr ? "✓ 地址已保存" : "✓ 已清空保存的地址");
+      renderTunnelSelector();
+    };
+    if (netAddrInput) {
+      const savedVal = netAddrInput.value;
+      netAddrInput.addEventListener("input", () => {
+        window.__gcNetAddrDirty = netAddrInput.value.trim() !== savedVal.trim();
+      });
+      netAddrInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveInlineNetAddr(); }
+        else if (e.key === "Escape") {
+          e.preventDefault();
+          window.__gcNetAddrDirty = false;
+          tunnelUrlEditing = false;
+          renderTunnelSelector();
+        }
+      });
+    }
+    if (netSaveBtn) netSaveBtn.onclick = saveInlineNetAddr;
+    if (netCancelBtn) {
+      netCancelBtn.onclick = () => {
+        window.__gcNetAddrDirty = false;
+        tunnelUrlEditing = false;
+        renderTunnelSelector();
+      };
+    }
     root.querySelectorAll("[data-net-copy-addr]").forEach((btn) => {
       btn.onclick = () => {
         const addr = btn.dataset.netCopyAddr || "";
-        if (addr) {
-          copyText(addr);
-          toast("✓ 已复制远程地址");
-        }
+        if (addr) { copyText(addr); toast("✓ 已复制远程地址"); }
       };
     });
-    root.querySelectorAll("[data-net-ai-prompt]").forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.netAiPrompt;
-        const opt = tunnelOptionsView?.options?.find((x) => x.id === id);
-        if (opt?.ai_prompt) {
-          copyText(opt.ai_prompt);
-          toast("✓ 已复制「让 AI 帮我装」提示词，直接发给本机 AI 即可");
-        }
-      };
+    root.querySelector("[data-net-addr-text]")?.addEventListener("dblclick", openAddrEdit);
+    document.getElementById("btnNetAiInstallPrompt")?.addEventListener("click", () => {
+      copyText(aiInstallPrompt);
+      toast("✓ 已复制「让 AI 帮我装」提示词（含这台电脑的真实状态与地址）");
     });
-    root.querySelectorAll("[data-net-enable]").forEach((btn) => {
-      btn.onclick = async () => {
-        const id = btn.dataset.netEnable;
-        if (!id || tunnelSwitching) return;
-        const opt = tunnelOptionsView?.options?.find((x) => x.id === id);
-        if (!opt || opt.active) return;
-        if (active && active !== "off") {
-          const ok = window.confirm("切换到「" + opt.title + "」后连接地址会改变，需要在智能体侧重新粘贴新地址并授权。确认切换吗？");
-          if (!ok) return;
-        }
-        await submitTunnelSwitch({ provider: id }, "已切换到 " + opt.title);
-        try {
-          tunnelOptionsView = await api("/api/cooperation/tunnel/options");
-          renderTunnelSelector();
-        } catch {}
-      };
+    document.getElementById("btnNetAiConfigurePrompt")?.addEventListener("click", () => {
+      copyText(aiConfigurePrompt);
+      toast("✓ 已复制「让 AI 帮我配」提示词（含当前状态与地址）");
     });
+
     const autoFailChk = document.getElementById("chkTunnelAutoFailover");
     if (autoFailChk) {
       autoFailChk.onchange = async () => {
@@ -441,134 +630,103 @@
             body: JSON.stringify({ auto_failover: autoFailChk.checked }),
           });
           if (r?.view) tunnelOptionsView = r.view;
-          toast(autoFailChk.checked ? "已开启故障自动切换（切换后会通知新地址）" : "已关闭故障自动切换（故障时仅通知，确认后才切换）");
+          toast(autoFailChk.checked ? "已开启故障自动切换（切换后需要重新授权）" : "已关闭故障自动切换");
         } catch (err) {
           toast(err?.message || "保存设置失败");
         }
       };
     }
 
-    root.querySelectorAll("[data-tunnel-quick-switch]").forEach((btn) => {
-      btn.onclick = async () => {
-        const target = btn.dataset.tunnelQuickSwitch;
-        if (!target || tunnelSwitching) return;
-        tunnelConfigFocus = target;
+    const cancelBtn = document.getElementById("btnCancelTunnelChoice");
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        tunnelPendingOption = "";
+        tunnelTsMode = "";
+        tunnelCfMode = "";
         tunnelUrlEditing = false;
-        await submitTunnelSwitch(
-          { provider: target },
-          target === "cloudflare" ? "已切换到 Cloudflare Tunnel" : "已切换到 Tailscale",
-        );
-      };
-    });
-
-    root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
-      btn.onclick = async () => {
-        const target = btn.dataset.tunnelSwitch;
-        if (!target || tunnelSwitching) return;
-        if (target === "custom") {
-          tunnelConfigFocus = "custom";
-          if (!tunnelState.custom_public_url) {
-            tunnelUrlEditing = true;
-            renderTunnelSelector();
-            document.getElementById("tunnelFullUrlInput")?.focus();
-            return;
-          }
-          tunnelUrlEditing = false;
-          await submitTunnelSwitch(
-            { provider: "custom", custom_public_url: tunnelState.custom_public_url },
-            "✓ 已切换并连接自定义公网地址",
-          );
-          return;
-        }
-        if (target === "ngrok") {
-          tunnelConfigFocus = "ngrok";
-          if (!tunnelState.ngrok_domain) {
-            tunnelUrlEditing = true;
-            renderTunnelSelector();
-            document.getElementById("tunnelFullUrlInput")?.focus();
-            return;
-          }
-          tunnelUrlEditing = false;
-          if (active !== "ngrok") {
-            await submitTunnelSwitch(
-              { provider: "ngrok", ngrok_domain: tunnelState.ngrok_domain },
-              "✓ 已切换并连接 ngrok 公网隧道",
-            );
-          } else {
-            renderTunnelSelector();
-          }
-          return;
-        }
-        tunnelConfigFocus = target;
-        tunnelUrlEditing = false;
-        await submitTunnelSwitch(
-          { provider: target },
-          target === "off" ? "已关闭所有公网隧道" : ("已切换隧道至 " + target),
-        );
-      };
-    });
-
-    const editBtn = document.getElementById("btnEditTunnelAddress");
-    const saveBtn = document.getElementById("btnSaveTunnelAddress");
-    const fullInput = document.getElementById("tunnelFullUrlInput");
-    if (editBtn && fullInput) {
-      editBtn.onclick = () => {
-        tunnelUrlEditing = true;
         renderTunnelSelector();
-        const nextInp = document.getElementById("tunnelFullUrlInput");
-        if (nextInp) {
-          nextInp.focus();
-          nextInp.select();
-        }
       };
     }
-    if (saveBtn && fullInput) {
-      const doSaveAndConnect = async () => {
-        const rawVal = fullInput.value.trim();
+
+    const applyBtn = document.getElementById("btnApplyTunnelChoice");
+    const fullInput = document.getElementById("tunnelFullUrlInput");
+    const doApplyChoice = async () => {
+      if (tunnelSwitching) return;
+      const targetId = effectiveTargetId;
+      const payload = {
+        provider: targetId,
+        wait_for_ready: true,
+        verify_before_switch: true,
+        rollback_on_fail: true,
+      };
+      if (targetId === "custom" || targetId === "cloudflare_named" || (targetId === "ngrok" && fullInput)) {
+        const rawVal = (fullInput?.value || currentInputDefault || "").trim();
         if (!rawVal) {
-          toast("请先填写完整的公网隧道地址");
-          fullInput.focus();
+          toast("请先填写这台电脑的完整远程地址");
+          fullInput?.focus();
           return;
         }
-        const parsed = normalizeUserTunnelAddress(rawVal, panelMode);
-        if ((panelMode === "ngrok" && !parsed.ngrokDomain) || (panelMode === "custom" && !parsed.customBase)) {
-          toast("公网地址格式无效，请填写完整域名或 https:// 地址");
-          fullInput.focus();
-          return;
-        }
-        toast("正在保存地址并自动连接公网隧道…");
-        const prevErr = tunnelState?.last_error || "";
-        if (panelMode === "ngrok") {
-          await submitTunnelSwitch(
-            { provider: "ngrok", ngrok_domain: parsed.ngrokDomain, force_restart: true },
-            "✓ 已保存并自动连接 ngrok 隧道：" + parsed.fullUrl,
-          );
+        const parsed = normalizeUserTunnelAddress(rawVal, targetId === "ngrok" ? "ngrok" : "custom");
+        if (targetId === "ngrok") {
+          if (!parsed.ngrokDomain) { toast("ngrok 地址格式无效"); fullInput?.focus(); return; }
+          payload.ngrok_domain = parsed.ngrokDomain;
         } else {
-          await submitTunnelSwitch(
-            { provider: "custom", custom_public_url: parsed.customBase, force_restart: true },
-            "✓ 已保存并自动连接公网地址：" + parsed.fullUrl,
-          );
+          if (!parsed.customBase) { toast("自定义地址格式无效，请填写 https:// 域名"); fullInput?.focus(); return; }
+          payload.custom_public_url = parsed.customBase;
         }
-        const succeeded = !tunnelState?.last_error || tunnelState.last_error === prevErr;
-        if (succeeded && ((panelMode === "ngrok" && tunnelState?.ngrok_domain) || (panelMode === "custom" && tunnelState?.custom_public_url))) {
-          tunnelUrlEditing = false;
-          renderTunnelSelector();
-        }
-      };
-      saveBtn.onclick = doSaveAndConnect;
-      fullInput.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          doSaveAndConnect();
-        }
-      };
-    }
+      }
+      const confirmMsg = targetId === "off"
+        ? "确认断开当前远程连接？断开后云端 AI 将无法访问这台电脑。"
+        : ("切换到「" + selectedTitle + "」后地址会改变，已授权的客户端需要重新授权。确认应用吗？");
+      const okApply = await askConfirm(confirmMsg, {
+        title: targetId === "off" ? "断开远程连接" : "切换远程连接",
+        confirmText: targetId === "off" ? "确认断开" : "确认应用",
+        danger: targetId === "off",
+      });
+      if (!okApply) return;
+      await submitTunnelSwitch(
+        payload,
+        targetId === "off" ? "已断开远程连接" : ("已切换并验证连通：" + selectedTitle + "（请记得在客户端重新授权）"),
+      );
+    };
+    if (applyBtn) applyBtn.onclick = doApplyChoice;
 
     const copyBtn = document.getElementById("btnCopyTunnelUrl");
-    if (copyBtn) {
-      const targetCopy = copyBtn.dataset.copyUrl || tunnelState.mcp_url || "";
-      if (targetCopy) copyBtn.onclick = () => copyText(targetCopy, "已复制公网 MCP URL");
+    if (copyBtn && tunnelState.mcp_url) {
+      copyBtn.onclick = () => copyText(tunnelState.mcp_url, "已复制这台电脑的远程地址");
     }
+
+    const toggleOAuthBtn = document.getElementById("btnToggleOAuthClients");
+    if (toggleOAuthBtn) {
+      toggleOAuthBtn.onclick = () => {
+        oauthClientsOpen = !oauthClientsOpen;
+        if (oauthClientsOpen) loadOAuthClientsList();
+        else renderTunnelSelector();
+      };
+    }
+    root.querySelectorAll("[data-oauth-revoke]").forEach((btn) => {
+      btn.onclick = async () => {
+        const cid = btn.dataset.oauthRevoke;
+        if (!cid) return;
+        const okRevoke = await askConfirm(
+          "确认停止授权该客户端的访问授权？停止授权后其令牌立即失效。",
+          { title: "停止客户端授权", confirmText: "确认停止", danger: true },
+        );
+        if (!okRevoke) return;
+        try {
+          const res = await api("/api/cooperation/tunnel/oauth-clients/revoke", {
+            method: "POST",
+            body: JSON.stringify({ client_id: cid }),
+          });
+          if (res?.clients) oauthClientsList = res.clients;
+          if (res?.status && tunnelState) tunnelState.oauth_persistence = res.status;
+          toast("✓ 已停止授权该客户端授权");
+          renderTunnelSelector();
+        } catch (err) {
+          toast("停止授权失败：" + (err?.message || err));
+        }
+      };
+    });
   }
 
   // ===== 2B. DUAL-LAYER MCP STATUS PILL (LOCAL :3847 + PUBLIC TUNNEL) =====
@@ -1127,6 +1285,201 @@
     bindResearchActions(slot);
   }
 
+  // ===== Research trigger guide (stepped accordion in a centered modal) =====
+  // The bar stays minimal (channel chip + one button); MCP hookup, prompt and
+  // channel switching all live inside the dialog, one step expanded at a time.
+  let researchGuideStep = 0;
+  const researchGuideDone = new Set();
+
+  function researchGuideAssets() {
+    const wb = researchState?.web_bridge || {};
+    const appInstalled = researchState?.gemini_app_installed !== false;
+    const defTarget = researchState?.default_target === "gemini_web" || researchState?.default_target === "gemini_app"
+      ? researchState.default_target
+      : "auto";
+    const effTarget = defTarget === "gemini_web"
+      ? "gemini_web"
+      : defTarget === "gemini_app"
+        ? "gemini_app"
+        : (appInstalled ? "gemini_app" : "gemini_web");
+    const localMcpUrl = "http://127.0.0.1:3847/mcp";
+    return {
+      wb,
+      appInstalled,
+      defTarget,
+      effTarget,
+      localMcpUrl,
+      mcpJsonSnippet: JSON.stringify({ mcpServers: { "gemini-cooperation": { url: localMcpUrl } } }, null, 2),
+      samplePrompt: "调用 start_gemini_research，把当前核心代码打包交给 Gemini 帮我调研架构与改动方案，拿到结论后再由你实现。",
+      channelShortText: defTarget === "gemini_web"
+        ? "网页版"
+        : defTarget === "gemini_app"
+          ? "Gemini.app"
+          : (appInstalled ? "自动 · Gemini.app" : "自动 · 网页版"),
+      channelIsOnline: effTarget === "gemini_app" ? appInstalled : Boolean(wb.online),
+      step3Desc: defTarget === "gemini_web"
+        ? "当前通道：网页版 — 由 Web 扩展在 gemini.google.com 后台自动跑完并直接返回结论。"
+        : defTarget === "gemini_app"
+          ? "当前通道：Gemini.app — 任务入队列交给桌面版执行，写入 RESEARCH_NOTE.md 后自动回收结论。"
+          : (appInstalled
+              ? "当前通道：自动（已装 Gemini.app，默认走桌面版）— 交给本地 Gemini.app 执行，写入 RESEARCH_NOTE.md 后自动回收结论。"
+              : "当前通道：自动（未装 Gemini.app，默认走网页版）— 由 Web 扩展在 gemini.google.com 后台自动跑完并直接返回结论。"),
+    };
+  }
+
+  function researchChannelChipHtml(a) {
+    return '<span class="rj-status-chip' + (a.channelIsOnline ? ' is-ok' : '') + '">' +
+      '<span class="ink-dot' + (a.channelIsOnline ? ' ok' : '') + '"></span>' +
+      esc(a.channelShortText) +
+    '</span>';
+  }
+
+  function openForwardChannelSettings() {
+    const dlg = document.getElementById("syncDialog");
+    if (dlg && !dlg.open) { try { dlg.showModal(); } catch { dlg.setAttribute("open", "open"); } }
+    if (typeof window.__gcSelectSettingsTab === "function") {
+      window.__gcSelectSettingsTab("features", { anchorId: "settingsForwardChannelRow" });
+    } else {
+      setTimeout(() => {
+        const row = document.getElementById("settingsForwardChannelRow")
+          || document.querySelector('[data-forward-target]')?.closest(".settings-row");
+        row?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 80);
+    }
+  }
+
+  function openResearchTriggerGuide() {
+    const dlg = document.getElementById("researchTriggerGuideDialog");
+    if (!dlg || !researchState) return;
+    researchGuideStep = 0;
+    researchGuideDone.clear();
+    if (!dlg.open) { try { dlg.showModal(); } catch { dlg.setAttribute("open", "open"); } }
+    renderResearchTriggerGuide();
+  }
+
+  function closeResearchTriggerGuide() {
+    const dlg = document.getElementById("researchTriggerGuideDialog");
+    if (dlg?.open) dlg.close();
+  }
+
+  async function copyFromResearchGuide(kind) {
+    const a = researchGuideAssets();
+    try {
+      if (kind === "url") await copyText(a.localMcpUrl, "✓ 已复制本机 MCP 地址：" + a.localMcpUrl);
+      else if (kind === "json") await copyText(a.mcpJsonSnippet, "✓ 已复制 MCP 配置，粘进客户端 MCP 配置文件即可");
+      else if (kind === "prompt") await copyText(a.samplePrompt, "✓ 已复制委派话术，可直接发给其他 AI");
+      else return;
+    } catch (err) {
+      toast("复制失败：" + (err?.message || err));
+      return;
+    }
+    const step = kind === "prompt" ? 1 : 0;
+    researchGuideDone.add(step);
+    renderResearchSettings();
+    renderResearchTriggerGuide();
+  }
+
+  let researchSetupOpen = false;
+
+  function buildResearchGuideContentHtml(a, { includeChannelBtn = false, compactInline = false } = {}) {
+    const needsWebExt = a.effTarget === "gemini_web" && !a.wb.online;
+    if (compactInline) {
+      const channelBtnHtml = includeChannelBtn
+        ? '<button type="button" class="btn xs ghost" data-rj-inline-channel="1">改通道</button>'
+        : '';
+      const webExtBtnHtml = needsWebExt
+        ? '<button type="button" class="btn xs ghost" data-rj-guide-webext>安装 Web 扩展</button>'
+        : '';
+      return (
+        '<div class="rj-compact-card">' +
+          '<div class="rj-compact-top">' +
+            '<div class="rj-compact-status">' +
+              researchChannelChipHtml(a) +
+              '<span class="rj-compact-meta">不占原 AI 额度 · 自动写入 RESEARCH_NOTE.md</span>' +
+            '</div>' +
+            '<div class="rj-compact-acts">' +
+              '<button type="button" class="btn xs primary" data-rj-guide-copy="prompt">复制委派话术</button>' +
+              channelBtnHtml +
+              webExtBtnHtml +
+              '<button type="button" class="btn xs ghost rj-setup-toggle' + (researchSetupOpen ? ' is-open' : '') + '" data-rj-toggle-setup="1" aria-expanded="' + (researchSetupOpen ? 'true' : 'false') + '">首次接入 ' + (researchSetupOpen ? '▴' : '▾') + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="rj-compact-prompt" data-rj-guide-copy="prompt" title="点击复制委派话术">' +
+            '<span class="rj-compact-prompt-tag">委派话术</span>' +
+            '<span class="rj-compact-prompt-text">' + esc(a.samplePrompt) + '</span>' +
+          '</button>' +
+          (researchSetupOpen
+            ? '<div class="rj-compact-setup">' +
+                '<div class="rj-compact-setup-row">' +
+                  '<code class="rj-col-code" title="' + esc(a.localMcpUrl) + '">' + esc(a.localMcpUrl) + '</code>' +
+                  '<div class="rj-compact-setup-acts">' +
+                    '<button type="button" class="btn xs" data-rj-guide-copy="url">复制地址</button>' +
+                    '<button type="button" class="btn xs" data-rj-guide-copy="json">复制配置</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="rj-col-desc">只需一次：粘贴到 Claude Code / Cursor / Antigravity 的 MCP 配置文件即可。</div>' +
+              '</div>'
+            : '') +
+        '</div>'
+      );
+    }
+    const channelBtnHtml = includeChannelBtn
+      ? '<button type="button" class="btn xs rj-inline-channel-btn" data-rj-inline-channel="1">改通道 · ' + esc(a.channelShortText) + '</button>'
+      : '';
+    return '<div class="rj-col-grid">' +
+      '<section class="rj-col-card">' +
+        '<div class="rj-col-head">' +
+          '<span class="rj-v2-step-num is-solid" aria-hidden="true">1</span>' +
+          '<strong class="rj-all-step-title">接入</strong>' +
+          '<span class="rj-all-step-sub">只需一次</span>' +
+        '</div>' +
+        '<code class="rj-col-code" title="' + esc(a.localMcpUrl) + '">' + esc(a.localMcpUrl) + '</code>' +
+        '<div class="rj-col-desc">粘进 Claude Code / Cursor / Antigravity 的 MCP 配置文件即可。</div>' +
+        '<div class="rj-col-foot">' +
+          '<button type="button" class="btn xs" data-rj-guide-copy="url">复制地址</button>' +
+          '<button type="button" class="btn xs" data-rj-guide-copy="json">复制配置</button>' +
+        '</div>' +
+      '</section>' +
+      '<section class="rj-col-card">' +
+        '<div class="rj-col-head">' +
+          '<span class="rj-v2-step-num is-solid" aria-hidden="true">2</span>' +
+          '<strong class="rj-all-step-title">一句话委派</strong>' +
+          '<span class="rj-all-step-sub">不占原 AI 额度</span>' +
+        '</div>' +
+        '<div class="rj-col-quote">' + esc(a.samplePrompt) + '</div>' +
+        '<div class="rj-col-foot">' +
+          '<button type="button" class="btn xs primary" data-rj-guide-copy="prompt">复制话术</button>' +
+        '</div>' +
+      '</section>' +
+      '<section class="rj-col-card">' +
+        '<div class="rj-col-head">' +
+          '<span class="rj-v2-step-num is-solid" aria-hidden="true">3</span>' +
+          '<strong class="rj-all-step-title">结论回来</strong>' +
+        '</div>' +
+        '<div class="rj-col-desc">' + esc(a.step3Desc) + '</div>' +
+        '<div class="rj-col-foot">' +
+          channelBtnHtml +
+          (needsWebExt
+            ? '<button type="button" class="btn xs" data-rj-guide-webext>安装 Web 扩展</button>'
+            : '') +
+        '</div>' +
+      '</section>' +
+    '</div>';
+  }
+
+  function renderResearchTriggerGuide() {
+    const dlg = document.getElementById("researchTriggerGuideDialog");
+    const body = document.getElementById("rjGuideBody");
+    if (!dlg?.open || !body || !researchState) return;
+    const a = researchGuideAssets();
+    body.innerHTML = buildResearchGuideContentHtml(a, { includeChannelBtn: false });
+    const foot = document.getElementById("rjGuideFootStatus");
+    if (foot) {
+      foot.className = 'rj-v2-foot-status' + (a.channelIsOnline ? ' is-ok' : '');
+      foot.innerHTML = '<span class="ink-dot' + (a.channelIsOnline ? ' ok' : '') + '"></span>' + esc(a.channelShortText);
+    }
+  }
+
   function renderResearchSettings() {
     const root = document.getElementById("researchBridgeRoot");
     if (!root) return;
@@ -1135,82 +1488,44 @@
       return;
     }
 
-    const wb = researchState.web_bridge || {};
-    const defTarget = researchState.default_target === "gemini_web" || researchState.default_target === "gemini_app"
-      ? researchState.default_target
-      : "auto";
-    const localMcpUrl = "http://127.0.0.1:3847/mcp";
-    const mcpJsonSnippet = JSON.stringify({ mcpServers: { "gemini-cooperation": { url: localMcpUrl } } }, null, 2);
-    const samplePrompt = "调用 start_gemini_research，把当前核心代码打包交给 Gemini 帮我调研架构与改动方案，拿到结论后再由你实现。";
+    const a = researchGuideAssets();
+    root.innerHTML = buildResearchGuideContentHtml(a, { includeChannelBtn: true, compactInline: true });
 
-    const step3Desc = defTarget === "gemini_web"
-      ? "当前已指定走网页版：由 Web 扩展在 gemini.google.com 后台自动跑完并直接返回结论。"
-      : defTarget === "gemini_app"
-        ? "当前已指定走本地 Gemini.app：任务入队列交给桌面 App 执行，写入 RESEARCH_NOTE.md 后自动回收结论。"
-        : (wb.online
-            ? "当前为自动模式（Web 扩展在线）：优先由 Web 扩展在 gemini.google.com 后台跑完直返，离线时自动退回本地 Gemini.app。"
-            : "当前为自动模式（Web 扩展未连接）：自动走本地 Gemini.app 执行并监听 RESEARCH_NOTE.md 回收；装好扩展后优先走网页版。");
-
-    root.innerHTML =
-      '<div class="rj-bridge-card">' +
-        '<div class="rj-channel-strip">' +
-          '<div class="rj-target-switch" title="选择其他 AI 委派调研时的默认执行通道（未指定时默认自动）">' +
-            '<span class="rj-target-label">默认通道</span>' +
-            '<div class="rj-target-seg" role="group" aria-label="默认执行通道">' +
-              '<button type="button" class="rj-target-btn' + (defTarget === 'auto' ? ' is-active' : '') + '" data-rj-target="auto">自动</button>' +
-              '<button type="button" class="rj-target-btn' + (defTarget === 'gemini_web' ? ' is-active' : '') + '" data-rj-target="gemini_web">网页版</button>' +
-              '<button type="button" class="rj-target-btn' + (defTarget === 'gemini_app' ? ' is-active' : '') + '" data-rj-target="gemini_app">Gemini.app</button>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="rj-flow-grid">' +
-          '<div class="rj-flow-card">' +
-            '<div class="rj-flow-head"><span class="rj-step-num">1</span><b>把本机 MCP 接入其他 AI</b></div>' +
-            '<div class="rj-flow-desc">只需配一次，让 Claude Code / Cursor / Antigravity 认识本机 Gemini 通道：</div>' +
-            '<div class="rj-flow-actions">' +
-              '<button type="button" class="btn xs" id="btnCopyRjMcpUrl">复制 MCP 地址</button>' +
-              '<button type="button" class="btn xs ghost" id="btnCopyRjMcpJson">复制通用 MCP JSON</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="rj-flow-card">' +
-            '<div class="rj-flow-head"><span class="rj-step-num">2</span><b>写代码时一句话委派</b></div>' +
-            '<div class="rj-flow-desc">遇到要大范围读代码或看图/PDF 时，在原 AI 对话里直接说：</div>' +
-            '<div class="rj-flow-actions">' +
-              '<button type="button" class="btn xs" id="btnCopyRjPrompt">复制触发话术</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="rj-flow-card">' +
-            '<div class="rj-flow-head"><span class="rj-step-num">3</span><b>Web 或本地 App 自动返回结论</b></div>' +
-            '<div class="rj-flow-desc">' + step3Desc + '</div>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
-
-    root.querySelectorAll("[data-rj-target]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const next = btn.getAttribute("data-rj-target") || "auto";
-        if (next === defTarget) return;
-        try {
-          await api("/api/cooperation/settings", {
-            method: "POST",
-            body: JSON.stringify({ research_default_target: next }),
-          });
-          researchState.default_target = next;
+    if (!root.dataset.rjInlineBound) {
+      root.dataset.rjInlineBound = "1";
+      root.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (target?.closest("[data-rj-toggle-setup]")) {
+          researchSetupOpen = !researchSetupOpen;
           renderResearchSettings();
-          const label = next === "gemini_web" ? "网页版" : next === "gemini_app" ? "本地 Gemini.app" : "自动选择";
-          toast("已切换默认执行通道：" + label);
-        } catch (err) {
-          toast("保存默认通道失败：" + (err?.message || err));
+          return;
+        }
+        const head = target?.closest("[data-rj-guide-step-head]");
+        if (head) {
+          researchGuideStep = Number(head.dataset.rjGuideStepHead) || 0;
+          renderResearchSettings();
+          return;
+        }
+        const copyBtn = target?.closest("[data-rj-guide-copy]");
+        if (copyBtn) {
+          copyFromResearchGuide(copyBtn.dataset.rjGuideCopy);
+          return;
+        }
+        if (target?.closest("[data-rj-inline-channel]")) {
+          openForwardChannelSettings();
+          return;
+        }
+        if (target?.closest("[data-rj-guide-webext]")) {
+          const dlg = document.getElementById("webExtGuideDialog");
+          try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
         }
       });
-    });
+    }
+
+    renderResearchTriggerGuide();
 
     const refBtn = document.getElementById("btnRefreshResearchBridge");
     if (refBtn) refBtn.onclick = () => refreshResearchJobs(true);
-    document.getElementById("btnOpenWebExtGuide")?.addEventListener("click", () => {
-      const dlg = document.getElementById("webExtGuideDialog");
-      try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
-    });
     const settingsWebExtBtn = document.getElementById("btnSettingsWebExtGuide");
     if (settingsWebExtBtn && !settingsWebExtBtn.dataset.bound) {
       settingsWebExtBtn.dataset.bound = "1";
@@ -1219,15 +1534,6 @@
         try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
       });
     }
-    document.getElementById("btnCopyRjMcpUrl")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(localMcpUrl).then(() => toast("✓ 已复制本机 MCP 地址：" + localMcpUrl)).catch(() => toast(localMcpUrl));
-    });
-    document.getElementById("btnCopyRjMcpJson")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(mcpJsonSnippet).then(() => toast("✓ 已复制通用 MCP JSON，可粘贴到任意 AI 客户端的 MCP 配置")).catch(() => toast(localMcpUrl));
-    });
-    document.getElementById("btnCopyRjPrompt")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(samplePrompt).then(() => toast("✓ 已复制触发话术，可直接发给 Claude Code / Cursor / Muse")).catch(() => toast(samplePrompt));
-    });
     bindResearchActions(root);
   }
 
@@ -1381,9 +1687,12 @@
   document.getElementById("btnLongSessionHandoff")?.addEventListener("click", async () => {
     const banner = document.getElementById("longSessionBanner");
     if (banner) banner.style.display = "none";
+    const fallbackSessionKey = String(longSessionState.sessionKey || "").trim();
+    const fallbackTitle = String(longSessionState.sessionTitle || "").trim();
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
     await resetSessionBudgetAndCounters({ silent: true });
     if (typeof window.__runGeminiSelfHandoffFlow === "function") {
-      await window.__runGeminiSelfHandoffFlow();
+      await window.__runGeminiSelfHandoffFlow({ fallbackSessionKey, fallbackTitle });
     } else {
       switchToQueueNewChat();
     }
@@ -1437,6 +1746,12 @@
     if (!control) return;
     const effName = String(control.effectiveServerName || control.serverName || "mac-mcp-server").trim() || "mac-mcp-server";
     window.__mcpEffectiveServerName = effName;
+    const badge = document.getElementById("mcpServerNameBadge");
+    if (badge) badge.textContent = effName;
+    const nameInput = document.getElementById("mcpServerNameInput");
+    if (nameInput && document.activeElement !== nameInput) {
+      nameInput.value = String(control.serverName || effName);
+    }
     const notifyOn = control.replyNotifyEnabled !== undefined ? Boolean(control.replyNotifyEnabled) : true;
     const skipFront = control.replyNotifySkipFrontmost !== undefined ? Boolean(control.replyNotifySkipFrontmost) : true;
     const lsEnabled = control.longSessionRemindEnabled !== undefined ? Boolean(control.longSessionRemindEnabled) : true;
@@ -1473,6 +1788,41 @@
       });
     } catch {}
   }
+
+  async function saveMcpServerName(rawName) {
+    const saveBtn = document.getElementById("btnSaveMcpServerName");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const clean = String(rawName || "").trim();
+      const res = await api("/api/cooperation/control/server-name", {
+        method: "POST",
+        body: JSON.stringify({ server_name: clean }),
+      });
+      applyMcpIdentityUi(res?.control);
+      const eff = res?.control?.effectiveServerName || "mac-mcp-server";
+      toast(clean ? ("✓ MCP 名称已保存：" + eff) : ("✓ 已恢复默认 MCP 名称：" + eff));
+    } catch (err) {
+      toast("保存 MCP 名称失败：" + (err?.message || err));
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  document.getElementById("btnSaveMcpServerName")?.addEventListener("click", () => {
+    const input = document.getElementById("mcpServerNameInput");
+    saveMcpServerName(input ? input.value : "");
+  });
+  document.getElementById("btnResetMcpServerName")?.addEventListener("click", () => {
+    const input = document.getElementById("mcpServerNameInput");
+    if (input) input.value = "";
+    saveMcpServerName("");
+  });
+  document.getElementById("mcpServerNameInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveMcpServerName(e.currentTarget.value);
+    }
+  });
 
   async function saveReplyNotifyConfig(partial) {
     try {
@@ -1747,7 +2097,16 @@
     else if (id.includes("trae")) file = "trae.svg";
     else if (id.includes("kiro")) file = "kiro-color.svg";
     else if (id.includes("workbuddy")) file = "workbuddy-color.svg";
-    else if (id.includes("qwen") || id.includes("qoder")) file = "qwen-color.svg";
+    else if (id.includes("zcode")) file = "zcode.svg";
+    else if (id.includes("qoder")) file = "qoder-color.svg";
+    else if (id.includes("bailian") || id.includes("qwen")) file = "bailian-plan.svg";
+    else if (id.includes("doubao")) file = "doubao-color.svg";
+    else if (id.includes("amp")) file = "amp-color.svg";
+    else if (id.includes("factory") || id.includes("droid")) file = "factory-droid.svg";
+    else if (id.includes("vercel")) file = "vercel.svg";
+    else if (id.includes("aihubmix")) file = "aihubmix-color.svg";
+    else if (id.includes("302")) file = "ai302-color.svg";
+    else if (id.includes("modelscope")) file = "modelscope-color.svg";
     else if (id.includes("kimi")) file = "kimi.svg";
     if (file) {
       return '<span class="prov-brand-svg"><img src="/cooperation/hud/assets/icons/' + esc(file) + '" alt="" loading="lazy" /></span>';
@@ -1766,10 +2125,35 @@
     const subParts = [channelLabel];
     if (a.model) subParts.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
     if (a.quota?.plan) subParts.push(a.quota.plan);
-    for (const w of a.quota?.windows || []) subParts.push(w.label + " 已用 " + w.usedPercent + "%");
+    const rawQuotaWins = Array.isArray(a.quota?.windows) ? a.quota.windows : [];
+    const displayQuotaWins = rawQuotaWins.filter((w) => {
+      if (!w) return false;
+      const k = String(w.kind || "").toLowerCase();
+      const lbl = String(w.label || "");
+      if (k === "window_5h" || k === "5h" || /5\s*(h|小时)|5h\s*滚动/i.test(lbl)) return false;
+      return true;
+    });
+    const quotaSum = window.__GC_PROVIDERS_STATE__?.getQuotaSummaryForProvider?.(a.provider_id || a.providerId || "", a.id) || null;
+    const quotaDetailParts = [];
+    for (const w of displayQuotaWins) {
+      if (w.kind === "balance" && w.remaining !== null && w.remaining !== undefined) {
+        const sym = w.unit === "cny" ? "¥" : (w.unit === "usd" ? "$" : "");
+        const suf = sym ? "" : (" " + String(w.unit || "").toUpperCase());
+        quotaDetailParts.push("余额 " + sym + w.remaining + suf);
+      } else if (w.kind === "credits_pool" && w.remaining !== null && w.remaining !== undefined) {
+        quotaDetailParts.push(w.total ? ("积分剩余 " + w.remaining + " / " + w.total) : ("积分剩余 " + w.remaining));
+      } else if (w.usedPercent !== null && w.usedPercent !== undefined && Number.isFinite(Number(w.usedPercent))) {
+        const remPct = Math.max(0, Math.min(100, Math.round(100 - Number(w.usedPercent))));
+        const cleanLbl = String(w.label || "").replace(/\s*·\s*1周滚动额度$/i, "周额度").replace(/^Antigravity\s*额度\s*·\s*/i, "");
+        quotaDetailParts.push((cleanLbl || "周额度") + " 剩余 " + remPct + "%");
+      }
+    }
+    if (!quotaSum && quotaDetailParts.length) {
+      subParts.push(quotaDetailParts[0]);
+    }
     if (a.id === "gemini") subParts.push("仅 API Key / 企业号");
     if ((a.channel === "none" || a.channel === "queue") && a.channel_note) subParts.push(a.channel_note);
-    const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : ""].filter(Boolean).join(" · ");
+    const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : "", ...quotaDetailParts].filter(Boolean).join(" · ");
     const probe = isOn ? (localAgentsProbeResults[a.id] || null) : null;
     const probeSec = probe && typeof probe.elapsed_ms === "number" ? (" " + (probe.elapsed_ms / 1000).toFixed(1) + "s") : "";
     let probeErrHtml = "";
@@ -1811,9 +2195,9 @@
           return '<span class="agent-meta-pill ' + cls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>';
         })()
       : "";
-    const quotaSum = window.__GC_PROVIDERS_STATE__?.getQuotaSummaryForProvider?.(a.provider_id || a.providerId || "", a.id) || null;
+    const quotaPillTitle = quotaDetailParts.length ? quotaDetailParts.join(" · ") : "关联额度页实时余量";
     const quotaPillHtml = quotaSum
-      ? '<span class="agent-meta-pill is-quota-' + esc(quotaSum.tone || "ok") + '" title="关联额度页实时余量">' + esc(quotaSum.text) + '</span>'
+      ? '<span class="agent-meta-pill is-quota-' + esc(quotaSum.tone || "ok") + '" title="' + esc(quotaPillTitle) + '">' + esc(quotaSum.text) + '</span>'
       : "";
     return (
       '<div class="agent-list-row' + (!dispatchable ? ' is-dim' : '') + (probeErrHtml ? ' has-probe-err' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
@@ -1858,38 +2242,103 @@
     if (!root || !data) return;
     localAgentsLastData = data;
     const agents = Array.isArray(data.agents) ? data.agents : [];
-    const installedCount = agents.length;
+    const groups = data.display?.groups || null;
     const isDisp = (a) => (a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp"));
-    const activeDispatchable = agents.filter((a) => isDisp(a) && Boolean(a.enabled));
-    const disabledDispatchable = agents.filter((a) => isDisp(a) && !a.enabled);
-    const nonDispatchableList = agents.filter((a) => !isDisp(a));
-    const foldedList = disabledDispatchable.concat(nonDispatchableList);
-    const enabledCount = activeDispatchable.length;
-    if (metaEl) metaEl.textContent = "已装 " + installedCount + " · 可派活 " + enabledCount;
-    let html = "";
-    if (!installedCount) {
-      html = '<div class="agent-list-card"><div class="mcp-flat-empty">本机暂未检测到已安装的 AI 命令行或桌面客户端。</div></div>';
-    } else if (!activeDispatchable.length && !localAgentsExpanded) {
-      html = '<div class="agent-list-card"><div class="mcp-flat-empty">当前没有已开启派活的 AI 工具，可展开下方列表重新开启。</div></div>';
-    } else {
-      const visibleRows = activeDispatchable.concat(localAgentsExpanded ? foldedList : []);
-      html = '<div class="agent-cards-grid">' + visibleRows.map(localAgentRow).join("") + '</div>';
+    const dispList = groups ? (groups.dispatchable || []) : agents.filter((a) => isDisp(a));
+    const installCliList = groups ? (groups.install_cli || []) : agents.filter((a) => !isDisp(a));
+    const modelApiList = []; // 派单清单只看智能体/CLI
+    const installedCount = agents.length;
+    const enabledDispList = dispList.filter((a) => Boolean(a.enabled));
+    const disabledDispList = dispList.filter((a) => !a.enabled);
+    const enabledCount = enabledDispList.length;
+    const foldedCount = disabledDispList.length + installCliList.length + modelApiList.length;
+    if (metaEl) metaEl.textContent = "已就绪 " + enabledCount + "/" + dispList.length + " · 待补齐 " + installCliList.length;
+
+    const helpBtn = document.getElementById("btnLocalAgentsHelp");
+    const helpNote = document.getElementById("localAgentsHelpNote");
+    if (helpBtn && helpNote && !helpBtn.dataset.bound) {
+      helpBtn.dataset.bound = "1";
+      helpBtn.addEventListener("click", () => {
+        const nextOpen = helpNote.hidden;
+        helpNote.hidden = !nextOpen;
+        helpBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+        helpBtn.classList.toggle("is-active", nextOpen);
+      });
     }
-    html += '<div class="agent-list-foot">' +
-      (foldedList.length
+
+    const renderUnsupportedCard = (a, fallbackNote) => {
+      const rawNote = String(a.next_step || fallbackNote || "").trim();
+      const showSub = Boolean(rawNote && !/建议安装\s*CLI/.test(rawNote));
+      const promptBtn = a.install_prompt
+        ? '<button type="button" class="btn xs ghost" data-agent-copy-install="' + esc(a.id) + '" title="复制官方安装、登录与验证提示词">复制安装提示词</button>'
+        : '<span class="agent-status-txt">仅看额度</span>';
+      return '<div class="agent-list-row is-dim">' +
+        '<div class="agent-row-top">' +
+          agentBrandIconHtml(a) +
+          '<div class="agent-row-main">' +
+            '<div class="agent-row-title">' +
+              '<span>' + esc(a.label || a.id) + '</span>' +
+            '</div>' +
+            (showSub ? '<div class="agent-row-sub">' + esc(rawNote) + '</div>' : '') +
+          '</div>' +
+          '<div class="agent-row-right">' +
+            promptBtn +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    };
+
+    const showFolded = localAgentsExpanded || enabledCount === 0;
+    let html = "";
+    // Group 1: 已就绪（已开启始终显示；已关闭随折叠区展开）
+    html += '<div class="agent-group-sec">';
+    const visibleDisp = showFolded ? dispList : enabledDispList;
+    if (visibleDisp.length) {
+      html += '<div class="agent-cards-grid">' + visibleDisp.map(localAgentRow).join("") + '</div>';
+    } else {
+      html += '<div class="agent-list-card"><div class="mcp-flat-empty">暂未检测到已登录的命令行 AI，装好 CLI 并登录后自动出现在这里。</div></div>';
+    }
+    html += '</div>';
+
+    if (showFolded) {
+      // Group 2: 待补齐（紧凑卡片：分组头统一说明需装 CLI）
+      if (installCliList.length) {
+        html += '<div class="agent-group-sec" style="margin-top:8px;">' +
+          '<div class="agent-group-head"><strong>待补齐 · ' + installCliList.length + ' 项</strong><span class="card-meta">安装 CLI 后可派单</span></div>' +
+          '<div class="agent-cards-grid">' +
+          installCliList.map((a) => renderUnsupportedCard(a, a.id === "workbuddy" ? "只能看额度，暂不支持派单" : "")).join("") +
+          '</div>' +
+        '</div>';
+      }
+    }
+
+    html += '<div class="agent-list-foot agent-list-bar-foot">' +
+      (foldedCount > 0 && enabledCount > 0
         ? '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold">' +
             (localAgentsExpanded
-              ? '收起已关闭 / 不支持派单的'
-              : ('另有 ' + foldedList.length + ' 个已关闭 / 不支持派单的已折叠 ▾')) +
-          '</button><span class="card-meta">·</span>'
-        : '') +
-      '<span class="card-meta" style="font-size:11.5px;">未收录的 AI 工具？前往</span>' +
-      '<button type="button" class="prov-link-btn" id="btnLocalAgentsRequestTool">设置 → 反馈 / 提交工单</button>' +
+              ? ('收起已关闭 / 待补齐（' + foldedCount + ' 项）▴')
+              : ('展开已关闭 / 待补齐（' + foldedCount + ' 项）▾')) +
+          '</button>'
+        : '<span></span>') +
+      '<button type="button" class="prov-link-btn" id="btnLocalAgentsRequestTool" title="未收录的 AI 工具？前往设置反馈或提交适配工单">未收录？反馈 ↗</button>' +
     '</div>';
     root.innerHTML = html;
     root.querySelector("#btnLocalAgentsFold")?.addEventListener("click", () => {
       localAgentsExpanded = !localAgentsExpanded;
       renderLocalAgentsView(data);
+    });
+    root.querySelectorAll("[data-agent-copy-install]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const aid = btn.dataset.agentCopyInstall;
+        const item = installCliList.find((x) => x.id === aid);
+        if (!item?.install_prompt) return;
+        try {
+          await navigator.clipboard.writeText(item.install_prompt);
+          toast("✓ 已复制 " + (item.label || aid) + " CLI 安装提示词（含安装/登录/验证命令）");
+        } catch {
+          toast("复制失败，请手动查看安装指引");
+        }
+      });
     });
     root.querySelector("#btnLocalAgentsRequestTool")?.addEventListener("click", () => {
       if (typeof window.openToolRequestTicket === "function") {
@@ -1985,9 +2434,9 @@
       try { localStorage.setItem("gc_local_agents_cache_v1", JSON.stringify(res)); } catch {}
       const agents = Array.isArray(res?.agents) ? res.agents : [];
       const enabledCount = agents.filter((a) => (a.dispatchable ?? (a.channel === "cli" || a.channel === "cdp")) && a.enabled).length;
-      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       if (statusEl) {
-        statusEl.innerHTML = '<span class="ink-dot ok" style="margin-right:4px;"></span>检测完成 · 已装 ' + agents.length + ' 个（' + esc(nowStr) + '）';
+        statusEl.innerHTML = '<span class="ink-dot ok"></span>已装 ' + agents.length + ' · ' + esc(nowStr);
       }
       if (interactive) {
         toast("✓ 检测完成：本机已装 " + agents.length + " 个 AI（可派活 " + enabledCount + " 个）");
@@ -2131,6 +2580,32 @@
   document.getElementById("btnCancelMcpHubAdd")?.addEventListener("click", () => document.getElementById("mcpHubAddDialog")?.close());
   document.getElementById("btnCloseWebExtGuide")?.addEventListener("click", () => document.getElementById("webExtGuideDialog")?.close());
   document.getElementById("btnDoneWebExtGuide")?.addEventListener("click", () => document.getElementById("webExtGuideDialog")?.close());
+  document.getElementById("btnCloseRjGuide")?.addEventListener("click", closeResearchTriggerGuide);
+  document.getElementById("btnRjGuideDone")?.addEventListener("click", closeResearchTriggerGuide);
+  document.getElementById("btnRjGuideChannel")?.addEventListener("click", () => {
+    closeResearchTriggerGuide();
+    openForwardChannelSettings();
+  });
+  const rjGuideDialog = document.getElementById("researchTriggerGuideDialog");
+  // The guide body is re-rendered on every step change, so its buttons are handled by delegation.
+  rjGuideDialog?.addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    const head = target?.closest("[data-rj-guide-step-head]");
+    if (head) {
+      researchGuideStep = Number(head.dataset.rjGuideStepHead) || 0;
+      renderResearchTriggerGuide();
+      return;
+    }
+    const copyBtn = target?.closest("[data-rj-guide-copy]");
+    if (copyBtn) { copyFromResearchGuide(copyBtn.dataset.rjGuideCopy); return; }
+    if (target?.closest("[data-rj-guide-webext]")) {
+      const dlg = document.getElementById("webExtGuideDialog");
+      try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
+      return;
+    }
+    // A click on the dimmed backdrop has the dialog element itself as target.
+    if (target === rjGuideDialog) closeResearchTriggerGuide();
+  });
   document.getElementById("btnOpenWebExtDir")?.addEventListener("click", async () => {
     try {
       const res = await api("/api/cooperation/open-web-extension-dir", { method: "POST", body: "{}" });
@@ -2480,10 +2955,15 @@
         return primary.slice(0, 32);
       };
       const mcpRows = rows.filter((e) => Boolean(normalizeAuditCaller(e.caller)));
-      const errRows = mcpRows.filter((e) => !e.ok);
+      const errRows = mcpRows.filter((e) => (e.outcome ? e.outcome === "error" : !e.ok));
+      const blockedCount = mcpRows.filter((e) => e.outcome === "blocked").length;
+      const pendingCount = mcpRows.filter((e) => e.outcome === "pending_approval").length;
       if (auditOnlyErrors && !errRows.length) auditOnlyErrors = false;
       const visibleRows = auditOnlyErrors ? errRows : mcpRows;
-      if (countPill) countPill.textContent = auditOnlyErrors ? ("仅看错误 " + visibleRows.length + " 条") : ("审计 " + mcpRows.length + " 条");
+      if (countPill) {
+        const winTag = auditModalData.audit?.summary?.window ? (" · " + auditModalData.audit.summary.window) : "";
+        countPill.textContent = auditOnlyErrors ? ("仅看错误 " + visibleRows.length + " 条" + winTag) : ("审计 " + mcpRows.length + " 条" + winTag);
+      }
       if (!mcpRows.length) {
         contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
         return;

@@ -1,11 +1,12 @@
 {
-  "tool_count": 15,
-  "overall_sha256": "86bfa14ecbca4127b38faa5ac0c583c045d77e669aab7c46f3c96a41f91c7aeb",
+  "tool_count": 17,
+  "overall_sha256": "360a16dab2fdaf00a6ed154ddea9cdf7f1f721534f563c62809aaa6c1f601850",
   "per_tool": {
-    "batch_read_files": "867420f5f7a2ba07",
+    "batch_invoke": "3da3411f1173b9c2",
+    "batch_read_files": "9c8b064682f0e5bb",
     "diagnose_changes": "b6a097681344d996",
-    "do_all_process": "ffc7eae7deb5e66c",
-    "edit_file": "f2b20c100ce1ea8d",
+    "do_all_process": "2585728565ddf088",
+    "edit_file": "82f14fa582e18720",
     "file_outline": "e174888ae20c73ee",
     "find_symbol_refs": "64907d778a1fb24c",
     "find_tools": "cf9b321f0086b2b5",
@@ -15,7 +16,8 @@
     "project_tree": "f5d0f77d727afd6f",
     "read_file": "362d08757e1ef980",
     "run_shell": "369d41848fd21367",
-    "search_files": "69f6874e7befb09b",
-    "write_file": "01f7d1c3852429aa"
+    "search_files": "9c7e99d61e5b3340",
+    "wait_for_task": "6d7d45f1b1d64d21",
+    "write_file": "c1ccef2d79e032fd"
   }
 }

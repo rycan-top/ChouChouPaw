@@ -292,4 +292,18 @@ import {
   }
 }
 
+// 10. probePublicTunnelHealth uses short failure cache TTL (<=3s) so transient startup errors don't lock UI for 60s
+{
+  const tunnelSrc = fs.readFileSync(path.join(process.cwd(), "src", "tunnel.js"), "utf8");
+  assert.ok(
+    tunnelSrc.includes("cached?.result && !cached.result.ok && cached.result.error_code !== \"ngrok_quota_exhausted\"") &&
+      tunnelSrc.includes("Math.min(effectiveTtlMs, 3000)"),
+    "probePublicTunnelHealth must cap non-quota failure cache TTL to 3000ms",
+  );
+  assert.ok(
+    tunnelSrc.includes('if (provider === "tailscale")'),
+    "restoreSavedTunnelIfNeeded must include a tailscale fast-restore branch",
+  );
+}
+
 console.log("PASS: tunnel_watchdog_b1.test.js (24h probe cap, kill-process heal, ERR_NGROK_727/725, estimator, 3-layer health, cf/ts & restore guards)");

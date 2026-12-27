@@ -393,7 +393,7 @@ export function registerShellTools(server) {
                 cwd: resolvedCwd,
                 next_offset: rawLog.length,
                 partial_tail: tail,
-                hint: `Command still running after ${Math.round(softLimit / 1000)}s; auto-promoted to background job "${jobId}" to avoid gateway timeout. Poll via invoke_tool("read_shell_job", { job_id: "${jobId}", offset: ${rawLog.length} }) or stop_shell_job.`,
+                hint: `Command still running after ${Math.round(softLimit / 1000)}s; auto-promoted to background job "${jobId}" to avoid gateway timeout. Wait via wait_for_task(task_id="${jobId}", kind="shell") or inspect via invoke_tool("read_shell_job", { job_id: "${jobId}", offset: ${rawLog.length} }).`,
               }),
             );
           }
@@ -547,8 +547,9 @@ export function registerShellTools(server) {
               cwd: resolvedCwd,
               status: latestMeta.status,
               exit_code: latestMeta.exit_code,
-              initial_output: initialLog ? truncateText(initialLog, 2000) : "",
-              next_step: `Call read_shell_job(job_id="${jobId}") to inspect logs or stop_shell_job(job_id="${jobId}") to stop it.`,
+              initial_output: initialLog ? truncateText(initialLog, 600) : "",
+              log_path: logPath,
+              next_step: `Call wait_for_task(task_id="${jobId}", kind="shell") or read_shell_job(job_id="${jobId}") to inspect logs.`,
             },
             null,
             2,
@@ -566,7 +567,7 @@ export function registerShellTools(server) {
     {
       job_id: z.string().optional().default("latest").describe("Job ID from run_background_shell, or 'latest'"),
       tail_lines: z.number().int().min(10).max(500).optional().default(120).describe("Max tail lines to return"),
-      tail_chars: z.number().int().min(500).max(40_000).optional().default(12_000).describe("Max characters to return"),
+      tail_chars: z.number().int().min(500).max(16_000).optional().default(4_000).describe("Max characters to return (default 4000)"),
       offset: z.number().int().min(0).optional().describe("Incremental char offset from previous read_shell_job.next_offset"),
     },
     {
@@ -593,11 +594,16 @@ export function registerShellTools(server) {
         const lines = sliceSource.split("\n");
         const distilled = distillAndPersistLog(sliceSource, { label: "read-shell-job", compactSuccess: meta.exit_code === 0 });
         let outputTail;
+        const effectiveTailCap = Math.min(tail_chars ?? 4_000, 16_000);
         if (distilled.distilled) {
-          outputTail = distilled.text;
+          outputTail = distilled.text.length > effectiveTailCap
+            ? `${distilled.text.slice(-effectiveTailCap)}\n...[tail capped at ${effectiveTailCap} chars; full log: ${distilled.logPath || meta.log_path}]`
+            : distilled.text;
         } else {
           const tail = lines.slice(-tail_lines).join("\n");
-          outputTail = tail.length > tail_chars ? tail.slice(-tail_chars) : tail;
+          outputTail = tail.length > effectiveTailCap
+            ? `${tail.slice(-effectiveTailCap)}\n...[tail capped at ${effectiveTailCap} chars; full log: ${meta.log_path}]`
+            : tail;
         }
         const startMs = Date.parse(meta.started_at);
         const endMs = meta.finished_at ? Date.parse(meta.finished_at) : Date.now();
@@ -618,7 +624,7 @@ export function registerShellTools(server) {
             next_offset: nextOffset,
             incremental: typeof offset === "number" && offset > 0,
             distilled: distilled.distilled,
-            full_log_path: distilled.logPath,
+            full_log_path: distilled.logPath || meta.log_path,
             output_tail: outputTail,
           }),
         );

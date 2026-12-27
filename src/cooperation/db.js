@@ -278,6 +278,12 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "verify_status")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN verify_status TEXT NOT NULL DEFAULT '';");
   }
+  if (!queueCols.some((col) => col.name === "delivery_status")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN delivery_status TEXT NOT NULL DEFAULT '';");
+  }
+  if (!queueCols.some((col) => col.name === "delivery_error")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN delivery_error TEXT NOT NULL DEFAULT '';");
+  }
   if (!queueCols.some((col) => col.name === "verify_snapshot")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN verify_snapshot TEXT NOT NULL DEFAULT '';");
   }
@@ -1607,6 +1613,8 @@ function formatQueueRow(row) {
     verify_status: row.verify_status || "",
     verify_snapshot: row.verify_snapshot || "",
     verify_fingerprint: row.verify_fingerprint || "",
+    delivery_status: row.delivery_status || "",
+    delivery_error: row.delivery_error || "",
     is_paused: Boolean(row.is_paused),
     target_channel: row.target_channel === "web" || row.target_channel === "app" ? row.target_channel : "",
     sort_order: Number(row.sort_order || 0),
@@ -1619,6 +1627,22 @@ export function getQueueItemById(id) {
   const db = getDb();
   const row = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
   return formatQueueRow(row);
+}
+
+export function setQueueItemDeliveryState(id, { delivery_status = "", delivery_error = "" } = {}) {
+  const db = getDb();
+  const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
+  if (!existing) return null;
+  const now = nowIso();
+  const st = String(delivery_status || "").trim().slice(0, 32);
+  const err = String(delivery_error || "").trim().slice(0, 400);
+  db.prepare(
+    `UPDATE queue_items SET delivery_status = ?, delivery_error = ?, updated_at = ? WHERE id = ?`,
+  ).run(st, err, now, id);
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  bumpDataVersion(db, "queue");
+  cooperationEvents.emit("queue_updated", { action: "delivery", item: updated });
+  return updated;
 }
 
 export function listQueueItems(statusFilter = "") {
