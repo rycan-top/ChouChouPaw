@@ -118,27 +118,33 @@ $state = [hashtable]::Synchronized(@{
   reason = 'user_stop'
 })
 
-$hypSub = Register-ObjectEvent -InputObject $engine -EventName 'SpeechHypothesized' -Action {
+$hypSub = Register-ObjectEvent -InputObject $engine -EventName 'SpeechHypothesized' -MessageData $state -Action {
+  $st = $Event.MessageData
   $txt = ''
   try { $txt = [string]$Event.SourceEventArgs.Result.Text } catch {}
   if ($txt) {
-    $state.hypothesis = $txt
-    $state.hasSpeech = $true
-    $state.lastActivity = [DateTime]::UtcNow
-    $full = ($state.committed + $txt).Trim()
-    Emit-Json @{ type = 'partial'; text = $full }
+    $st.hypothesis = $txt
+    $st.hasSpeech = $true
+    $st.lastActivity = [DateTime]::UtcNow
+    $full = ($st.committed + $txt).Trim()
+    $json = (@{ type = 'partial'; text = $full } | ConvertTo-Json -Compress -Depth 4)
+    [Console]::Out.WriteLine($json)
+    [Console]::Out.Flush()
   }
 }
 
-$recSub = Register-ObjectEvent -InputObject $engine -EventName 'SpeechRecognized' -Action {
+$recSub = Register-ObjectEvent -InputObject $engine -EventName 'SpeechRecognized' -MessageData $state -Action {
+  $st = $Event.MessageData
   $txt = ''
   try { $txt = [string]$Event.SourceEventArgs.Result.Text } catch {}
   if ($txt) {
-    $state.committed = ($state.committed + $txt).Trim()
-    $state.hypothesis = ''
-    $state.hasSpeech = $true
-    $state.lastActivity = [DateTime]::UtcNow
-    Emit-Json @{ type = 'partial'; text = $state.committed }
+    $st.committed = ($st.committed + $txt).Trim()
+    $st.hypothesis = ''
+    $st.hasSpeech = $true
+    $st.lastActivity = [DateTime]::UtcNow
+    $json = (@{ type = 'partial'; text = $st.committed } | ConvertTo-Json -Compress -Depth 4)
+    [Console]::Out.WriteLine($json)
+    [Console]::Out.Flush()
   }
 }
 

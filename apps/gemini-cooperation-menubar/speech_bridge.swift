@@ -17,6 +17,7 @@ final class SpeechBridgeManager {
 
     private var isListening = false
     private var isStopping = false
+    private var tapInstalled = false
     private var hasEmittedFinal = false
     private var sessionSeq: UInt64 = 0
     private var lastTranscript: String = ""
@@ -189,7 +190,10 @@ final class SpeechBridgeManager {
         self.speechRecognizer = recognizer
         self.recognitionRequest = request
 
-        inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self, weak request] buffer, _ in
             request?.append(buffer)
             guard let self else { return }
@@ -206,12 +210,16 @@ final class SpeechBridgeManager {
                 }
             }
         }
+        tapInstalled = true
 
         do {
             audioEngine.prepare()
             try audioEngine.start()
         } catch {
-            inputNode.removeTap(onBus: 0)
+            if tapInstalled {
+                inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
             self.recognitionRequest = nil
             emitError(
                 code: "no_microphone",
@@ -299,7 +307,10 @@ final class SpeechBridgeManager {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         recognitionRequest?.endAudio()
 
         let seq = sessionSeq
@@ -335,7 +346,11 @@ final class SpeechBridgeManager {
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        audioEngine.reset()
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()

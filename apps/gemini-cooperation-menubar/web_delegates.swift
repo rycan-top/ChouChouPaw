@@ -51,6 +51,16 @@ extension AppDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard serverReadyLoaded,
+              let url = webView.url,
+              let host = url.host,
+              host == "127.0.0.1" || host == "localhost" else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.notifyWebPanelWake(reason: "startup")
+        }
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if !didFallbackToMainPort && cooperationURL != fallbackCooperationURL {
             didFallbackToMainPort = true

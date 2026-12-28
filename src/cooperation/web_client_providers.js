@@ -820,12 +820,19 @@ export const CLIENT_SCRIPT_PART = `
     }
     const gem = d.gemini_app;
     if (provIsBuiltinVisible("builtin_gemini_app") && gem) {
+      const gemSyncedAt = gem.official_synced_at || gem.synced_at || "";
+      const gemSyncedMs = gemSyncedAt ? Date.parse(gemSyncedAt) : NaN;
+      const gemAgeSec = Number.isFinite(gemSyncedMs) ? Math.max(0, Math.floor((Date.now() - gemSyncedMs) / 1000)) : ageSec;
+      const gemIsStale = gemAgeSec !== null && gemAgeSec >= 180;
       const wins = [];
       if (gem.current_used_pct !== null && gem.current_used_pct !== undefined) {
         wins.push({
           label: "5 小时窗口",
           usedPercent: Math.max(0, Math.min(100, Number(gem.current_used_pct) || 0)),
+          resetAt: gem.current_reset_at || "",
           resetLabel: gem.current_reset || "",
+          syncedAt: gemSyncedAt,
+          maxWindowHours: 5,
           accent: "ok",
         });
       }
@@ -833,7 +840,10 @@ export const CLIENT_SCRIPT_PART = `
         wins.push({
           label: "周限额",
           usedPercent: Math.max(0, Math.min(100, Number(gem.weekly_used_pct) || 0)),
+          resetAt: gem.weekly_reset_at || "",
           resetLabel: gem.weekly_reset || "",
+          syncedAt: gemSyncedAt,
+          maxWindowHours: 168,
           accent: "purple",
         });
       }
@@ -844,13 +854,13 @@ export const CLIENT_SCRIPT_PART = `
         plan: gemAcct.tier || "官方双周期",
         brand: { ch: "G", bg: "#1a73e8" },
         sourceLabel: gem.silent_channel?.label || "Gemini.app 同步",
-        updatedAt: gem.synced_at || d.fetched_at || "",
+        updatedAt: gemSyncedAt || d.fetched_at || "",
         windows: wins,
         credits: gem.ai_credits_remaining,
         turns: { today: gem.turns_today || 0, h5: gem.turns_5h || 0, d7: gem.turns_7d || 0, d30: gem.turns_30d || 0 },
         account: gemAcct,
         accounts: gemAccounts,
-        isStale,
+        isStale: gemIsStale,
       });
     }
     return cards;
@@ -883,7 +893,7 @@ export const CLIENT_SCRIPT_PART = `
     const expanded = provIsCardExpanded(item.id);
     const wins = item.windows || [];
     const hist = provHistCache[item.id] || [];
-    const resetSummary = wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean).slice(0, 2).join(" · ");
+    const resetSummary = wins.map(w => provCountdownText(w.resetAt, w.resetLabel, "后重置", { syncedAt: w.syncedAt, maxWindowHours: w.maxWindowHours })).filter(Boolean).slice(0, 2).join(" · ");
 
     if (!expanded) {
       const ringsHtml = wins.length
@@ -914,7 +924,7 @@ export const CLIENT_SCRIPT_PART = `
             const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
             const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
             const col = provRingColor(rem, w.accent || "ok");
-            const cdText = provCountdownText(w.resetAt, w.resetLabel);
+            const cdText = provCountdownText(w.resetAt, w.resetLabel, "后重置", { syncedAt: w.syncedAt, maxWindowHours: w.maxWindowHours });
             const pace = provComputePace(w);
             const tickHtml = pace ? ('<span class="prov-pace-tick" style="left:' + pace.idealRemPct + '%;" title="均匀基准剩余 ' + pace.idealRemPct + '%"></span>') : '';
             const paceSpan = pace
@@ -1131,15 +1141,24 @@ export const CLIENT_SCRIPT_PART = `
     if (h > 0) return h + "小时" + (m ? m + "分钟" : "") + suffix;
     return Math.max(1, m) + "分钟" + suffix;
   }
-  function provParseResetLabelToMs(label) {
+  function provParseResetLabelToMs(label, opts = {}) {
     const raw = String(label || "").trim();
     if (!raw) return NaN;
-    const now = new Date();
-    // 1) "HH:MM" (e.g. "22:58")
+    const anchorIso = String(opts?.syncedAt || opts?.anchorIso || "").trim();
+    const maxWindowHours = Number(opts?.maxWindowHours || 0);
+    const parsedAnchor = anchorIso ? Date.parse(anchorIso) : NaN;
+    const nowMs = Date.now();
+    const anchorMs = Number.isFinite(parsedAnchor) ? parsedAnchor : nowMs;
+    const baseDate = new Date(anchorMs);
+    // 1) "HH:MM" (e.g. "22:58") — anchor to syncedAt so stale snapshots never roll +24h into tomorrow
     const hm = raw.match(/^(\\d{1,2}):(\\d{2})$/);
     if (hm) {
-      const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(hm[1]), Number(hm[2]), 0, 0);
-      if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+      const target = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), Number(hm[1]), Number(hm[2]), 0, 0);
+      if (target.getTime() <= anchorMs) {
+        if (!(maxWindowHours > 0 && (anchorMs - target.getTime()) <= 15 * 60 * 1000)) {
+          target.setDate(target.getDate() + 1);
+        }
+      }
       return target.getTime();
     }
     // 2) "Dec 30 at 18:58" or "Dec 30, 18:58"
@@ -1150,9 +1169,9 @@ export const CLIENT_SCRIPT_PART = `
       const day = Number(enMon[2]);
       const hh = enMon[3] !== undefined ? Number(enMon[3]) : 0;
       const mi = enMon[4] !== undefined ? Number(enMon[4]) : 0;
-      let yr = now.getFullYear();
+      let yr = baseDate.getFullYear();
       let target = new Date(yr, mon, day, hh, mi, 0, 0);
-      if (target.getTime() < now.getTime() - 12 * 3600 * 1000) {
+      if (target.getTime() < anchorMs - 12 * 3600 * 1000) {
         target = new Date(yr + 1, mon, day, hh, mi, 0, 0);
       }
       return target.getTime();
@@ -1164,9 +1183,9 @@ export const CLIENT_SCRIPT_PART = `
       const day = Number(zhDate[2]);
       const hh = zhDate[3] !== undefined ? Number(zhDate[3]) : 0;
       const mi = zhDate[4] !== undefined ? Number(zhDate[4]) : 0;
-      let yr = now.getFullYear();
+      let yr = baseDate.getFullYear();
       let target = new Date(yr, mon, day, hh, mi, 0, 0);
-      if (target.getTime() < now.getTime() - 12 * 3600 * 1000) {
+      if (target.getTime() < anchorMs - 12 * 3600 * 1000) {
         target = new Date(yr + 1, mon, day, hh, mi, 0, 0);
       }
       return target.getTime();
@@ -1178,9 +1197,9 @@ export const CLIENT_SCRIPT_PART = `
     }
     const mdDate = raw.match(/(?:^|\\s)(\\d{1,2})-(\\d{1,2})(?:\\s|$)/);
     if (mdDate) {
-      let yr = now.getFullYear();
+      let yr = baseDate.getFullYear();
       let target = new Date(yr, Number(mdDate[1]) - 1, Number(mdDate[2]), 0, 0, 0, 0);
-      if (target.getTime() < now.getTime() - 12 * 3600 * 1000) {
+      if (target.getTime() < anchorMs - 12 * 3600 * 1000) {
         target = new Date(yr + 1, Number(mdDate[1]) - 1, Number(mdDate[2]), 0, 0, 0, 0);
       }
       return target.getTime();
@@ -1189,17 +1208,33 @@ export const CLIENT_SCRIPT_PART = `
     const parsed = Date.parse(raw);
     return Number.isFinite(parsed) ? parsed : NaN;
   }
-  function provCountdownText(resetAt, resetLabel, suffix = "后重置") {
+  function provCountdownText(resetAt, resetLabel, suffix = "后重置", opts = {}) {
     const raw = String(resetLabel || "").trim();
     // Already a countdown string like "4小时12分钟后重置" or "5天1小时后重置"
     if (raw && /后重置|后到期|后$/.test(raw)) return raw;
+    const isExpiry = String(suffix || "").includes("到期");
+    const maxWindowHours = Number(opts?.maxWindowHours || 0);
+    const expiredText = isExpiry
+      ? "已到期"
+      : (maxWindowHours > 0 && maxWindowHours <= 12 ? "已过重置 · 待同步" : "已到重置");
+    const formatTargetTs = (t) => {
+      if (!Number.isFinite(t)) return "";
+      const ms = t - Date.now();
+      if (ms <= 0) return expiredText;
+      // Hard guard: a 5h rolling window can never legitimately display 20+ hours remaining (stale HH:MM rolled +24h)
+      if (!isExpiry && maxWindowHours > 0 && ms > (maxWindowHours + 1) * 3600 * 1000) {
+        return expiredText;
+      }
+      return provCountdown(new Date(t).toISOString(), suffix);
+    };
     if (resetAt) {
-      const cd = provCountdown(resetAt, suffix);
+      const t = provParseIsoOrDateMs(resetAt, { endOfDay: isExpiry });
+      const cd = formatTargetTs(t);
       if (cd) return cd;
     }
-    const ts = provParseResetLabelToMs(raw);
+    const ts = provParseResetLabelToMs(raw, opts);
     if (Number.isFinite(ts)) {
-      return provCountdown(new Date(ts).toISOString(), suffix);
+      return formatTargetTs(ts);
     }
     return raw;
   }
@@ -1236,9 +1271,12 @@ export const CLIENT_SCRIPT_PART = `
     if (!Number.isFinite(remMs) && w.resetLabel) {
       remMs = provParseCountdownMs(w.resetLabel);
       if (!Number.isFinite(remMs)) {
-        const t = provParseResetLabelToMs(w.resetLabel);
+        const t = provParseResetLabelToMs(w.resetLabel, { syncedAt: w.syncedAt, maxWindowHours: w.maxWindowHours });
         if (Number.isFinite(t)) remMs = t - Date.now();
       }
+    }
+    if (w.maxWindowHours && Number.isFinite(remMs) && remMs > (Number(w.maxWindowHours) + 1) * 3600 * 1000) {
+      return null;
     }
     const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
     const actualRem = Math.max(0, Math.round((100 - used) * 10) / 10);
@@ -1999,9 +2037,10 @@ export const CLIENT_SCRIPT_PART = `
   window.__gcProvOnWake = (reason = "wake") => {
     if (!provCfg || provAutoRefreshing || provManualRefreshing) return;
     if (!provRefreshIntervalMin || provRefreshIntervalMin <= 0) return;
-    const staleMs = provRefreshIntervalMin * 1000;
+    const isBootOrWake = reason === "system_wake" || reason === "startup";
+    const staleMs = isBootOrWake ? Math.min(15000, provRefreshIntervalMin * 1000) : (provRefreshIntervalMin * 1000);
     if (provLastRefreshAt === 0 || (Date.now() - provLastRefreshAt) >= staleMs) {
-      provAutoRefreshAll(reason === "system_wake" ? "system_wake" : "wake");
+      provAutoRefreshAll(reason === "system_wake" ? "system_wake" : (reason === "startup" ? "startup" : "wake"));
     }
   };
 

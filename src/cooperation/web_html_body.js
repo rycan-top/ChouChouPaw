@@ -1030,11 +1030,11 @@ flowchart LR
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">答完自动跑测试校验</div>
-              <div class="settings-row-desc">识别到编码任务且有代码改动时，回复结束后自动运行项目校验命令，失败时自动排队修复。</div>
+              <div class="settings-row-desc">默认关闭；开启后，识别到编码任务且有代码改动时，回复结束自动运行校验命令并在失败时插入自动修复任务。</div>
             </div>
             <div class="settings-row-actions">
               <label class="hig-switch" aria-label="答完自动跑测试校验">
-                <input id="chkAutoVerifyGate" type="checkbox" checked />
+                <input id="chkAutoVerifyGate" type="checkbox" />
                 <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
               </label>
             </div>

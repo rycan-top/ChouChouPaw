@@ -3238,9 +3238,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     autoDrainTurboMode = false;
     try {
       const pendingItems = (state.queue || []).filter((x) => x.status === "pending");
-      const verifyPendingItems = (state.queue || []).filter(
-        (x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending",
-      );
+      const autoVerifyOn = window.__QUEUE_AUTOMATION_SETTINGS__?.auto_verify_gate === true;
+      const verifyPendingItems = autoVerifyOn
+        ? (state.queue || []).filter((x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending")
+        : [];
       // Circuit-break: a session with a blocked Verify Gate item stays
       // paused until the user clears finished items (清理已完).
       const blockedSessions = new Set(
@@ -3321,7 +3322,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const matchingVerify = verifyPendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
         if (!matching.length && !matchingVerify.length) continue;
         if (blockedSessions.has(sKey) && !matchingVerify.length) continue;
-        if (matching.length && matching[0].is_paused && !matchingVerify.length) continue;
+        if (matching.length && matching[0].is_paused) continue;
 
         const st = getOrCreateDrainState(sKey);
         if (st.nextCheckAt && now < st.nextCheckAt) continue;
@@ -5556,8 +5557,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
-    async function stopVoiceInput() {
-      if (!voiceListening && !voiceStarting) return;
+    async function stopVoiceInput({ force = false } = {}) {
+      if (!force && !voiceListening && !voiceStarting) return;
       if (hasMacNativeSpeech()) {
         window.webkit.messageHandlers.speechBridge.postMessage({ action: "stop" });
       } else if (voiceBackendMode === "win_http") {
@@ -5568,11 +5569,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     window.__gcStopVoiceInputIfActive = () => {
-      if (voiceListening) {
+      if (voiceListening || voiceStarting) {
+        stopVoiceInput({ force: true });
         voiceSpan = null;
         setMicVisualState(false);
         hideVoiceNotice();
-        stopVoiceInput();
       }
     };
 

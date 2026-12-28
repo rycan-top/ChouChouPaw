@@ -1757,6 +1757,8 @@
     "本地语音转文字（不上传录音）· 兜底快捷键：Mac 连按两下 Fn / Windows Win+H": "Local speech-to-text (no audio uploaded) · Fallback: Mac double-tap Fn / Windows Win+H",
     "点击结束本地语音识别（静音也会自动结束）": "Click to stop local speech recognition (auto-stops on silence)",
     "正在本地识别（不上传录音）· 静音自动结束，说完可编辑后手动发送": "Listening locally (no audio uploaded) · Auto-stops on silence; edit before sending",
+    "默认关闭；开启后，识别到编码任务且有代码改动时，回复结束自动运行校验命令并在失败时插入自动修复任务。": "Off by default; when enabled, automatically runs project checks after coding replies with code changes and queues a fix task on failure.",
+    "已过重置 · 待同步": "Reset passed · Sync pending",
     "通道已关": "Channel Off",
     "非官方通道未开启": "Unofficial channel off",
     "非官方通道已关闭，已保留上次同步数据。": "Unofficial channel disabled; last synced data preserved.",

@@ -605,7 +605,10 @@ export const CLIENT_SCRIPT_PART = `(() => {
       document.getElementById("navMoreBtn")?.classList.toggle("active", Boolean(btn.closest("#navSecondaryTabs")));
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
-      if (btn.dataset.tab === "quota") refreshQuotaPill(false);
+      if (btn.dataset.tab === "quota") {
+        refreshQuotaPill(false);
+        try { window.__gcOnPanelWake?.("tab_quota"); } catch {}
+      }
       if (btn.dataset.tab === "news" && window.__NEWS_ENABLED__ !== false) window.__COOPERATION_NEWS__?.refreshNewsTab?.(false);
       if (btn.dataset.tab === "preview") renderMarkdownPreview();
       if (btn.dataset.tab === "queue") refreshDispatchStatusIndicator();

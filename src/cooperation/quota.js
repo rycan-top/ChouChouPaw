@@ -1167,6 +1167,71 @@ function formatShortCalibratedTime(iso) {
   }
 }
 
+export function resolveResetLabelToIso(label, anchorIso = "", { maxWindowHours = 0 } = {}) {
+  const raw = String(label || "").trim();
+  if (!raw) return "";
+  const parsedAnchor = anchorIso ? Date.parse(String(anchorIso)) : NaN;
+  const anchorMs = Number.isFinite(parsedAnchor) ? parsedAnchor : Date.now();
+  const anchor = new Date(anchorMs);
+
+  // 1) "HH:MM" (e.g. "06:58", "22:58") — anchor strictly to synced_at so expired snapshots never roll +24h into tomorrow
+  const hm = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (hm) {
+    const hh = Number(hm[1]);
+    const mi = Number(hm[2]);
+    if (hh >= 0 && hh <= 23 && mi >= 0 && mi <= 59) {
+      const sameDay = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), hh, mi, 0, 0);
+      let targetMs = sameDay.getTime();
+      if (targetMs <= anchorMs) {
+        // If within 15m clock skew behind anchor on a short window, keep same-day timestamp (already at/past reset)
+        if (!(maxWindowHours > 0 && (anchorMs - targetMs) <= 15 * 60 * 1000)) {
+          sameDay.setDate(sameDay.getDate() + 1);
+          targetMs = sameDay.getTime();
+        }
+      }
+      return new Date(targetMs).toISOString();
+    }
+  }
+
+  // 2) "Dec 30 at 18:58" or "Dec 30, 18:58"
+  const enMon = raw.match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})(?:\s*(?:at|,)\s*(\d{1,2}):(\d{2}))?/i);
+  if (enMon) {
+    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const mon = months[enMon[1].slice(0, 3).toLowerCase()];
+    const day = Number(enMon[2]);
+    const hh = enMon[3] !== undefined ? Number(enMon[3]) : 0;
+    const mi = enMon[4] !== undefined ? Number(enMon[4]) : 0;
+    let yr = anchor.getFullYear();
+    let target = new Date(yr, mon, day, hh, mi, 0, 0);
+    if (target.getTime() < anchorMs - 12 * 3600 * 1000) {
+      target = new Date(yr + 1, mon, day, hh, mi, 0, 0);
+    }
+    return target.toISOString();
+  }
+
+  // 3) "12月30日 18:58" / "12月30日"
+  const zhDate = raw.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?:\s*(\d{1,2}):(\d{2}))?/);
+  if (zhDate) {
+    const mon = Number(zhDate[1]) - 1;
+    const day = Number(zhDate[2]);
+    const hh = zhDate[3] !== undefined ? Number(zhDate[3]) : 0;
+    const mi = zhDate[4] !== undefined ? Number(zhDate[4]) : 0;
+    let yr = anchor.getFullYear();
+    let target = new Date(yr, mon, day, hh, mi, 0, 0);
+    if (target.getTime() < anchorMs - 12 * 3600 * 1000) {
+      target = new Date(yr + 1, mon, day, hh, mi, 0, 0);
+    }
+    return target.toISOString();
+  }
+
+  // 4) Direct ISO timestamp
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  return "";
+}
+
 export function saveGeminiAppOfficialQuota({
   current_used_pct,
   current_reset = "",
@@ -1215,15 +1280,30 @@ export function saveGeminiAppOfficialQuota({
     ai_credits_remaining !== null && ai_credits_remaining !== undefined && Number.isFinite(Number(ai_credits_remaining))
       ? Math.max(0, Math.round(Number(ai_credits_remaining)))
       : null;
+  const syncedAt = new Date().toISOString();
+  const currentResetStr = String(current_reset || formatResetFromVoyager(daily) || "").trim();
+  const weeklyResetStr = String(weekly_reset || formatResetFromVoyager(weekly) || "").trim();
+  const dailyEpochMs = Number.isFinite(Number(daily?.resetEpoch)) && Number(daily?.resetEpoch) > 1_600_000_000
+    ? Number(daily.resetEpoch) * 1000
+    : NaN;
+  const weeklyEpochMs = Number.isFinite(Number(weekly?.resetEpoch)) && Number(weekly?.resetEpoch) > 1_600_000_000
+    ? Number(weekly.resetEpoch) * 1000
+    : NaN;
   const payload = {
     current_used_pct: curUsed,
-    current_reset: String(current_reset || formatResetFromVoyager(daily) || "").trim(),
+    current_reset: currentResetStr,
+    current_reset_at: Number.isFinite(dailyEpochMs)
+      ? new Date(dailyEpochMs).toISOString()
+      : resolveResetLabelToIso(currentResetStr, syncedAt, { maxWindowHours: 5 }),
     weekly_used_pct: wkUsed,
-    weekly_reset: String(weekly_reset || formatResetFromVoyager(weekly) || "").trim(),
+    weekly_reset: weeklyResetStr,
+    weekly_reset_at: Number.isFinite(weeklyEpochMs)
+      ? new Date(weeklyEpochMs).toISOString()
+      : resolveResetLabelToIso(weeklyResetStr, syncedAt, { maxWindowHours: 168 }),
     ai_credits_remaining: parsedCredits,
     updated_label: String(updated_label || "").trim(),
     source: String(source || (daily || weekly ? "voyager_bridge" : "gemini_app_ax")).trim(),
-    synced_at: new Date().toISOString(),
+    synced_at: syncedAt,
   };
   const store = loadAccountsStore();
   const targetId = resolveTargetAccountId(store, account_id, "gemini_app");
@@ -1658,12 +1738,18 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
         ? Math.max(0, Math.round((100 - officialGem.current_used_pct) * 10) / 10)
         : null,
     current_reset: hasOfficialGem ? (officialGem.current_reset || "") : "",
+    current_reset_at: hasOfficialGem
+      ? (officialGem.current_reset_at || resolveResetLabelToIso(officialGem.current_reset || "", officialGem.synced_at || "", { maxWindowHours: 5 }))
+      : "",
     weekly_used_pct: hasOfficialGem ? officialGem.weekly_used_pct : null,
     weekly_remaining_pct:
       hasOfficialGem && officialGem.weekly_used_pct !== null
         ? Math.max(0, Math.round((100 - officialGem.weekly_used_pct) * 10) / 10)
         : null,
     weekly_reset: hasOfficialGem ? (officialGem.weekly_reset || "") : "",
+    weekly_reset_at: hasOfficialGem
+      ? (officialGem.weekly_reset_at || resolveResetLabelToIso(officialGem.weekly_reset || "", officialGem.synced_at || "", { maxWindowHours: 168 }))
+      : "",
     ai_credits_remaining:
       hasOfficialGem && officialGem.ai_credits_remaining !== null && officialGem.ai_credits_remaining !== undefined
         ? Number(officialGem.ai_credits_remaining)
@@ -1671,6 +1757,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     updated_label: hasOfficialGem ? (officialGem.updated_label || "") : "",
     official_source: hasOfficialGem ? (officialGem.source || "gemini_app_ax") : "",
     official_synced_at: hasOfficialGem ? (officialGem.synced_at || "") : "",
+    synced_at: hasOfficialGem ? (officialGem.synced_at || "") : "",
     turns_5h: geminiStats.turns_5h,
     turns_today: usedToday,
     turns_24h: geminiStats.turns_24h,

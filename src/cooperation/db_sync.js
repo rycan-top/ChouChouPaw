@@ -393,9 +393,10 @@ export function getAllSettings() {
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",
-    // Queue automation: auto-write HANDOFF, silent Verify Gate & Gemini.app auto-delivery default ON.
+    // Queue automation: auto-write HANDOFF & Gemini.app auto-delivery default ON;
+    // Verify Gate auto-test + auto-fix queue injection defaults OFF (explicit opt-in to avoid uninvited queue tasks).
     auto_write_handoff: map.auto_write_handoff !== "0",
-    auto_verify_gate: map.auto_verify_gate !== "0",
+    auto_verify_gate: map.auto_verify_gate === "1",
     auto_deliver_gemini_app: map.auto_deliver_gemini_app !== "0",
     queue_auto_forward: isQueueAutoForwardOn((k, d) => (map[k] !== undefined ? map[k] : d)),
     gemini_app_installed: isGeminiAppInstalled(),

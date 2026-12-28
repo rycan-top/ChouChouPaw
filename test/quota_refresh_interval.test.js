@@ -445,4 +445,44 @@ const SAMPLE_PROVIDERS = [
   assert.ok(SETTINGS_SCRIPT.includes("restartQuotaPillPollTimer"), "web_client_settings.js must drive top quota poll timer from configured interval");
 }
 
+// 7. Gemini App 5h reset time anchored to synced_at + expired guard (never rolls +24h to 20+ hours) & boot auto-refresh
+{
+  const { resolveResetLabelToIso } = await import("../src/cooperation/quota.js");
+  // Simulate local 02:56 sync with reset label "06:58" -> must anchor to 06:58 SAME day (~4h02m after sync)
+  const syncLocal = new Date(2026, 11, 28, 2, 56, 0, 0);
+  const resolvedIso = resolveResetLabelToIso("06:58", syncLocal.toISOString(), { maxWindowHours: 5 });
+  assert.ok(resolvedIso, "resolveResetLabelToIso must resolve HH:MM");
+  const expectedLocal = new Date(2026, 11, 28, 6, 58, 0, 0);
+  assert.equal(Date.parse(resolvedIso), expectedLocal.getTime(), "06:58 synced at 02:56 must resolve to same-day 06:58");
+
+  // Later at 10:25 local (past 06:58), provCountdownText must report expired instead of rolling +24h to "20小时33分钟后重置"
+  const ten25Local = new Date(2026, 11, 28, 10, 25, 0, 0).getTime();
+  const h = createProvidersHarness({
+    initialNow: ten25Local,
+    initialStorage: { gc_quota_refresh_sec: "180" },
+    initialProviders: [],
+  });
+  await h.flushMicrotasks();
+  const expiredByIso = h.window.__gcProvCountdownText(resolvedIso, "06:58", "后重置", { syncedAt: syncLocal.toISOString(), maxWindowHours: 5 });
+  assert.equal(expiredByIso, "已过重置 · 待同步", "Expired 5h resetAt must show 已过重置 · 待同步");
+
+  const expiredByLabel = h.window.__gcProvCountdownText("", "06:58", "后重置", { syncedAt: syncLocal.toISOString(), maxWindowHours: 5 });
+  assert.equal(expiredByLabel, "已过重置 · 待同步", "Expired 5h HH:MM anchored to syncedAt must never roll +24h");
+
+  // Even without syncedAt, a 5h window whose HH:MM rolls +24h (>6h away) must be guarded as expired
+  const expiredNoAnchor = h.window.__gcProvCountdownText("", "06:58", "后重置", { maxWindowHours: 5 });
+  assert.equal(expiredNoAnchor, "已过重置 · 待同步", "5h window without anchor must never display 20+ hours remaining");
+
+  // Valid future 5h window (e.g. 13:55 from 10:25 = 3h30m) displays accurate countdown
+  const validFuture = h.window.__gcProvCountdownText("", "13:55", "后重置", { syncedAt: new Date(ten25Local).toISOString(), maxWindowHours: 5 });
+  assert.equal(validFuture, "3小时30分钟后重置", "Valid future 5h reset renders accurate countdown");
+
+  // Startup boot auto-refresh hooks exist in Swift & settings
+  const menubarSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/menubar.swift"), "utf8");
+  const webDelSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/web_delegates.swift"), "utf8");
+  assert.ok(menubarSrc.includes("for bootDelay in [5.0, 32.0]"), "menubar.swift schedules early boot passive Gemini quota read");
+  assert.ok(webDelSrc.includes('notifyWebPanelWake(reason: "startup")'), "web_delegates.swift notifies web panel on startup load finish");
+  assert.ok(SETTINGS_SCRIPT.includes("maybeAutoSyncGeminiAppIfStale"), "web_client_settings.js auto-syncs stale Gemini App quota on boot/wake");
+}
+
 console.log("quota_refresh_interval.test.js passed");

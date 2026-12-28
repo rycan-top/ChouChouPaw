@@ -323,10 +323,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     testAlert: sendTestQuotaAlert,
   };
 
-  // Queue automation toggles: auto-deliver, write-handoff & silent verify gate default ON.
+  // Queue automation toggles: auto-deliver & write-handoff default ON; auto Verify Gate defaults OFF (opt-in).
   const QUEUE_AUTO_TOGGLES = [
     ["chkAutoDeliverGeminiApp", "queue_auto_forward", "入队自动转发", true],
-    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动跑测试校验", true],
+    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动跑测试校验", false],
     ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度", true],
   ];
   function applyQueueAutomationSettingsUi(settings) {
@@ -342,7 +342,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       research_default_target: settings.research_default_target || "auto",
       gemini_app_installed: settings.gemini_app_installed !== false,
       auto_write_handoff: settings.auto_write_handoff !== false,
-      auto_verify_gate: settings.auto_verify_gate !== false,
+      auto_verify_gate: settings.auto_verify_gate === true,
       verify_max_retries: Number(settings.verify_max_retries ?? 3),
     };
     const master = document.getElementById("chkQueueAutoMaster");
@@ -5092,31 +5092,62 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   if (!hydrateQuotaFromLocalCache()) {
     setTimeout(revealQuotaProvidersRoot, 2500);
   }
-  refreshQuotaPill();
+  let lastAutoGeminiAppSyncAt = 0;
+  function maybeAutoSyncGeminiAppIfStale(reason = "wake") {
+    if (!window.webkit?.messageHandlers?.syncGeminiAppQuota) return;
+    if (state?.settings?.quota_refresh_enabled === false) return;
+    const now = Date.now();
+    if ((now - lastAutoGeminiAppSyncAt) < 90_000) return;
+    const gem = latestQuotaData?.gemini_app;
+    if (!gem) return;
+    const syncedIso = gem.official_synced_at || gem.synced_at || "";
+    const syncedMs = syncedIso ? Date.parse(syncedIso) : NaN;
+    const ageMs = Number.isFinite(syncedMs) ? Math.max(0, now - syncedMs) : Infinity;
+    const resetAtMs = gem.current_reset_at ? Date.parse(gem.current_reset_at) : NaN;
+    const resetPassed = Number.isFinite(resetAtMs) && now >= resetAtMs;
+    const staleThresholdMs = (reason === "startup" || reason === "system_wake") ? 60_000 : 180_000;
+    if (resetPassed || ageMs >= staleThresholdMs) {
+      lastAutoGeminiAppSyncAt = now;
+      if (typeof window.__gcSyncGeminiAppQuotaNow === "function") {
+        window.__gcSyncGeminiAppQuotaNow({ silentOnly: true, quiet: true }).catch?.(() => {});
+      }
+    }
+  }
+  const startupAutoRefreshOn = (() => {
+    try { return localStorage.getItem("gc_quota_refresh_sec") !== "0"; } catch { return true; }
+  })();
+  refreshQuotaPill(startupAutoRefreshOn).then(() => {
+    if (startupAutoRefreshOn) maybeAutoSyncGeminiAppIfStale("startup");
+  }).catch(() => {});
   setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 1200);
   document.querySelector('.tab-btn[data-tab="conversations"]')?.addEventListener("click", () => {
     getDispatchBusyState({ includeSidebar: true }).catch(() => {});
   });
-  // Unified wake/reopen fast quota refresh (called by native shell on system wake/panel show/focus and browser visibility/focus)
+  // Unified wake/reopen fast quota refresh (called by native shell on system wake/startup/panel show/focus and browser visibility/focus)
   let lastPanelWakeHandledAt = 0;
   window.__gcOnPanelWake = (reason = "wake") => {
-    if (document.hidden && reason !== "system_wake") return;
+    const isSystemOrBoot = reason === "system_wake" || reason === "startup";
+    if (document.hidden && !isSystemOrBoot) return;
     const now = Date.now();
-    if (reason !== "system_wake" && (now - lastPanelWakeHandledAt) < 1500) return;
+    if (!isSystemOrBoot && reason !== "tab_quota" && (now - lastPanelWakeHandledAt) < 1500) return;
     lastPanelWakeHandledAt = now;
     try { window.__gcOnPageWakeCheckUpdates?.(); } catch {}
     const isQuotaActive = Boolean(document.getElementById("view-quota")?.classList.contains("active"));
-    if (!isQuotaActive && reason !== "system_wake") return;
+    if (!isQuotaActive && !isSystemOrBoot && reason !== "tab_quota") return;
     const refreshEnabled = state?.settings?.quota_refresh_enabled !== false;
     const cfgSec = (() => {
       const n = Math.round(Number(state?.settings?.quota_refresh_interval_sec));
       return Number.isFinite(n) && n >= 30 && n <= 3600 ? n : 180;
     })();
     if (refreshEnabled) {
-      const staleMs = reason === "system_wake" ? Math.min(15000, cfgSec * 1000) : (cfgSec * 1000);
+      const staleMs = isSystemOrBoot ? Math.min(15000, cfgSec * 1000) : (cfgSec * 1000);
       if (lastQuotaPillRefreshAt === 0 || (now - lastQuotaPillRefreshAt) >= staleMs) {
-        refreshQuotaPill(false);
+        refreshQuotaPill(isSystemOrBoot).then(() => {
+          maybeAutoSyncGeminiAppIfStale(reason);
+        }).catch(() => {});
         window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(false)?.catch?.(() => {});
+      } else {
+        maybeAutoSyncGeminiAppIfStale(reason);
       }
       try { window.__gcProvOnWake?.(reason); } catch {}
     }

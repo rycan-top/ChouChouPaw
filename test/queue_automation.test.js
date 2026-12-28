@@ -234,13 +234,22 @@ async function reqJson(method, pathname, body = undefined) {
 }
 
 try {
-  // Settings defaults: silent Verify Gate & auto-write HANDOFF default ON;
-  // auto RepoMap/HANDOFF prompt chip injection has been removed.
+  // Settings defaults: auto-write HANDOFF defaults ON; auto Verify Gate defaults OFF (opt-in)
+  // so it never silently injects auto-fix tasks into the user's queue unless explicitly enabled.
   let r = await reqJson("GET", "/api/cooperation/settings");
-  assert.equal(r.data.auto_verify_gate, true, "auto Verify Gate defaults on");
+  assert.equal(r.data.auto_verify_gate, false, "auto Verify Gate defaults off (opt-in)");
   assert.equal(r.data.auto_write_handoff, true, "auto write HANDOFF defaults on");
 
-  // Coding task: no auto chips injected into user Q&A, while Verify Gate infers silently
+  // Default OFF: coding task is NOT auto-bound to Verify Gate
+  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
+    session_key: "sess_auto_0", is_new_session: true,
+    text: "帮我实现队列自动化功能",
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.verify, null, "default off: coding task is not auto-bound to Verify Gate");
+
+  // Opt-in ON: coding task infers Verify Gate silently while no auto chips are injected
+  await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: true });
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
     session_key: "sess_auto_1", is_new_session: true,
     text: "帮我实现队列自动化功能",

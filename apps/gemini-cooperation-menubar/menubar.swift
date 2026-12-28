@@ -580,6 +580,15 @@ extension AppDelegate {
                 self.maybePassiveReadGeminiQuota()
             }
         }
+        // Early boot passive quota reads (5s + 32s retry in case Gemini.app starts slightly after login)
+        for bootDelay in [5.0, 32.0] {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + bootDelay) { [weak self] in
+                guard let self, !self.isTerminatingApp else { return }
+                self.monitorQueue.async {
+                    self.maybePassiveReadGeminiQuota()
+                }
+            }
+        }
     }
 
     private static let persistedTurnsDefaultsKey = "longSessionTurnRecordsV1"
@@ -1125,7 +1134,7 @@ extension AppDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.isTerminatingApp, self.serverReadyLoaded else { return }
             let now = CFAbsoluteTimeGetCurrent()
-            if reason != "system_wake" && (now - self.lastPanelWakeNotifyTime) < 1.5 { return }
+            if reason != "system_wake" && reason != "startup" && (now - self.lastPanelWakeNotifyTime) < 1.5 { return }
             self.lastPanelWakeNotifyTime = now
             let safeReason = reason.replacingOccurrences(of: "\"", with: "")
             let js = "window.__gcOnPanelWake && window.__gcOnPanelWake(\"\(safeReason)\");"
