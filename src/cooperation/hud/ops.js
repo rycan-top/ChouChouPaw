@@ -1379,7 +1379,15 @@
     renderResearchTriggerGuide();
   }
 
-  let researchSetupOpen = false;
+  const RJ_SETUP_OPEN_KEY = "gc_rj_setup_open";
+  let researchSetupOpen = (() => {
+    try {
+      const saved = localStorage.getItem(RJ_SETUP_OPEN_KEY);
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  })();
 
   function buildResearchGuideContentHtml(a, { includeChannelBtn = false, compactInline = false } = {}) {
     const needsWebExt = a.effTarget === "gemini_web" && !a.wb.online;
@@ -1398,28 +1406,45 @@
               '<span class="rj-compact-meta">不占原 AI 额度 · 自动写入 RESEARCH_NOTE.md</span>' +
             '</div>' +
             '<div class="rj-compact-acts">' +
-              '<button type="button" class="btn xs primary" data-rj-guide-copy="prompt">复制委派话术</button>' +
               channelBtnHtml +
               webExtBtnHtml +
-              '<button type="button" class="btn xs ghost rj-setup-toggle' + (researchSetupOpen ? ' is-open' : '') + '" data-rj-toggle-setup="1" aria-expanded="' + (researchSetupOpen ? 'true' : 'false') + '">首次接入 ' + (researchSetupOpen ? '▴' : '▾') + '</button>' +
             '</div>' +
           '</div>' +
-          '<button type="button" class="rj-compact-prompt" data-rj-guide-copy="prompt" title="点击复制委派话术">' +
-            '<span class="rj-compact-prompt-tag">委派话术</span>' +
-            '<span class="rj-compact-prompt-text">' + esc(a.samplePrompt) + '</span>' +
-          '</button>' +
-          (researchSetupOpen
-            ? '<div class="rj-compact-setup">' +
-                '<div class="rj-compact-setup-row">' +
-                  '<code class="rj-col-code" title="' + esc(a.localMcpUrl) + '">' + esc(a.localMcpUrl) + '</code>' +
-                  '<div class="rj-compact-setup-acts">' +
-                    '<button type="button" class="btn xs" data-rj-guide-copy="url">复制地址</button>' +
-                    '<button type="button" class="btn xs" data-rj-guide-copy="json">复制配置</button>' +
+          '<div class="rj-compact-step is-setup' + (researchSetupOpen ? ' is-open' : '') + '">' +
+            '<button type="button" class="rj-compact-step-head is-clickable" data-rj-toggle-setup="1" aria-expanded="' + (researchSetupOpen ? 'true' : 'false') + '">' +
+              '<span class="rj-compact-step-label">' +
+                '<span class="rj-compact-step-num is-accent" aria-hidden="true">1</span>' +
+                '<strong class="rj-compact-step-title">首次接入</strong>' +
+                '<span class="rj-compact-step-pill">只需一次</span>' +
+              '</span>' +
+              '<span class="rj-setup-toggle-pill">' + (researchSetupOpen ? '收起 ▴' : '展开配置 ▾') + '</span>' +
+            '</button>' +
+            (researchSetupOpen
+              ? '<div class="rj-compact-setup">' +
+                  '<div class="rj-compact-setup-row">' +
+                    '<code class="rj-col-code" title="' + esc(a.localMcpUrl) + '">' + esc(a.localMcpUrl) + '</code>' +
+                    '<div class="rj-compact-setup-acts">' +
+                      '<button type="button" class="btn xs" data-rj-guide-copy="url">复制地址</button>' +
+                      '<button type="button" class="btn xs" data-rj-guide-copy="json">复制配置</button>' +
+                    '</div>' +
                   '</div>' +
-                '</div>' +
-                '<div class="rj-col-desc">只需一次：粘贴到 Claude Code / Cursor / Antigravity 的 MCP 配置文件即可。</div>' +
-              '</div>'
-            : '') +
+                  '<div class="rj-col-desc">粘贴到 Claude Code / Cursor / Antigravity 等工具的 MCP 配置文件即可。</div>' +
+                '</div>'
+              : '') +
+          '</div>' +
+          '<div class="rj-compact-step is-usage">' +
+            '<div class="rj-compact-step-head">' +
+              '<span class="rj-compact-step-label">' +
+                '<span class="rj-compact-step-num" aria-hidden="true">2</span>' +
+                '<strong class="rj-compact-step-title">委派使用</strong>' +
+                '<span class="rj-compact-step-sub">发给其他 AI 即可触发</span>' +
+              '</span>' +
+              '<button type="button" class="btn xs primary" data-rj-guide-copy="prompt">复制委派话术</button>' +
+            '</div>' +
+            '<button type="button" class="rj-compact-prompt" data-rj-guide-copy="prompt" title="点击复制委派话术">' +
+              '<span class="rj-compact-prompt-text">' + esc(a.samplePrompt) + '</span>' +
+            '</button>' +
+          '</div>' +
         '</div>'
       );
     }
@@ -1434,7 +1459,7 @@
           '<span class="rj-all-step-sub">只需一次</span>' +
         '</div>' +
         '<code class="rj-col-code" title="' + esc(a.localMcpUrl) + '">' + esc(a.localMcpUrl) + '</code>' +
-        '<div class="rj-col-desc">粘进 Claude Code / Cursor / Antigravity 的 MCP 配置文件即可。</div>' +
+        '<div class="rj-col-desc">粘进 Claude Code / Cursor / Antigravity 等工具的 MCP 配置文件即可。</div>' +
         '<div class="rj-col-foot">' +
           '<button type="button" class="btn xs" data-rj-guide-copy="url">复制地址</button>' +
           '<button type="button" class="btn xs" data-rj-guide-copy="json">复制配置</button>' +
@@ -1497,6 +1522,7 @@
         const target = ev.target instanceof Element ? ev.target : null;
         if (target?.closest("[data-rj-toggle-setup]")) {
           researchSetupOpen = !researchSetupOpen;
+          try { localStorage.setItem(RJ_SETUP_OPEN_KEY, researchSetupOpen ? "1" : "0"); } catch {}
           renderResearchSettings();
           return;
         }

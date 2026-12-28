@@ -604,12 +604,17 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   }
 
   if (pathname === "/api/cooperation/events" && req.method === "GET") {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    req.socket?.setTimeout?.(0);
+    req.socket?.setKeepAlive?.(true, 15_000);
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     });
-    res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, boot_id: `${process.pid}` })}\n\n`);
     const isNativeClient = url?.searchParams?.get("native") === "1";
     sseClients.add(res);
     if (isNativeClient) nativeSseClients.add(res);

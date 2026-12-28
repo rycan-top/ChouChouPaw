@@ -480,13 +480,42 @@ export const CLIENT_SCRIPT_PART = `(() => {
     } catch {}
   }
 
+  function isTransientFetchError(err) {
+    if (!err || err.name === "AbortError") return false;
+    const msg = String(err.message || err || "").toLowerCase();
+    return (
+      msg.includes("load failed") ||
+      msg.includes("failed to fetch") ||
+      msg.includes("networkerror") ||
+      msg.includes("network request failed") ||
+      msg.includes("connection reset")
+    );
+  }
+
   async function api(url, opts = {}) {
     const headers = { ...(opts.headers || {}) };
     headers["X-Cooperation-Token"] = TOKEN;
-    if (opts.method && opts.method !== "GET") {
+    const method = String(opts.method || "GET").toUpperCase();
+    if (method !== "GET") {
       if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     }
-    const res = await fetch(url, { ...opts, headers });
+    const maxAttempts = method === "GET" ? 2 : 1;
+    let res;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        res = await fetch(url, { ...opts, headers });
+        break;
+      } catch (err) {
+        if (attempt < maxAttempts && isTransientFetchError(err)) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        if (isTransientFetchError(err)) {
+          throw new Error("本地服务连接中断，请稍后重试");
+        }
+        throw err;
+      }
+    }
     const data = await res.json().catch(() => ({}));
     if (res.status === 403 && data.code === "TOKEN_MISMATCH") {
       toast("服务已重启，正在自动刷新页面恢复连接...");

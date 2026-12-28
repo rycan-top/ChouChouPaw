@@ -8436,6 +8436,97 @@ select.app-select-native {
   gap: 6px;
   flex-wrap: wrap;
 }
+.rj-compact-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2, var(--bg-soft));
+}
+.rj-compact-step.is-setup {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel-2, var(--bg-soft)));
+}
+.rj-compact-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+button.rj-compact-step-head.is-clickable {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rj-compact-step-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.rj-compact-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  background: var(--text);
+  color: var(--panel-solid, #ffffff);
+}
+.rj-compact-step-num.is-accent {
+  background: var(--accent);
+  color: #ffffff;
+}
+.rj-compact-step-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.rj-compact-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.rj-compact-step-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rj-setup-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: var(--panel-solid, var(--panel));
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+button.rj-compact-step-head.is-clickable:hover .rj-setup-toggle-pill {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel-solid, var(--panel)));
+}
 .rj-compact-prompt {
   display: flex;
   align-items: baseline;
@@ -8443,16 +8534,16 @@ select.app-select-native {
   width: 100%;
   text-align: left;
   padding: 7px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--panel-2, var(--bg-soft));
+  background: var(--panel-solid, var(--panel));
   color: var(--text);
   cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
 }
 .rj-compact-prompt:hover {
   border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--accent) 4%, var(--panel-2, var(--bg-soft)));
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel-solid, var(--panel)));
 }
 .rj-compact-prompt:active {
   transform: scale(0.995);
@@ -8474,8 +8565,6 @@ select.app-select-native {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
 .rj-compact-setup-row {
   display: flex;
@@ -8770,6 +8859,9 @@ dialog.settings-split-dialog[open] {
   padding: 8px 11px;
   border-radius: 8px;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .settings-nav-item:hover {

@@ -714,7 +714,7 @@ flowchart LR
       <button type="button" class="settings-nav-item" data-settings-tab="notify" role="tab" aria-selected="false">通知与提醒</button>
       <button type="button" class="settings-nav-item" data-settings-tab="features" role="tab" aria-selected="false">功能与自动化</button>
       <button type="button" class="settings-nav-item" data-settings-tab="backup" role="tab" aria-selected="false">备份与数据</button>
-      <button type="button" class="settings-nav-item" data-settings-tab="about" role="tab" aria-selected="false">关于与更新</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="about" role="tab" aria-selected="false"><span>关于与更新</span><span id="settingsAboutUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span></button>
     </nav>
     <div class="settings-pane-scroll">
       <div id="syncStatusLine" class="card-meta" style="display:none;padding:2px 4px 10px;">

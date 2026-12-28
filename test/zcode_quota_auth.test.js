@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   readZCodeLocalConfigAuth,
+  readZCodeLocalLogQuota,
   parseZhipuPlanQuota,
   fetchQuota,
 } from "../src/cooperation/providers.js";
@@ -151,6 +152,80 @@ describe("ZCode local config auth & quota integration", () => {
       assert.equal(rec.status, "channel_invalid");
       assert.deepEqual(rec.windows, []);
       assert.ok(rec.statusMessage.includes("加密"));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reads ZCode v2 local log billing/balance & MCP usage when credentials are OS-encrypted", async () => {
+    const home = makeTempHome();
+    try {
+      fs.mkdirSync(path.join(home, ".zcode", "v2", "logs"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".zcode", "v2", "credential-source"), "os\n", "utf8");
+      fs.writeFileSync(
+        path.join(home, ".zcode", "v2", "credentials.json"),
+        JSON.stringify({ zcodejwttoken: "enc:ciphertext-do-not-decrypt" }),
+        "utf8"
+      );
+      const balancePayload = {
+        code: 0,
+        payload: {
+          code: 0,
+          data: {
+            server_time: 1798391926,
+            plans: [{ name: "ZCode Start Plan", status: "active" }],
+            balances: [
+              { show_name: "GLM-5.4", unit_type: "token", total_units: 3000000, used_units: 3000000, remaining_units: 0, period_end: 1798473599 },
+              { show_name: "GLM-5.3-Flash", unit_type: "token", total_units: 5000000, used_units: 1000000, remaining_units: 4000000, period_end: 1798473599 },
+            ],
+          },
+        },
+      };
+      const mcpPayload = {
+        status: 200,
+        body: JSON.stringify({
+          code: 0,
+          data: { server_time: 1798391920, next_refresh_at: 1798473600, level: "lite", total_usage: { used: 120, limit: 1000, remaining: 880 } },
+        }),
+      };
+      fs.writeFileSync(
+        path.join(home, ".zcode", "v2", "logs", "2026-12-28.log"),
+        [
+          `[2026-12-28 01:18:40.219] [info] [usage-stats] 官方 MCP 额度响应 ${JSON.stringify(mcpPayload)}`,
+          `[2026-12-28 01:18:46.189] [info] [coding-plan-availability] billing/balance 请求完成 ${JSON.stringify(balancePayload)}`,
+        ].join("\n"),
+        "utf8"
+      );
+
+      const parsed = readZCodeLocalLogQuota({ homeOverride: home });
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.plan, "ZCode Start Plan");
+      assert.equal(parsed.windows.length, 3);
+      assert.equal(parsed.windows[0].label, "GLM-5.4");
+      assert.equal(parsed.windows[0].usedPct, 100);
+      assert.equal(parsed.windows[1].label, "GLM-5.3-Flash");
+      assert.equal(parsed.windows[1].usedPct, 20);
+      assert.equal(parsed.windows[2].label, "MCP");
+      assert.equal(parsed.windows[2].usedPct, 12);
+
+      const prevEnabled = defaultQuotaEngine.isChannelEnabled("zcode");
+      defaultQuotaEngine.setChannelEnabled("zcode", true);
+      try {
+        const snap = await fetchQuota(
+          { id: "zcode", name: "ZCode", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
+          { id: "zc-log", label: "主账号", authRef: "" },
+          async () => { throw new Error("should not call network when reading local log cache"); },
+          undefined,
+          { homeOverride: home, force: true }
+        );
+        assert.equal(snap.plan, "ZCode Start Plan");
+        assert.equal(snap.windows.length, 3);
+        assert.equal(snap.windows[0].label, "GLM-5.4");
+        assert.equal(snap.windows[0].usedPct, 100);
+        assert.equal(snap.windows[0].usedPercent, 100);
+      } finally {
+        defaultQuotaEngine.setChannelEnabled("zcode", prevEnabled);
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

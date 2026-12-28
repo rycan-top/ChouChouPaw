@@ -566,6 +566,163 @@ export function readZCodeLocalConfigAuth({ homeOverride = "" } = {}) {
   };
 }
 
+/**
+ * Read-only tail parser for ZCode v2 desktop logs (~/.zcode/v2/logs/YYYY-MM-DD.log).
+ * Extracts the latest billing/balance plan buckets and official MCP usage snapshot
+ * without decrypting credentials.json or touching Keychain.
+ */
+export function readZCodeLocalLogQuota({ homeOverride = "" } = {}) {
+  const empty = { ok: false, plan: "", windows: [], syncedAt: "", sourceFile: "" };
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return empty;
+  const h = homeOverride || homeDir();
+  const logsDir = path.join(h, ".zcode", "v2", "logs");
+  if (!fs.existsSync(logsDir)) return empty;
+
+  let logFiles = [];
+  try {
+    logFiles = fs.readdirSync(logsDir)
+      .filter((name) => /\.log$/i.test(name))
+      .sort()
+      .reverse()
+      .slice(0, 3);
+  } catch {
+    return empty;
+  }
+  if (!logFiles.length) return empty;
+
+  const parseLogTs = (line) => {
+    const m = String(line || "").match(/^\[(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]/);
+    if (!m) return "";
+    const d = new Date(`${m[1]}T${m[2]}`);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : "";
+  };
+  const toIsoSec = (sec) => {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    const ms = n > 1e12 ? n : n * 1000;
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : "";
+  };
+
+  let bestPlan = "";
+  let balanceWindows = [];
+  let mcpWindow = null;
+  let syncedAt = "";
+  let sourceFile = "";
+
+  for (const name of logFiles) {
+    const fullPath = path.join(logsDir, name);
+    let tailText = "";
+    try {
+      const st = fs.statSync(fullPath);
+      const maxBytes = 4 * 1024 * 1024;
+      const start = Math.max(0, st.size - maxBytes);
+      const len = st.size - start;
+      if (len <= 0) continue;
+      const buf = Buffer.allocUnsafe(len);
+      const fd = fs.openSync(fullPath, "r");
+      try {
+        fs.readSync(fd, buf, 0, len, start);
+      } finally {
+        fs.closeSync(fd);
+      }
+      tailText = buf.toString("utf8");
+    } catch {
+      continue;
+    }
+
+    const lines = tailText.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (!line) continue;
+
+      if ((!balanceWindows.length || !bestPlan) && line.includes("billing/balance 请求完成")) {
+        const jsonIdx = line.indexOf("{");
+        if (jsonIdx >= 0) {
+          try {
+            const obj = JSON.parse(line.slice(jsonIdx));
+            const data = obj?.payload?.data || {};
+            const plans = Array.isArray(data.plans) ? data.plans : (Array.isArray(obj.plans) ? obj.plans : []);
+            const activePlan = plans.find((p) => p?.status === "active") || plans[0];
+            if (activePlan?.name && !bestPlan) bestPlan = String(activePlan.name).trim();
+            if (!balanceWindows.length) {
+              const balances = Array.isArray(data.balances) ? data.balances : (Array.isArray(obj.balances) ? obj.balances : []);
+              const parsedWins = [];
+              for (const b of balances) {
+                const total = Number(b?.total_units);
+                if (!Number.isFinite(total) || total <= 0) continue;
+                const used = Number.isFinite(Number(b?.used_units)) ? Number(b.used_units) : Math.max(0, total - Number(b?.remaining_units || 0));
+                const usedPct = Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+                const resetAt = toIsoSec(b?.period_end || b?.expires_at);
+                const label = String(b?.show_name || b?.entitlement_id || "ZCode").trim();
+                parsedWins.push({
+                  label,
+                  usedPercent: usedPct,
+                  usedPct,
+                  remainingPct: 100 - usedPct,
+                  used,
+                  limit: total,
+                  unit: String(b?.unit_type || "token"),
+                  ...(resetAt ? { resetAt } : {}),
+                });
+              }
+              if (parsedWins.length) {
+                balanceWindows = parsedWins;
+                if (!syncedAt) syncedAt = parseLogTs(line) || toIsoSec(data.server_time);
+                if (!sourceFile) sourceFile = fullPath;
+              }
+            }
+          } catch {}
+        }
+      }
+
+      if (!mcpWindow && line.includes("官方 MCP 额度响应")) {
+        const jsonIdx = line.indexOf("{");
+        if (jsonIdx >= 0) {
+          try {
+            const obj = JSON.parse(line.slice(jsonIdx));
+            const body = typeof obj?.body === "string" ? JSON.parse(obj.body) : obj?.body;
+            const d = body?.data || {};
+            const tu = d?.total_usage || {};
+            const limit = Number(tu.limit);
+            const used = Number(tu.used || 0);
+            if (Number.isFinite(limit) && limit > 0) {
+              const usedPct = Math.max(0, Math.min(100, Math.round((used / limit) * 100)));
+              const resetAt = toIsoSec(d.next_refresh_at);
+              mcpWindow = {
+                label: "MCP",
+                usedPercent: usedPct,
+                usedPct,
+                remainingPct: 100 - usedPct,
+                used,
+                limit,
+                unit: "次",
+                ...(resetAt ? { resetAt } : {}),
+              };
+              if (!syncedAt) syncedAt = parseLogTs(line) || toIsoSec(d.server_time);
+              if (!sourceFile) sourceFile = fullPath;
+            }
+          } catch {}
+        }
+      }
+
+      if (balanceWindows.length && mcpWindow && bestPlan) break;
+    }
+    if (balanceWindows.length) break;
+  }
+
+  const windows = [...balanceWindows, ...(mcpWindow ? [mcpWindow] : [])];
+  if (!windows.length) return empty;
+  return {
+    ok: true,
+    plan: bestPlan,
+    windows,
+    syncedAt,
+    sourceFile,
+  };
+}
+
 const KNOWN_REGISTERED_APP_BUNDLES = new Set([
   "antigravity.app", "gemini.app", "gemini cooperation.app", "claude.app", "chatgpt.app",
   "codex.app", "cursor.app", "windsurf.app", "trae.app", "kiro.app", "zed.app", "muse.app",
@@ -1445,6 +1602,25 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ],
     },
     {
+      id: "muse",
+      name: "Muse",
+      adapter: "muse_app",
+      baseUrl: "",
+      quotaMode: "本机 Muse.app 周额度同步",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ...(isWin
+          ? [
+              ["Muse.exe", pathExists(winAppPath("Muse", "Muse.exe"))],
+              ["AppData/Muse", pathExists(path.join(appData, "Muse")) || pathExists(path.join(localAppData, "Muse"))],
+            ]
+          : [
+              ["Muse.app", pathExists(appPath("Muse.app")) || pathExists(path.join(home, "Applications", "Muse.app"))],
+              ["Application Support/Muse", pathExists(path.join(home, "Library", "Application Support", "Muse")) || pathExists(path.join(home, "Library", "Application Support", "com.meta.muse"))],
+            ]),
+      ],
+    },
+    {
       id: "muse-code",
       name: "Muse Code",
       adapter: "local_auto",
@@ -1486,21 +1662,13 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "zhipu",
       name: "智谱 GLM",
-      agentId: "zcode",
       adapter: "balance_api",
       baseUrl: "https://open.bigmodel.cn",
-      quotaMode: "Coding Plan 5h/7天窗口 + ZCode 识别",
+      quotaMode: "Coding Plan 5h/7天窗口 + API 余额",
       checks: isHermetic ? [] : [
-        ...(isWin
-          ? [["ZCode.exe", pathExists(winAppPath("ZCode", "ZCode.exe"))]]
-          : [
-              ["ZCode.app", pathExists(appPath("ZCode.app")) || pathExists(path.join(home, "Applications", "ZCode.app"))],
-              ["Application Support/ZCode", pathExists(path.join(home, "Library", "Application Support", "ZCode"))],
-            ]),
-        ["~/.zcode", pathExists(path.join(home, ".zcode"))],
         ["~/.zhipu", pathExists(path.join(home, ".zhipu")) || pathExists(path.join(home, ".glm"))],
         ["ZHIPU_API_KEY", Boolean(env.ZHIPU_API_KEY || env.BIGMODEL_API_KEY || env.GLM_API_KEY)],
-        ["已配 Key", Boolean(keyMap.get("zhipu"))],
+        ["已配 Key", Boolean(keyMap.get("zhipu")) || Boolean(keyMap.get("zhipu-coding"))],
       ],
     },
     {
@@ -1688,7 +1856,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
           : [
               ["WorkBuddy AI.app", pathExists(appPath("WorkBuddy AI.app")) || pathExists(path.join(home, "Applications", "WorkBuddy AI.app"))],
               ["WorkBuddy.app", pathExists(appPath("WorkBuddy.app")) || pathExists(path.join(home, "Applications", "WorkBuddy.app"))],
-              ["Application Support/WorkBuddy", pathExists(path.join(home, "Library", "Application Support", "WorkBuddy AI")) || pathExists(path.join(home, "Library", "Application Support", "WorkBuddy"))],
+              ["Application Support/WorkBuddy", pathExists(path.join(home, "Library", "Application Support", "WorkBuddy AI")) || pathExists(path.join(home, "Library", "Application Support", "com.workbuddy.workbuddy-ai")) || pathExists(path.join(home, "Library", "Application Support", "WorkBuddy")) || pathExists(path.join(home, "Library", "Application Support", "com.tencent.workbuddy.mac"))],
             ]),
         ["~/.workbuddy", pathExists(path.join(home, ".workbuddy"))],
       ],
@@ -1742,11 +1910,11 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
   return specs.map((s) => {
     const sources = checkAny(s.checks);
     const meta = resolveProviderRegionMeta(s);
-    const zcodeMeta = (s.id === "zhipu" || s.id === "zcode" || s.id === "zhipu-coding") && !isHermetic
+    const zcodeMeta = s.id === "zcode" && !isHermetic
       ? detectZCodeLocalMeta({ homeOverride: home, appsDirOverride: appsDir })
       : null;
     const wbLocal = s.id === "workbuddy" && !isHermetic ? readWorkBuddyLocalAuth({ homeOverride: home, envOverride: env }) : null;
-    const extraZcodeSources = (s.id === "zcode" || s.id === "zhipu-coding") && zcodeMeta?.installed
+    const extraZcodeSources = s.id === "zcode" && zcodeMeta?.installed
       ? zcodeMeta.sources.filter((src) => !sources.includes(src))
       : [];
     const mergedSources = extraZcodeSources.length ? [...sources, ...extraZcodeSources] : sources;
@@ -1761,7 +1929,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       baseUrl: s.baseUrl,
       quotaMode: s.quotaMode,
       extra: Boolean(s.extra),
-      detected: mergedSources.length > 0 || Boolean(zcodeMeta?.installed && (s.id === "zcode" || s.id === "zhipu-coding")),
+      detected: mergedSources.length > 0 || Boolean(zcodeMeta?.installed && s.id === "zcode"),
       sources: mergedSources,
       ...(zcodeMeta && zcodeMeta.installed ? { clientMeta: { client: "ZCode", installed: true, loggedIn: zcodeMeta.loggedIn, region: zcodeMeta.region, encrypted: zcodeMeta.encrypted } } : {}),
       ...(wbLocal && (wbLocal.loggedIn || wbLocal.encrypted || wbLocal.token) ? { clientMeta: { client: "WorkBuddy", installed: true, loggedIn: Boolean(wbLocal.loggedIn || wbLocal.token), region: wbLocal.region || "cn", encrypted: Boolean(wbLocal.encrypted), loginMethod: wbLocal.loginMethod || "", accountType: wbLocal.accountType || "" } } : {}),
@@ -2286,7 +2454,7 @@ export function inferWindowSpanMs(label, explicitSpanMs = 0) {
 export function enrichWindowPace(win, nowMs = Date.now()) {
   if (!win || typeof win !== "object") return win;
   const spanMs = inferWindowSpanMs(win.label, win.spanMs);
-  const used = clampPct(win.usedPercent);
+  const used = clampPct(win.usedPercent ?? win.usedPct);
   const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
   const resetMs = win.resetAt ? Date.parse(win.resetAt) : NaN;
   const out = { ...win, usedPercent: used, ...(spanMs > 0 ? { spanMs } : {}) };
@@ -3642,10 +3810,41 @@ export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null }
   const env = envOverride || process.env;
   const h = homeOverride || homeDir({ env });
 
-  // 1) Inspect modern WorkBuddy Desktop auth info (~/.workbuddy/auth/workbuddy-desktop.info)
+  // 1) Inspect modern WorkBuddy Desktop auth info (CN + Global/Intl across macOS & Windows)
   // STRICT BOUNDARY: Read ONLY plaintext non-secret metadata (domain, type, loginMethod, lastLogin, uid suffix).
   // NEVER decrypt $wbEncrypted envelopes, NEVER return or log any token/secret.
-  const desktopInfoPath = path.join(h, ".workbuddy", "auth", "workbuddy-desktop.info");
+  const winAppData = env.APPDATA || path.join(h, "AppData", "Roaming");
+  const infoDirs = [
+    path.join(h, ".workbuddy", "auth"),
+    path.join(h, ".workbuddy-intl", "auth"),
+    path.join(h, "Library", "Application Support", "com.workbuddy.workbuddy-ai", "auth"),
+    path.join(h, "Library", "Application Support", "com.workbuddy.workbuddy-ai"),
+    path.join(h, "Library", "Application Support", "WorkBuddy AI", "auth"),
+    path.join(h, "Library", "Application Support", "WorkBuddy AI"),
+    path.join(h, "Library", "Application Support", "WorkBuddy", "auth"),
+    path.join(h, "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth"),
+    path.join(winAppData, "WorkBuddy AI", "auth"),
+    path.join(winAppData, "com.workbuddy.workbuddy-ai", "auth"),
+    path.join(winAppData, "WorkBuddy", "auth"),
+  ];
+  const desktopInfoPaths = [];
+  const seenInfoPaths = new Set();
+  const pushInfoPath = (p) => {
+    if (!p || seenInfoPaths.has(p)) return;
+    seenInfoPaths.add(p);
+    desktopInfoPaths.push(p);
+  };
+  pushInfoPath(path.join(h, ".workbuddy", "auth", "workbuddy-desktop.info"));
+  for (const dir of infoDirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const entries = fs.readdirSync(dir);
+      for (const name of entries) {
+        if (/\.info$/i.test(name)) pushInfoPath(path.join(dir, name));
+      }
+    } catch {}
+  }
+
   let sawEncrypted = false;
   let encPath = "";
   let metaRegion = "";
@@ -3653,46 +3852,66 @@ export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null }
   let metaLoginMethod = "";
   let metaAccountType = "";
   let metaUidLast4 = "";
-  try {
-    if (fs.existsSync(desktopInfoPath)) {
+  for (const desktopInfoPath of desktopInfoPaths) {
+    try {
+      if (!fs.existsSync(desktopInfoPath)) continue;
       const parsed = JSON.parse(fs.readFileSync(desktopInfoPath, "utf8"));
       const authObj = parsed?.auth && typeof parsed.auth === "object" ? parsed.auth : {};
       const acctObj = parsed?.account && typeof parsed.account === "object" ? parsed.account : {};
-      const domainHint = String(authObj.domain || "").toLowerCase();
-      if (/workbuddy\.ai|intl|global/.test(domainHint)) metaRegion = "intl";
-      else if (/workbuddy\.cn|codebuddy\.cn|cn/.test(domainHint)) metaRegion = "cn";
-      metaLoginMethod = String(acctObj.loginMethod || "").trim().toLowerCase();
-      metaAccountType = String(acctObj.type || "").trim().toLowerCase();
-      const uidStr = String(acctObj.uid || "").trim();
-      if (uidStr.length >= 4) metaUidLast4 = uidStr.slice(-4);
+      const domainHint = String(authObj.domain || authObj.endpoint || authObj.baseUrl || parsed?.domain || "").toLowerCase();
+      const pathIsIntl = /workbuddy-ai|workbuddy ai|workbuddy-intl/i.test(desktopInfoPath);
+      let fileRegion = "";
+      if (/workbuddy\.ai|codebuddy\.ai|intl|global/.test(domainHint)) fileRegion = "intl";
+      else if (/workbuddy\.cn|codebuddy\.cn|cn/.test(domainHint)) fileRegion = "cn";
+      else if (pathIsIntl) fileRegion = "intl";
+      if (!metaRegion && fileRegion) metaRegion = fileRegion;
+      const loginMethod = String(acctObj.loginMethod || "").trim().toLowerCase();
+      const accountType = String(acctObj.type || "").trim().toLowerCase();
+      const uidStr = String(acctObj.uid || acctObj.userId || "").trim();
+      const uidLast4 = uidStr.length >= 4 ? uidStr.slice(-4) : "";
       const tokenIsEncrypted = Boolean(authObj?.accessToken && typeof authObj.accessToken === "object" && authObj.accessToken.$wbEncrypted);
       const hasPlainToken = typeof authObj?.accessToken === "string" && authObj.accessToken.trim().length > 0;
-      metaLoggedIn = Boolean(acctObj.lastLogin || uidStr || tokenIsEncrypted || hasPlainToken);
+      const loggedIn = Boolean(acctObj.lastLogin || uidStr || acctObj.email || acctObj.username || tokenIsEncrypted || hasPlainToken);
       if (hasPlainToken) {
         return {
           token: authObj.accessToken.trim(),
-          region: metaRegion,
+          region: fileRegion || metaRegion,
           encrypted: false,
           loggedIn: true,
-          loginMethod: metaLoginMethod,
-          accountType: metaAccountType,
-          uidLast4: metaUidLast4,
+          loginMethod: loginMethod || metaLoginMethod,
+          accountType: accountType || metaAccountType,
+          uidLast4: uidLast4 || metaUidLast4,
           path: desktopInfoPath,
         };
+      }
+      if (loggedIn) {
+        metaLoggedIn = true;
+        if (fileRegion) metaRegion = fileRegion;
+        if (loginMethod) metaLoginMethod = loginMethod;
+        if (accountType) metaAccountType = accountType;
+        if (uidLast4) metaUidLast4 = uidLast4;
+        if (!encPath) encPath = desktopInfoPath;
       }
       if (tokenIsEncrypted) {
         sawEncrypted = true;
         encPath = desktopInfoPath;
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
-  // 2) Fallback: check legacy/plaintext auth.json locations
+  // 2) Fallback: check legacy/plaintext auth.json locations (CN + Intl, macOS + Windows)
   const candidates = [
     path.join(h, ".workbuddy", "auth.json"),
+    path.join(h, ".workbuddy-intl", "auth.json"),
     path.join(h, ".codebuddy", "auth.json"),
+    path.join(h, "Library", "Application Support", "com.workbuddy.workbuddy-ai", "auth.json"),
+    path.join(h, "Library", "Application Support", "WorkBuddy AI", "auth.json"),
     path.join(h, "Library", "Application Support", "WorkBuddy", "auth.json"),
     path.join(h, "Library", "Application Support", "CodeBuddy", "auth.json"),
+    path.join(h, "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth.json"),
+    path.join(winAppData, "WorkBuddy AI", "auth.json"),
+    path.join(winAppData, "com.workbuddy.workbuddy-ai", "auth.json"),
+    path.join(winAppData, "WorkBuddy", "auth.json"),
   ];
   for (const p of candidates) {
     try {
@@ -3710,13 +3929,18 @@ export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null }
       if (parsed?.encrypted || parsed?.ciphertext || parsed?.iv || parsed?.auth?.accessToken?.$wbEncrypted) {
         sawEncrypted = true;
         encPath = p;
+        if (!metaRegion && /workbuddy-ai|workbuddy ai|workbuddy-intl/i.test(p)) metaRegion = "intl";
         continue;
       }
       const rawTok = parsed?.accessToken || parsed?.access_token || parsed?.token || parsed?.auth?.accessToken || "";
       const tok = typeof rawTok === "string" ? rawTok.trim() : "";
       if (tok) {
         const domainHint = String(parsed?.endpoint || parsed?.baseUrl || parsed?.region || "").toLowerCase();
-        const region = /workbuddy\.ai|intl|global/.test(domainHint) ? "intl" : (/codebuddy\.cn|workbuddy\.cn|cn/.test(domainHint) ? "cn" : metaRegion);
+        const region = /workbuddy\.ai|codebuddy\.ai|intl|global/.test(domainHint)
+          ? "intl"
+          : (/codebuddy\.cn|workbuddy\.cn|cn/.test(domainHint)
+            ? "cn"
+            : (/workbuddy-ai|workbuddy ai|workbuddy-intl/i.test(p) ? "intl" : metaRegion));
         return {
           token: tok,
           region,
@@ -3984,7 +4208,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     }
   }
 
-  const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks);
+  const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks, options);
   if (!useUnified) return rawResult;
 
   // Redact any accidental credential tokens in error/note strings before persisting or returning
@@ -4021,7 +4245,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   };
 }
 
-async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = undefined) {
+async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = undefined, options = {}) {
   const finalize = (snap) => {
     const enriched = {
       ...snap,
@@ -4751,8 +4975,9 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
     }
     if (pid === "zcode" || pid === "zhipu-coding") {
-      const zcAuth = readZCodeLocalConfigAuth({ homeOverride: options?.homeOverride });
-      const zcMeta = detectZCodeLocalMeta({ homeOverride: options?.homeOverride });
+      const zcHomeOverride = options?.homeOverride || hooks?.homeOverride || "";
+      const zcAuth = readZCodeLocalConfigAuth({ homeOverride: zcHomeOverride });
+      const zcMeta = detectZCodeLocalMeta({ homeOverride: zcHomeOverride });
       const resolvedRegion = zcAuth.region || (zcMeta.region === "intl" ? "intl" : "cn");
       const resolvedLabel = zcAuth.accountLabel || (zcMeta.uidLast4 ? `ZCode ···${zcMeta.uidLast4}` : (zcAuth.loginMethod || "ZCode 本机登录"));
       if (zcAuth.hasToken) {
@@ -4834,6 +5059,22 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
             zcodeDegraded: "network_error",
             windows: [],
             note: "连接 ZCode 额度接口失败，请检查网络或去 ZCode 查看，也可配置套餐 API Key。",
+          });
+        }
+      }
+      if (zcAuth.encrypted || (zcMeta?.loggedIn && zcMeta?.encrypted) || zcMeta?.installed) {
+        const logQuota = readZCodeLocalLogQuota({ homeOverride: zcHomeOverride });
+        if (logQuota.ok && logQuota.windows.length > 0) {
+          return finalize({
+            ...base,
+            plan: effPlan || logQuota.plan || zcMeta?.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+            accountLabel: resolvedLabel,
+            region: resolvedRegion,
+            source: "unofficial",
+            localLoggedIn: true,
+            windows: logQuota.windows,
+            ...(logQuota.syncedAt ? { updatedAt: logQuota.syncedAt } : {}),
+            note: "ZCode 本机日志只读同步（免解密；打开 ZCode 刷新后自动更新）",
           });
         }
       }

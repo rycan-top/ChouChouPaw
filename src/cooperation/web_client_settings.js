@@ -961,18 +961,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const hasShell = Boolean(avail && avail.kind === "shell");
     const hasHot = Boolean(avail && avail.kind === "hot");
     const suppressDots = Boolean(hasShell && avail?.suppressDots);
-    // Hot updates ONLY show indicator dots in two places:
-    // (1) Home Settings entry (#gearUpdateDot) and (2) Settings -> Check Updates (#settingsUpdateDot).
+    // Hot updates ONLY show indicator dots in three places:
+    // (1) Home Settings entry (#gearUpdateDot), (2) Settings sidebar About tab (#settingsAboutUpdateDot),
+    // and (3) Settings -> Check Updates (#settingsUpdateDot).
     // When both hot update and shell update trigger simultaneously, suppress the redundant dots.
     const gearDot = document.getElementById("gearUpdateDot");
+    const aboutNavDot = document.getElementById("settingsAboutUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
     const checkBtn = document.getElementById("btnCheckAppUpdates");
     const homeBanner = document.getElementById("homeUpdateBanner");
     const homeText = document.getElementById("homeUpdateBannerText");
     const homeBtn = document.getElementById("btnHomeApplyUpdate");
 
-    if (gearDot) gearDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
-    if (settingsDot) settingsDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
+    const dotDisplay = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
+    if (gearDot) gearDot.style.display = dotDisplay;
+    if (aboutNavDot) aboutNavDot.style.display = dotDisplay;
+    if (settingsDot) settingsDot.style.display = dotDisplay;
 
     const cleanVer = String(avail?.version || "").replace(/^v/, "");
 
@@ -4899,18 +4903,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   // ===== SSE REAL-TIME SYNC =====
   let sseHadConnectedOnce = false;
   let sseWasDisconnected = false;
+  let sseServerBootId = "";
   function connectSse() {
     const isNativeHost = Boolean(window.webkit?.messageHandlers?.notifyLowQuota);
     const es = new EventSource(isNativeHost ? "/api/cooperation/events?native=1" : "/api/cooperation/events");
     es.onopen = () => {
+      const recovering = sseHadConnectedOnce && sseWasDisconnected;
       updateLiveSyncUi(true);
-      if (sseHadConnectedOnce && sseWasDisconnected) {
-        location.reload();
-        return;
-      }
       sseHadConnectedOnce = true;
       sseWasDisconnected = false;
+      if (recovering) {
+        loadState().catch(() => {});
+        syncMcpFeatureSetting();
+      }
     };
+    es.addEventListener("ready", (e) => {
+      try {
+        const d = JSON.parse(e?.data || "{}");
+        const bootId = String(d?.boot_id || "").trim();
+        if (!bootId) return;
+        if (sseServerBootId && sseServerBootId !== bootId) {
+          location.reload();
+          return;
+        }
+        sseServerBootId = bootId;
+      } catch {}
+    });
     es.addEventListener("desktop_notify", (e) => {
       if (!window.webkit?.messageHandlers?.notifyLowQuota) return;
       try {

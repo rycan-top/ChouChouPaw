@@ -201,10 +201,37 @@ try {
   assert.ok(readings.length >= 1);
   assert.ok(readings[0].title.includes("国际版"), `Expected region label in alert title, got: ${readings[0].title}`);
 
-  // 8. Client script syntax validation
+  // 8. WorkBuddy global/intl Application Support path & codebuddy.ai detection
+  const intlHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-wb-intl-"));
+  try {
+    const intlAuthDir = path.join(intlHome, "Library", "Application Support", "com.workbuddy.workbuddy-ai", "auth");
+    fs.mkdirSync(intlAuthDir, { recursive: true });
+    fs.writeFileSync(path.join(intlAuthDir, "workbuddy-desktop.info"), JSON.stringify({
+      auth: {
+        accessToken: { $wbEncrypted: 1, envelope: FAKE_ENC_ENVELOPE },
+        domain: "www.codebuddy.ai",
+      },
+      account: {
+        userId: "intl-user-9876",
+        email: "dev@example.com",
+        loginMethod: "email",
+        lastLogin: true,
+      },
+    }));
+    const wbIntlAuth = readWorkBuddyLocalAuth({ homeOverride: intlHome });
+    assert.equal(wbIntlAuth.loggedIn, true);
+    assert.equal(wbIntlAuth.encrypted, true);
+    assert.equal(wbIntlAuth.region, "intl");
+    assert.equal(wbIntlAuth.uidLast4, "9876");
+    assert.equal(JSON.stringify(wbIntlAuth).includes(FAKE_ENC_ENVELOPE), false);
+  } finally {
+    fs.rmSync(intlHome, { recursive: true, force: true });
+  }
+
+  // 9. Client script syntax validation
   new Function(CLIENT_SCRIPT_PART);
 
-  console.log("dual_region_workbuddy.test.js PASS (8/8 checks)");
+  console.log("dual_region_workbuddy.test.js PASS (9/9 checks)");
 } finally {
   if (prevDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDir;

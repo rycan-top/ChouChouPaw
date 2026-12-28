@@ -426,7 +426,6 @@ export const CLIENT_SCRIPT_PART = `
       ev.preventDefault();
       ev.stopPropagation();
       let vid = openVendorBtn.dataset.provOpenVendor || "";
-      if (vid === "zcode") vid = "zhipu";
       if (!vid) return;
       provVendorModalId = vid;
       provVendorRegion = "";
@@ -1761,14 +1760,15 @@ export const CLIENT_SCRIPT_PART = `
     }
     const key = provCacheKey(p, acct);
     provRefreshingPids.add(providerId);
+    let fetchErr = null;
     try {
       if ((p.id === "muse" || p.adapter === "muse_app") && window.webkit?.messageHandlers?.syncMuseAppQuota) {
         const synced = await provSyncMuseApp({ accountId: acct.id, silentOnly: false, showFeedback: false });
-        if (synced) return;
+        if (synced) return { ok: true, snapshot: key ? provSnapCache[key] : null };
       }
       if ((p.id === "workbuddy" || p.id === "workbuddy-intl") && !acct.hasKey && window.webkit?.messageHandlers?.syncWorkBuddyAppQuota) {
         const synced = await provSyncWorkBuddyApp({ accountId: acct.id, silentOnly: false, showFeedback: false });
-        if (synced) return;
+        if (synced) return { ok: true, snapshot: key ? provSnapCache[key] : null };
       }
       const r = await api("/api/cooperation/providers/quota", {
         method: "POST",
@@ -1780,11 +1780,18 @@ export const CLIENT_SCRIPT_PART = `
       provHandleQuotaAlertResponse(key, r);
       provLastRefreshAt = Date.now();
       provSaveLocalCache();
-    } catch {} finally {
+    } catch (err) {
+      fetchErr = err;
+    } finally {
       provRefreshingPids.delete(providerId);
     }
     if (forceRender || !provIsUserEditing()) provRender();
     if (typeof window.__gcRefreshQuotaAlertPanel === "function") window.__gcRefreshQuotaAlertPanel();
+    return {
+      ok: !fetchErr,
+      error: fetchErr ? String(fetchErr?.message || fetchErr) : "",
+      snapshot: key ? provSnapCache[key] : null,
+    };
   }
 
   async function provSyncMuseApp({ accountId = "", silentOnly = false, showFeedback = true, deferRender = false } = {}) {
@@ -2706,6 +2713,7 @@ export const CLIENT_SCRIPT_PART = `
         card += '<div class="card-meta" style="color:var(--warn,#b45309);margin-bottom:4px;">连续失败退避中 · 约 ' + retryMins + ' 分钟后自动重试（手动刷新不受限）</div>';
       }
       const errCap = provAuthCapFor(p);
+      const isZcodeEncryptedLocal = (pid === "zcode" || pid === "zhipu-coding") && !acct.hasKey && !wins.length && snap?.zcodeDegraded === "encrypted_local";
       if (isChannelDisabled) {
         const disabledMsg = hasPreservedNumbers
           ? ("已关闭" + (snap?.updatedAt ? ("（更新于 " + provFormatLocalHm(snap.updatedAt) + "）") : "") + " · 已保留上次同步数据与趋势")
@@ -2716,7 +2724,7 @@ export const CLIENT_SCRIPT_PART = `
             '<button type="button" class="btn xs primary" data-prov-enable-unofficial="' + esc(pid) + '" data-prov-enable-account="' + esc(acct.id) + '" title="' + esc(PROV_UNOFFICIAL_RISK_COPY) + '">' + (hasPreservedNumbers ? "重新开启" : "一键开启") + '</button>' +
           '</span>' +
         '</div>';
-      } else if (uRec?.status === "login_expired" || uRec?.status === "channel_invalid") {
+      } else if (!isZcodeEncryptedLocal && (uRec?.status === "login_expired" || uRec?.status === "channel_invalid")) {
         card += '<div class="prov-err-box">' +
           '<span>' + esc(uRec.statusMessage || snap?.error || "暂时无法获取额度") + (snap?.updatedAt ? ('（更新于 ' + esc(provFormatLocalHm(snap.updatedAt)) + '）') : '') + '</span>' +
           '<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">' +
@@ -2867,7 +2875,8 @@ export const CLIENT_SCRIPT_PART = `
           const isZcodeLocal = snap?.source === "zcode_local" || snap?.status === "local_logged_in" || snap?.zcodeDegraded || (isZcodeProvider && Boolean(acct?.slotRef) && !acct?.hasKey);
           if (isZcodeProvider && !acct.hasKey && !wins.length && !isChannelDisabled) {
             const zcReason = snap?.note || uRec?.statusMessage || "未在 ~/.zcode/v2/config.json 读取到可用登录凭据（凭据受保护或未登录）。";
-            const zcActs = '<button type="button" class="btn xs primary" data-prov-open-app="zcode">去 ZCode 登录</button>' +
+            const zcAppBtnLbl = (snap?.localLoggedIn || snap?.zcodeDegraded === "encrypted_local") ? "打开 ZCode 查看" : "去 ZCode 登录";
+            const zcActs = '<button type="button" class="btn xs primary" data-prov-open-app="zcode">' + zcAppBtnLbl + '</button>' +
               '<button type="button" class="btn xs" data-prov-toggle-key="' + esc(pid) + '">配置套餐 Key</button>' +
               (keyCap.apiKeyUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(keyCap.apiKeyUrl) + '">获取密钥 ↗</button>' : '');
             card += '<div class="card-meta">' + esc(zcReason) + '</div>' +
@@ -3482,6 +3491,16 @@ export const CLIENT_SCRIPT_PART = `
         '</div>' +
         '<div class="prov-add-sec-note">订阅账号由本机客户端或 CLI 自动扫描识别，无需手填邮箱或密码；凭据仅在本机使用、绝不上传。</div>';
       })();
+      const isWbModal = sel.id === "workbuddy" || sel.id === "workbuddy-intl";
+      const wbRegionSwitchHtml = isWbModal
+        ? '<div class="prov-add-mode-row">' +
+            '<span class="prov-add-mode-lbl">服务区域</span>' +
+            '<div class="prov-seg" role="group" aria-label="服务区域">' +
+              '<button type="button" class="prov-seg-btn' + (sel.id === "workbuddy" ? ' active' : '') + '" data-prov-modal-wb-region="workbuddy">国内版</button>' +
+              '<button type="button" class="prov-seg-btn' + (sel.id === "workbuddy-intl" ? ' active' : '') + '" data-prov-modal-wb-region="workbuddy-intl">国际版</button>' +
+            '</div>' +
+          '</div>'
+        : '';
       bodyHtml =
         '<div class="prov-add-step-bar">' +
           '<span class="prov-step-pill is-done">1. 选择模型 / 供应商</span>' +
@@ -3495,6 +3514,7 @@ export const CLIENT_SCRIPT_PART = `
             '<span class="card-meta">' + esc(cap.modeLabel || sel.modeLabel) + '</span>' +
           '</div>' +
         '</div>' +
+        wbRegionSwitchHtml +
         modeSwitchHtml +
         (isKeyMode
           ? '<label class="prov-add-field">' +
@@ -3936,12 +3956,17 @@ export const CLIENT_SCRIPT_PART = `
   ]);
   const PROV_VENDOR_CATALOG = [
     {
-      id: "zhipu", name: "智谱 GLM / ZCode", iconId: "zhipu", category: "vendor", tag: "套餐 + API",
+      id: "zcode", name: "ZCode / Z.ai", iconId: "zcode", category: "vendor", tag: "订阅 + API",
       lines: [
         { pid: "zcode", name: "ZCode 客户端", kind: "订阅套餐", region: "国内", authMode: "account", keyUrl: "https://bigmodel.cn/usercenter/apikeys", hint: "本机 ZCode 自动扫描登录，或粘贴专属 Key 查实时额度" },
+        { pid: "zai", name: "Z.ai API", kind: "API 余额", region: "国际", authMode: "api_key", keyUrl: "https://z.ai/manage-apikey/apikey-list", hint: "国际区 Z.ai API Key（独立账本）" },
+      ],
+    },
+    {
+      id: "zhipu", name: "智谱 GLM", iconId: "zhipu", category: "vendor", tag: "套餐 + API",
+      lines: [
         { pid: "zhipu-coding", name: "GLM Coding Plan", kind: "订阅套餐", region: "国内", authMode: "api_key", keyUrl: "https://bigmodel.cn/usercenter/apikeys", hint: "bigmodel.cn · 粘贴 GLM Coding Plan 专属 Key" },
         { pid: "zhipu", name: "bigmodel API", kind: "API 余额", region: "国内", authMode: "api_key", keyUrl: "https://bigmodel.cn/usercenter/apikeys", hint: "国内按量 API Key" },
-        { pid: "zai", name: "Z.ai API", kind: "API 余额", region: "国际", authMode: "api_key", keyUrl: "https://z.ai/manage-apikey/apikey-list", hint: "国际区 Z.ai API Key（独立账本）" },
       ],
     },
     {
@@ -4127,7 +4152,7 @@ export const CLIENT_SCRIPT_PART = `
     }
     const p = extById.get(line.pid);
     const det = detectedById.get(line.pid)
-      || ((line.pid === "zcode" || line.pid === "zhipu-coding") ? detectedById.get("zhipu") : null)
+      || (line.pid === "zhipu-coding" ? detectedById.get("zhipu") : null)
       || (line.pid === "workbuddy-intl" ? detectedById.get("workbuddy") : null);
     const accts = Array.isArray(p?.accounts) ? p.accounts : [];
     const hasKey = accts.some((a) => Boolean(a.hasKey));
@@ -4267,8 +4292,7 @@ export const CLIENT_SCRIPT_PART = `
       const lineStates = v.lines.map((l) => ({ line: l, state: provGetLineState(l, extById, detectedById) }));
       const configuredLines = lineStates.filter((x) => x.state.configured);
       const configuredCount = configuredLines.length;
-      const anyDetected = v.lines.some((l) => Boolean(detectedById.get(l.pid)?.detected || detectedById.get(l.pid)?.clientMeta?.installed || detectedById.get(l.pid)?.clientMeta?.loggedIn))
-        || (v.id === "zhipu" && Boolean(detectedById.get("zhipu")?.clientMeta?.loggedIn));
+      const anyDetected = v.lines.some((l) => Boolean(detectedById.get(l.pid)?.detected || detectedById.get(l.pid)?.clientMeta?.installed || detectedById.get(l.pid)?.clientMeta?.loggedIn));
       const searchText = [v.name, v.tag, ...v.lines.map((l) => l.name)].join(" ");
       if (!matchesQ(v.name, searchText, v.id)) continue;
 
@@ -5351,6 +5375,27 @@ export const CLIENT_SCRIPT_PART = `
         b.innerHTML = showing ? PROV_ICO_EYE_SVG : PROV_ICO_EYE_OFF_SVG;
         b.classList.toggle("is-showing", !showing);
         inp.focus();
+      };
+    });
+    portal.querySelectorAll("[data-prov-modal-wb-region]").forEach((b) => {
+      b.onclick = () => {
+        const nextPid = b.dataset.provModalWbRegion;
+        if ((nextPid !== "workbuddy" && nextPid !== "workbuddy-intl") || !provAddModalPreset) return;
+        const isIntl = nextPid === "workbuddy-intl";
+        const nextCap = provAuthCapFor({ id: nextPid });
+        provAddModalPreset = {
+          ...provAddModalPreset,
+          id: nextPid,
+          brand: "workbuddy",
+          name: isIntl ? "WorkBuddy（国际版）" : "WorkBuddy",
+          baseUrl: isIntl ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn",
+          modeLabel: nextCap.modeLabel || provAddModalPreset.modeLabel,
+        };
+        provAddModalScanError = "";
+        provRender();
+        if (provAddModalAuthMode === "account") {
+          provModalRefreshScan(provAddModalPreset, { silent: true });
+        }
       };
     });
     portal.querySelectorAll("[data-prov-modal-auth]").forEach((b) => {
@@ -6523,7 +6568,17 @@ export const CLIENT_SCRIPT_PART = `
       provOpenMenuPid = "";
       provRender();
       toast("正在刷新…");
-      await provFetchOne(pid, true);
+      const res = await provFetchOne(pid, true);
+      if (res && !res.ok) {
+        toast("刷新失败：" + (res.error || "网络异常"));
+        return;
+      }
+      const s = res?.snapshot;
+      const st = s?.unifiedRecord?.status || s?.status || "";
+      if (s?.error || st === "channel_invalid" || st === "login_expired") {
+        toast(s?.note || s?.unifiedRecord?.statusMessage || s?.error || "暂时无法获取额度");
+        return;
+      }
       toast("✓ 已刷新");
     });
     root.querySelectorAll("[data-prov-toggle-key]").forEach(b => b.onclick = () => {

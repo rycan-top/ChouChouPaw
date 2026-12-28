@@ -485,50 +485,62 @@ async function startHttp({ host, port, oauth, localPort = null }) {
 
   if (dualPortIsolated) {
     const localHttpServer = http.createServer(async (req, res) => {
-      const url = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${localPort}`}`);
-      const pathname = url.pathname;
+      try {
+        const url = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${localPort}`}`);
+        const pathname = url.pathname;
 
-      if (req.method === "OPTIONS") {
-        res.writeHead(204, {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Headers": "Content-Type, Accept, X-Cooperation-Token",
-          "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Content-Type, Accept, X-Cooperation-Token",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+          });
+          res.end();
+          return;
+        }
+
+        if (pathname === "/health" && req.method === "GET") {
+          sendJson(res, 200, {
+            ok: true,
+            server: getMcpServerName(),
+            version: APP_VERSION,
+            role: "local-ui",
+            dualPortIsolated: true,
+            mcpPort: port,
+            localUiPort: localPort,
+            toolProfile: resolveHttpToolProfile(),
+            controlPaused: getControlState().paused,
+          });
+          return;
+        }
+
+        if (pathname === "/" && req.method === "GET") {
+          res.writeHead(302, { Location: "/cooperation", "Cache-Control": "no-store" });
+          res.end();
+          return;
+        }
+
+        if (await handleDashboardRequest(req, res, pathname, url)) {
+          return;
+        }
+        if (await handleCooperationRequest(req, res, pathname, url)) {
+          return;
+        }
+
+        sendJson(res, 404, {
+          error: "Not found on local UI port. MCP endpoint is isolated on main port.",
         });
-        res.end();
-        return;
+      } catch (err) {
+        console.error(`[local-ui] Unhandled request error (${req.method} ${req.url}):`, err?.stack || err?.message || err);
+        if (!res.headersSent) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err?.message || "Internal server error",
+          });
+        } else if (!res.writableEnded) {
+          try { res.end(); } catch {}
+        }
       }
-
-      if (pathname === "/health" && req.method === "GET") {
-        sendJson(res, 200, {
-          ok: true,
-          server: getMcpServerName(),
-          version: APP_VERSION,
-          role: "local-ui",
-          dualPortIsolated: true,
-          mcpPort: port,
-          localUiPort: localPort,
-          toolProfile: resolveHttpToolProfile(),
-          controlPaused: getControlState().paused,
-        });
-        return;
-      }
-
-      if (pathname === "/" && req.method === "GET") {
-        res.writeHead(302, { Location: "/cooperation", "Cache-Control": "no-store" });
-        res.end();
-        return;
-      }
-
-      if (await handleDashboardRequest(req, res, pathname, url)) {
-        return;
-      }
-      if (await handleCooperationRequest(req, res, pathname, url)) {
-        return;
-      }
-
-      sendJson(res, 404, {
-        error: "Not found on local UI port. MCP endpoint is isolated on main port.",
-      });
     });
 
     localHttpServer.keepAliveTimeout = 65_000;

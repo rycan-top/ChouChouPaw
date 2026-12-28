@@ -610,7 +610,9 @@ export function discoverLocalAccounts({
       const acctTypeLabel = wb.accountType === "personal" ? "个人版" : (wb.accountType || "");
       const suffix = wb.uidLast4 ? ` ···${wb.uidLast4}` : "";
       const identityLabel = `WorkBuddy ${loginMethodLabel}${suffix}`;
-      const slotRef = "~/.workbuddy/auth/workbuddy-desktop.info";
+      const slotRef = wb.path
+        ? (h && wb.path.startsWith(h) ? `~${wb.path.slice(h.length)}` : wb.path)
+        : "~/.workbuddy/auth/workbuddy-desktop.info";
       const canAutoFetch = Boolean(wb.token && !wb.encrypted);
       rawCandidates.push({
         candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
