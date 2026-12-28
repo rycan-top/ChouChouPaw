@@ -99,6 +99,8 @@ jobs:
             -framework Carbon
             -framework ServiceManagement
             -framework UserNotifications
+            -framework Speech
+            -framework AVFoundation
           )
           # Sparkle handling mirrors build.sh: it looks at $SPARKLE_FRAMEWORK_PATH
           # first, then $APP_SRC/vendor/Sparkle.framework, and only then defines
@@ -128,4 +130,5 @@ jobs:
             "${APP_SRC}/onboarding.swift" \
             "${APP_SRC}/ui_shell.swift" \
             "${APP_SRC}/updater_shell.swift" \
-            "${APP_SRC}/web_delegates.swift"
+            "${APP_SRC}/web_delegates.swift" \
+            "${APP_SRC}/speech_bridge.swift"
