@@ -20,7 +20,8 @@ import { renderCooperationBody } from "../src/cooperation/web_html_body.js";
 const BODY_HTML = renderCooperationBody();
 import { CLIENT_SCRIPT_PART as SEND_JS } from "../src/cooperation/web_client_send.js";
 
-const rootDir = path.resolve(new URL("..", import.meta.url).pathname);
+import { fileURLToPath } from "node:url";
+const rootDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const swiftBridgeSrc = fs.readFileSync(
   path.join(rootDir, "apps/gemini-cooperation-menubar/speech_bridge.swift"),
   "utf8"
