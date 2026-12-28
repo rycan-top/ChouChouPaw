@@ -177,12 +177,10 @@ export function renderCooperationBody() {
         <div id="queueVoiceNotice" class="queue-voice-banner" style="display:none;" role="status" aria-live="polite"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
-            <details class="more-menu" style="position:relative;">
-              <summary class="btn xs" title="更多输入选项" aria-label="更多输入选项">⋯</summary>
-              <div class="more-popover" style="left:0; right:auto; min-width:190px;">
-                <button id="btnAddQueueImages" class="more-item" type="button" title="选择或追加附件：图片直接发送；文本类文件（txt/md/json/csv/代码等，单文件 ≤512 KB）随消息附上；PDF/Office/压缩包暂不支持">+ 附件（图片 / 文件）</button>
-              </div>
-            </details>
+            <button id="btnAddQueueImages" class="btn xs" type="button" style="display:inline-flex;align-items:center;gap:4px;" title="选择或追加附件：图片直接发送；文本类文件（txt/md/json/csv/代码等，单文件 ≤512 KB）随消息附上；PDF/Office/压缩包暂不支持" aria-label="添加附件（图片 / 文件）">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              <span>附件</span>
+            </button>
             <button id="btnQueueVoice" class="btn xs voice-mic-btn" type="button" aria-pressed="false" aria-label="语音输入" title="本地语音转文字（不上传录音）· 兜底快捷键：Mac 连按两下 Fn / Windows Win+H">
               <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
               <span class="voice-rec-dot" aria-hidden="true"></span>
@@ -343,15 +341,32 @@ flowchart LR
       </div>
     </div>
 
-    <!-- 1. 协同与扩展 -->
+    <!-- 1. 协同与扩展（macOS 分段控制器：派单给本机 AI / 交给 Gemini 查资料 / 外部 MCP 代理） -->
     <div class="mcp-section-eyebrow" style="margin-top:12px;">协同与扩展</div>
-    <div class="mcp-group">
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldLocalAgents" open>
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 省额度查资料</span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
+    <div class="mcp-group mcp-collab-card" id="mcpCollabCard">
+      <div class="mcp-collab-head">
+        <div class="mcp-seg-control" id="mcpCollabSegControl" role="tablist" aria-label="协同与扩展功能切换">
+          <button type="button" class="mcp-seg-btn is-active" role="tab" aria-selected="true" data-collab-tab="agents" id="mcpCollabTabAgents">
+            <span>派单给本机 AI</span>
+            <span id="localAgentsSummaryMeta" class="mcp-seg-badge">检测中</span>
+          </button>
+          <button type="button" class="mcp-seg-btn" role="tab" aria-selected="false" data-collab-tab="research" id="mcpCollabTabResearch">
+            <span id="researchTabDot" class="mcp-seg-dot" aria-hidden="true"></span>
+            <span>交给 Gemini 查资料</span>
+          </button>
+          <button type="button" class="mcp-seg-btn" role="tab" aria-selected="false" data-collab-tab="hub" id="mcpCollabTabHub">
+            <span>外部 MCP 代理</span>
+            <span id="mcpHubSummaryMeta" class="mcp-seg-badge">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="mcp-collab-body">
+        <!-- Pane 1: 派单给本机 AI -->
+        <div class="mcp-collab-pane is-active" role="tabpanel" data-collab-pane="agents" id="mcpCollabPaneAgents">
           <div class="agent-list-bar">
             <div class="agent-list-bar-left">
-              <span class="agent-list-eyebrow">派单给本机 AI</span>
+              <span class="agent-list-eyebrow">本机可执行 AI</span>
               <button id="btnLocalAgentsHelp" class="agent-help-btn" type="button" aria-expanded="false" aria-label="查看派单说明" title="查看派单原理说明">?</button>
               <span id="localAgentsScanStatus" class="agent-scan-status is-inline"></span>
             </div>
@@ -361,11 +376,14 @@ flowchart LR
             </div>
           </div>
           <div id="localAgentsHelpNote" class="agent-link-note" hidden>手机 / 平板 / 网页 / 桌面端 / CLI 等任意接入本 MCP 的 Agent 均可指挥派单（指挥端本身无需 CLI/CDP）；下方列表是这台电脑上负责干活的本机 AI（需具备 CLI 或桌面 CDP 可控通道），开关仅控制其能否被派活（查看额度请在「额度 → 管理模型」勾选）。</div>
-          <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
+          <div id="localAgentsRoot"><div class="card-meta">正在检测本机已安装的 AI 工具…</div></div>
+        </div>
 
-          <div class="agent-list-bar" style="margin-top:10px;">
+        <!-- Pane 2: 交给 Gemini 查资料 -->
+        <div class="mcp-collab-pane" role="tabpanel" data-collab-pane="research" id="mcpCollabPaneResearch" hidden>
+          <div class="agent-list-bar">
             <div class="agent-list-bar-left">
-              <span class="agent-list-eyebrow">交给 Gemini 查资料</span>
+              <span class="agent-list-eyebrow">跨模型省额度查资料</span>
               <span id="researchScanStatus" class="card-meta"></span>
             </div>
             <div class="mcp-subcard-actions">
@@ -374,11 +392,9 @@ flowchart LR
           </div>
           <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
         </div>
-      </details>
 
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldExternalHub">
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">外部 MCP 代理</span><span id="mcpHubSummaryMeta" class="card-meta mcp-row-meta">未配置</span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
+        <!-- Pane 3: 外部 MCP 代理 -->
+        <div class="mcp-collab-pane" role="tabpanel" data-collab-pane="hub" id="mcpCollabPaneHub" hidden>
           <div class="mcp-flat-card">
             <div class="mcp-flat-head">
               <strong class="mcp-subcard-title">已接入服务</strong>
@@ -390,11 +406,11 @@ flowchart LR
             </div>
             <div class="mcp-flat-hint">导入本机来源：Antigravity / Claude Desktop / Cursor / Codex 配置。添加后无需重连，在 Gemini 对话中直接提服务名或相关能力即可自动按需调用。</div>
             <div id="mcpHubServersList" class="mcp-flat-list">
-              <div class="mcp-flat-empty">展开后读取已配置的外部服务…</div>
+              <div class="mcp-flat-empty">正在读取已配置的外部服务…</div>
             </div>
           </div>
         </div>
-      </details>
+      </div>
     </div>
 
     <!-- 2. 执行过程（独立分组） -->
@@ -422,56 +438,70 @@ flowchart LR
     <!-- 3. 服务与安全配置（工具与能力 + 网络连接 + 写入安全锁） -->
     <div class="mcp-section-eyebrow" style="margin-top:14px;">服务与安全配置</div>
     <div class="mcp-group">
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
-          <div class="mcp-subcard">
-            <div class="mcp-groups-overview">
-              <div class="card-meta" style="margin-bottom:8px;">远程模式默认冻结 15 核心门面工具以省 Token 并锁死授权；其余工具与外部 MCP 均通过 <code>do_all_process</code> / <code>invoke_tool</code> 按需调用。点击下方分组卡片可仅展示对应工具。</div>
-              <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
-            </div>
-            <div class="mcp-subsection-title">全部工具目录</div>
-            <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
+      <button type="button" id="btnOpenToolCatalogDrawer" class="mcp-tool-entry-row" aria-haspopup="dialog" aria-controls="toolCatalogDrawer" aria-expanded="false">
+        <span class="mcp-row-title">工具与能力</span>
+        <span id="toolCatalogEntryMeta" class="card-meta mcp-row-meta">工具加载中</span>
+        <span class="mcp-tool-entry-right">
+          <span id="toolCatalogEntryCount" class="mcp-tool-entry-count"></span>
+          <span class="mcp-tool-entry-chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+      <button type="button" id="btnOpenTunnelDrawer" class="mcp-tool-entry-row" aria-haspopup="dialog" aria-controls="mcpTunnelDialog" aria-expanded="false">
+        <span class="mcp-row-title">网络连接</span>
+        <span class="card-meta mcp-row-meta">公网 HTTPS 隧道与远程访问</span>
+        <span class="mcp-tool-entry-right">
+          <span id="mcpTunnelSummaryMeta" class="mcp-tool-entry-count">检测中…</span>
+          <span class="mcp-tool-entry-chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+
+      <div class="mcp-settings-row" id="mcpRowPin">
+        <div class="mcp-settings-row-main">
+          <span class="mcp-row-title">写入安全锁</span>
+          <span id="mcpPinSummaryMeta" class="mcp-settings-row-sub">首次写文件或执行命令需本地 6 位 PIN 确认</span>
+        </div>
+        <div class="mcp-settings-row-right" id="pinGateSettingsRoot">
+          <span class="card-meta">读取中…</span>
+        </div>
+      </div>
+
+      <div class="mcp-settings-row" id="mcpRowIdentity">
+        <div class="mcp-settings-row-main">
+          <span class="mcp-row-title">MCP 命名</span>
+          <span id="mcpServerNameHint" class="mcp-settings-row-sub">多台电脑时用于区分本机 MCP，保存后立即生效</span>
+        </div>
+        <div class="mcp-settings-row-right" id="mcpIdentityRoot">
+          <button type="button" id="mcpServerNameDisplayBtn" class="mcp-inline-edit-btn" title="点击修改 MCP 名称">
+            <span id="mcpServerNameBadge">mac-mcp-server</span>
+            <span class="mcp-inline-edit-icon" aria-hidden="true">✎</span>
+          </button>
+          <div id="mcpServerNameEditWrap" class="mcp-inline-edit-wrap" hidden>
+            <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" aria-label="MCP 名称" />
+            <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
+            <button id="btnResetMcpServerName" class="btn xs ghost" type="button" title="恢复默认名称">默认</button>
           </div>
         </div>
-      </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span id="mcpTunnelSummaryMeta" class="card-meta mcp-row-meta">检测中…</span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
-          <div class="mcp-subcard">
-            <div class="card-meta" style="margin-bottom:8px;"></div>
-            <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
-          </div>
-        </div>
-      </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">写入安全锁</span><span id="mcpPinSummaryMeta" class="card-meta mcp-row-meta">首次写入需 PIN</span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
-          <div class="mcp-subcard">
-            <div class="card-meta" style="margin-bottom:8px;">AI 首次修改文件或执行命令时需在本机输入 PIN 确认，防误操作。</div>
-            <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
-          </div>
-        </div>
-      </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
-        <summary class="settings-advanced-summary"><span class="mcp-row-title">MCP 命名</span><span id="mcpServerNameBadge" class="card-meta mcp-row-meta">mac-mcp-server</span></summary>
-        <div class="settings-advanced-body mcp-fold-inner">
-          <div class="mcp-subcard">
-            <div class="card-meta" style="margin-bottom:8px;">有多台电脑时给这台本机 MCP 起个名字（如 my-mac），在 AI 工具和 @ 提及里一眼分清连的是哪台。</div>
-            <div id="mcpIdentityRoot">
-              <div style="display:flex; gap:6px; align-items:center;">
-                <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
-                <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
-                <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
-              </div>
-              <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
-                保存后立即生效，无需重启；在 AI 工具里重新连接后就会显示这个新名字。
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
+      </div>
     </div>
+
+    <!-- Inspector Drawer: 网络连接 -->
+    <dialog id="mcpTunnelDialog" class="mcp-drawer-dialog" aria-labelledby="mcpTunnelDialogTitle">
+      <div class="mcp-drawer-shell">
+        <div class="mcp-drawer-header">
+          <div class="mcp-drawer-head-text">
+            <h3 id="mcpTunnelDialogTitle" class="mcp-drawer-title">网络连接</h3>
+            <span class="mcp-drawer-sub">管理 Tailscale Funnel、ngrok 与 Cloudflare Tunnel 公网入口</span>
+          </div>
+          <button type="button" class="btn xs ghost mcp-drawer-close" data-drawer-close="mcpTunnelDialog" aria-label="关闭">✕</button>
+        </div>
+        <div class="mcp-drawer-body">
+          <div id="tunnelSelectorRoot"><div class="card-meta">正在检测隧道状态…</div></div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Lightweight Popover: Agent 登录 / 配置引导 -->
+    <div id="agentLoginPopover" class="agent-login-popover" role="dialog" aria-modal="false" hidden></div>
   </section>
 </main>
 
@@ -1638,6 +1668,38 @@ flowchart LR
   </div>
   <div class="uc-progress-bar" aria-hidden="true"><div id="updateCapsuleFill" class="uc-progress-fill"></div></div>
 </div>
+<!-- MCP TOOL CATALOG RIGHT DRAWER -->
+<div id="toolCatalogDrawerBackdrop" class="tool-drawer-backdrop" hidden></div>
+<aside id="toolCatalogDrawer" class="tool-drawer" role="dialog" aria-modal="true" aria-labelledby="toolCatalogDrawerTitle" aria-hidden="true" hidden>
+  <div class="tool-drawer-head">
+    <div class="tool-drawer-title-row">
+      <h3 id="toolCatalogDrawerTitle" class="tool-drawer-title">工具与能力</h3>
+      <button type="button" id="btnCloseToolCatalogDrawer" class="tool-drawer-close" aria-label="关闭工具目录">×</button>
+    </div>
+    <div id="toolCatalogDrawerSummary" class="tool-drawer-summary">工具加载中…</div>
+  </div>
+  <div class="tool-drawer-controls">
+    <div class="tool-drawer-search-wrap">
+      <input id="mcpCatalogSearchInput" class="tool-drawer-search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索工具名，如 dispatch…" aria-label="搜索工具名或分类" />
+      <button type="button" id="btnClearToolCatalogSearch" class="tool-drawer-search-clear" aria-label="清空搜索" hidden>×</button>
+    </div>
+    <div id="mcpScenarioGroupsRoot" class="tool-drawer-profile-pills" role="tablist" aria-label="按场景分组筛选"></div>
+    <div id="mcpScenarioGroupDesc" class="tool-drawer-profile-desc"></div>
+    <div id="mcpCatalogModeSeg" class="tool-drawer-mode-seg" role="group" aria-label="按读写权限筛选"></div>
+  </div>
+  <div id="mcpToolCatalogRoot" class="tool-drawer-body">
+    <div class="card-meta" style="padding:14px 2px;">工具加载中…</div>
+  </div>
+  <div class="tool-drawer-foot">
+    <span class="tool-drawer-legend-item"><span class="ink-dot ok"></span>只读</span>
+    <span class="tool-drawer-legend-item"><span class="ink-dot warn"></span>写/执行</span>
+    <span class="tool-drawer-legend-sep" aria-hidden="true">·</span>
+    <span class="tool-drawer-legend-item">点工具名复制</span>
+    <span class="tool-drawer-legend-sep" aria-hidden="true">·</span>
+    <span class="tool-drawer-legend-item">Esc 关闭</span>
+  </div>
+</aside>
+
 <div id="toast"></div>
 `;
 }

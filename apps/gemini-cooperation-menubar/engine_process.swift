@@ -58,6 +58,23 @@ extension AppDelegate {
         return nil
     }
 
+    func detectNodeSupportsSystemCA(nodeURL: URL) -> Bool {
+        let check = Process()
+        check.executableURL = nodeURL
+        check.arguments = ["-p", "process.versions.node"]
+        let pipe = Pipe()
+        check.standardOutput = pipe
+        check.standardError = FileHandle.nullDevice
+        guard (try? check.run()) != nil else { return false }
+        check.waitUntilExit()
+        guard check.terminationStatus == 0 else { return false }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parts = out.split(separator: ".").compactMap { Int($0) }
+        guard parts.count >= 2 else { return false }
+        return parts[0] > 22 || (parts[0] == 22 && parts[1] >= 15)
+    }
+
     func resolveNodeBinaryURL() -> URL? {
         if didResolveNodeBinary {
             return cachedNodeBinaryURL
@@ -66,6 +83,7 @@ extension AppDelegate {
         let bundled = embeddedNodeURL()
         if fm.isExecutableFile(atPath: bundled.path) {
             cachedNodeBinaryURL = bundled
+            cachedNodeSupportsSystemCA = detectNodeSupportsSystemCA(nodeURL: bundled)
             didResolveNodeBinary = true
             return bundled
         }
@@ -73,6 +91,7 @@ extension AppDelegate {
         let found = resolveSystemNodeBinaryURL()
         didResolveNodeBinary = true
         cachedNodeBinaryURL = found
+        cachedNodeSupportsSystemCA = found.map { detectNodeSupportsSystemCA(nodeURL: $0) } ?? false
         return found
     }
 
@@ -88,6 +107,52 @@ extension AppDelegate {
 
     func appServerLogURL() -> URL {
         return userDataDirectoryURL().appendingPathComponent("logs/app-server.log")
+    }
+
+    func systemCABundleURL() -> URL {
+        return userDataDirectoryURL().appendingPathComponent("system-ca.pem")
+    }
+
+    /// Export macOS System + login Keychain certificates to ~/.gemini-cooperation/system-ca.pem
+    /// (called off the main thread) so Node.js trusts corporate/proxy root CAs via NODE_EXTRA_CA_CERTS.
+    func prepareSystemCABundleIfNeeded(force: Bool = false) {
+        let fm = FileManager.default
+        let caURL = systemCABundleURL()
+        if !force,
+           let attrs = try? fm.attributesOfItem(atPath: caURL.path),
+           let size = (attrs[.size] as? NSNumber)?.intValue, size > 0,
+           let modDate = attrs[.modificationDate] as? Date,
+           Date().timeIntervalSince(modDate) < 12 * 3600 {
+            return
+        }
+        ensureUserDataSetup()
+        var keychains = ["/Library/Keychains/System.keychain"]
+        let loginKC = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Keychains/login.keychain-db").path
+        if fm.fileExists(atPath: loginKC) {
+            keychains.append(loginKC)
+        }
+        var combined = ""
+        for kc in keychains {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+            p.arguments = ["find-certificate", "-a", "-p", kc]
+            let outPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = FileHandle.nullDevice
+            if (try? p.run()) != nil {
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if let text = String(data: data, encoding: .utf8),
+                   text.contains("-----BEGIN CERTIFICATE-----") {
+                    combined.append(text)
+                    if !combined.hasSuffix("\n") { combined.append("\n") }
+                }
+            }
+        }
+        guard combined.contains("-----BEGIN CERTIFICATE-----") else { return }
+        try? combined.write(to: caURL, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: caURL.path)
     }
 
     func ensureUserDataSetup() {
@@ -167,9 +232,10 @@ extension AppDelegate {
                 // the MCP port is already taken).
                 let cooperationOnly = fallbackAlive && fallbackPort != primaryPort
 
-                // Resolve Node binary off the main thread so launch never freezes the UI
+                // Resolve Node binary & system CA bundle off the main thread so launch never freezes the UI
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     guard let self else { return }
+                    self.prepareSystemCABundleIfNeeded()
                     let hasRuntime = self.hasEmbeddedServerRuntime()
                     DispatchQueue.main.async {
                         if hasRuntime {
@@ -263,6 +329,27 @@ extension AppDelegate {
                     env["NO_PROXY"] = "127.0.0.1,localhost,::1"
                     env["no_proxy"] = "127.0.0.1,localhost,::1"
                 }
+            }
+        }
+        // Trust macOS Keychain corporate/proxy root CAs in Node.js:
+        // 1) NODE_EXTRA_CA_CERTS works across all Node 22+ versions using the exported Keychain PEM bundle.
+        let caURL = systemCABundleURL()
+        if (env["NODE_EXTRA_CA_CERTS"] ?? "").isEmpty,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: caURL.path),
+           let size = (attrs[.size] as? NSNumber)?.intValue, size > 0 {
+            env["NODE_EXTRA_CA_CERTS"] = caURL.path
+        } else if !FileManager.default.fileExists(atPath: caURL.path) {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                self?.prepareSystemCABundleIfNeeded()
+            }
+        }
+        // 2) Also enable --use-system-ca when Node >= 22.15 (safely skipped on 22.5–22.14).
+        if cachedNodeSupportsSystemCA {
+            let existingNodeOpts = (env["NODE_OPTIONS"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !existingNodeOpts.contains("--use-system-ca") {
+                env["NODE_OPTIONS"] = existingNodeOpts.isEmpty
+                    ? "--use-system-ca"
+                    : "\(existingNodeOpts) --use-system-ca"
             }
         }
         proc.environment = env

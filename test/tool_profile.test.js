@@ -72,13 +72,32 @@ fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=full\n");
 assert.equal(readCurrentToolProfile(envPath), "all");
 fs.rmSync(dir, { recursive: true, force: true });
 
-// option tool counts match the real catalog totals (drift guard)
+// dynamic runtime profile counts & frozen core facade count (no hardcoded tool_count drift)
 const { getMcpToolCatalog } = await import("../src/server.js");
+const { FROZEN_CODING_TOOLS } = await import("../src/harness.js");
+const { FROZEN_CORE_TOOL_COUNT } = await import("../src/tool_profile.js");
 const prev = process.env.MAC_MCP_TOOL_PROFILE;
+const allCatalog = getMcpToolCatalog("all");
+assert.equal(allCatalog.frozen_core_count, FROZEN_CODING_TOOLS.size, "catalog frozen_core_count must match FROZEN_CODING_TOOLS.size");
+assert.equal(FROZEN_CORE_TOOL_COUNT, FROZEN_CODING_TOOLS.size, "FROZEN_CORE_TOOL_COUNT must match FROZEN_CODING_TOOLS.size");
+assert.equal(
+  allCatalog.read_only_count + allCatalog.write_count,
+  allCatalog.total,
+  "read_only_count + write_count must equal total",
+);
+const agOption = TOOL_PROFILE_OPTIONS.find((o) => o.value === "antigravity");
+assert.ok(agOption, "antigravity profile value must remain for backward compatibility");
+assert.equal(agOption.label, "Agent 编排", "antigravity display label must be renamed to Agent 编排");
+assert.equal(agOption.desc, "本地 CLI/Agent 委派、Worktree 隔离与 Git 交接");
+assert.ok(!Object.hasOwn(agOption, "tool_count"), "TOOL_PROFILE_OPTIONS must not hardcode tool_count");
+assert.equal(resolveToolProfile("antigravity"), "antigravity", "legacy antigravity config must still resolve");
+
 for (const opt of TOOL_PROFILE_OPTIONS) {
   process.env.MAC_MCP_TOOL_PROFILE = opt.value;
   const catalog = getMcpToolCatalog();
-  assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
+  const profileEntry = allCatalog.profiles.find((p) => p.value === opt.value);
+  assert.ok(profileEntry, `allCatalog.profiles must contain ${opt.value}`);
+  assert.equal(catalog.total, profileEntry.tool_count, `${opt.value} runtime tool_count drift: catalog=${catalog.total} profile=${profileEntry.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
 // unset env -> coding catalog (18 in non-frozen local mode; 17 in frozen OAuth mode)
@@ -89,17 +108,21 @@ if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
 
-// HUD 工具与能力 regression guard: no manual profile switcher dropdown;
-// displays scenario group overview + full tool catalog read-only.
+// HUD 工具与能力 regression guard: single-row entry button + slide-over right drawer,
+// no manual profile switcher dropdown, no hardcoded "15 核心门面".
 const { renderCooperationHtml } = await import("../src/cooperation/web_html.js");
 const hudHtml = renderCooperationHtml("test-token");
 assert.equal((hudHtml.match(/id="btnToolProfile"/g) || []).length, 0, "manual profile dropdown button must be removed");
 assert.equal((hudHtml.match(/id="toolProfileMenu"/g) || []).length, 0, "manual profile dropdown menu must be removed");
+assert.ok(!hudHtml.includes("15 核心门面"), "hardcoded '15 核心门面' copy must be removed");
 const mcpViewAt = hudHtml.indexOf('id="view-mcp"');
+const entryRowAt = hudHtml.indexOf('id="btnOpenToolCatalogDrawer"');
+const drawerAt = hudHtml.indexOf('id="toolCatalogDrawer"');
 const groupsAt = hudHtml.indexOf('id="mcpScenarioGroupsRoot"');
 const catalogAt = hudHtml.indexOf('id="mcpToolCatalogRoot"');
-assert.ok(mcpViewAt !== -1 && groupsAt > mcpViewAt && groupsAt < catalogAt,
-  "scenario group overview lives in 工具与能力 section above the full tool catalog");
+assert.ok(mcpViewAt !== -1 && entryRowAt > mcpViewAt, "single-row 工具与能力 entry must live inside view-mcp");
+assert.ok(drawerAt !== -1 && groupsAt > drawerAt && groupsAt < catalogAt,
+  "profile pills live inside the slide-over tool catalog drawer above the category accordion");
 assert.ok(!hudHtml.includes('id="btnToggleAllMcpFolds"'),
   "MCP tab must not include the removed toggle-all folds button");
 const openMcpFolds = [...hudHtml.matchAll(/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*open[^>]*>/g)].map((m) => m[0]);

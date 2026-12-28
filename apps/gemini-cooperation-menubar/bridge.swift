@@ -547,9 +547,10 @@ extension AppDelegate {
             let reqId = body["reqId"] as? String ?? ""
             let silentOnly = body["silentOnly"] as? Bool ?? false
             let accountId = body["accountId"] as? String ?? ""
+            let preferredRegion = (body["region"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
-                self.syncWorkBuddyAppQuota(silentOnly: silentOnly, accountId: accountId) { outcome in
+                self.syncWorkBuddyAppQuota(silentOnly: silentOnly, accountId: accountId, preferredRegion: preferredRegion) { outcome in
                     self.sendNativeBridgeResult(callbackName: "__onNativeWorkBuddyQuotaResult", reqId: reqId, payload: outcome)
                 }
             }

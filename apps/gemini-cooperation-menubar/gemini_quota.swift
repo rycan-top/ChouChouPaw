@@ -1345,12 +1345,12 @@ extension AppDelegate {
                     totalAvail = next
                 }
             }
-            if txt == "套餐基础积分" || txt.contains("套餐基础") {
+            if txt == "套餐基础积分" || txt.contains("套餐基础") || txt.lowercased().contains("plan credit") || txt.lowercased().contains("base credit") {
                 let usage = parsePoolUsage(near: idx)
                 let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
                     ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
                 if let rem = remOpt {
-                    let dt = parsePoolDate(near: idx, keywords: ["下次刷新", "刷新", "reset"])
+                    let dt = parsePoolDate(near: idx, keywords: ["下次刷新", "刷新", "reset", "refresh"])
                     if !dt.isEmpty && resetAt.isEmpty { resetAt = dt }
                     var pkg: [String: Any] = ["name": "套餐基础积分", "remaining": rem, "expiresAt": dt, "pool": "plan"]
                     if let t = usage.total { pkg["total"] = t }
@@ -1360,7 +1360,7 @@ extension AppDelegate {
                     planSum += rem
                     hasPlan = true
                 }
-            } else if txt == "平台奖励积分" || txt.contains("奖励积分") || txt.contains("赠送积分") {
+            } else if txt == "平台奖励积分" || txt.contains("奖励积分") || txt.contains("赠送积分") || txt.lowercased().contains("bonus credit") || txt.lowercased().contains("reward credit") {
                 let usage = parsePoolUsage(near: idx)
                 let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
                     ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
@@ -1470,6 +1470,7 @@ extension AppDelegate {
                 let isCreditsTab = label == "套餐和积分" || label == "套餐与积分"
                     || label.contains("套餐和积分") || label.contains("套餐与积分")
                     || (low.contains("plan") && low.contains("credit"))
+                    || low == "credits" || low == "billing" || low == "subscription"
                 if isCreditsTab {
                     AXUIElementSetMessagingTimeout(el, 0.5)
                     if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
@@ -1517,27 +1518,152 @@ extension AppDelegate {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    func syncWorkBuddyAppQuota(silentOnly: Bool = true, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
+    private static let workBuddyCandidateBundleIds: [String] = [
+        "com.tencent.workbuddy.mac",
+        "com.tencent.workbuddy.intl.mac",
+        "com.tencent.workbuddy.global.mac",
+        "ai.workbuddy.mac",
+        "com.workbuddy.mac",
+        "com.tencent.workbuddy",
+        "com.tencent.codebuddy.mac",
+        "com.tencent.codebuddycn",
+    ]
+
+    private func isWorkBuddyHelperProcess(_ app: NSRunningApplication) -> Bool {
+        let name = (app.localizedName ?? "").lowercased()
+        let path = (app.bundleURL?.path ?? "").lowercased()
+        let bid = (app.bundleIdentifier ?? "").lowercased()
+        let helperTokens = ["helper", "renderer", "gpu", "plugin", "networking", "daemon", "crashpad", "xpc"]
+        return helperTokens.contains(where: { name.contains($0) || path.contains($0) || bid.contains($0) })
+    }
+
+    private func scoreWorkBuddyCandidate(bundleId: String, name: String, path: String, preferredRegion: String) -> Int {
+        let bid = bundleId.lowercased()
+        let nm = name.lowercased()
+        let pth = path.lowercased()
+        let combined = "\(bid) \(nm) \(pth)"
+        var score = 0
+        if combined.contains("workbuddy") { score += 50 }
+        else if combined.contains("codebuddy") { score += 20 }
+        if combined.contains("workbuddy code") || combined.contains("codebuddycn") { score -= 15 }
+        let looksIntl = combined.contains("intl") || combined.contains("global") || combined.contains("workbuddy.ai") || combined.contains("international")
+        let looksCn = combined.contains("cn") || combined.contains("codebuddy.cn")
+        if preferredRegion == "intl" {
+            if looksIntl { score += 30 }
+            else if !looksCn { score += 10 }
+        } else if preferredRegion == "cn" {
+            if looksCn { score += 20 }
+            else if !looksIntl { score += 10 }
+        }
+        return score
+    }
+
+    private func findRunningWorkBuddyApp(preferredRegion: String = "") -> NSRunningApplication? {
+        let knownSet = Set(Self.workBuddyCandidateBundleIds.map { $0.lowercased() })
+        let running = NSWorkspace.shared.runningApplications.filter { app in
+            if app.isTerminated || isWorkBuddyHelperProcess(app) { return false }
+            let bid = (app.bundleIdentifier ?? "").lowercased()
+            let nm = (app.localizedName ?? "").lowercased()
+            let pth = (app.bundleURL?.lastPathComponent ?? "").lowercased()
+            return knownSet.contains(bid)
+                || bid.contains("workbuddy")
+                || nm.contains("workbuddy")
+                || pth.contains("workbuddy")
+                || bid.contains("codebuddy")
+        }
+        guard !running.isEmpty else { return nil }
+        let regularApps = running.filter { $0.activationPolicy == .regular }
+        let pool = regularApps.isEmpty ? running : regularApps
+        return pool.max { a, b in
+            let sa = scoreWorkBuddyCandidate(
+                bundleId: a.bundleIdentifier ?? "",
+                name: a.localizedName ?? "",
+                path: a.bundleURL?.path ?? "",
+                preferredRegion: preferredRegion
+            )
+            let sb = scoreWorkBuddyCandidate(
+                bundleId: b.bundleIdentifier ?? "",
+                name: b.localizedName ?? "",
+                path: b.bundleURL?.path ?? "",
+                preferredRegion: preferredRegion
+            )
+            return sa < sb
+        }
+    }
+
+    private func findInstalledWorkBuddyAppURL(preferredRegion: String = "") -> URL? {
+        var candidates: [(url: URL, bundleId: String)] = []
+        var seenPaths = Set<String>()
+        for bid in Self.workBuddyCandidateBundleIds {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                if seenPaths.insert(url.path).inserted {
+                    candidates.append((url, bid))
+                }
+            }
+        }
+        let searchDirs = [
+            "/Applications",
+            (NSHomeDirectory() as NSString).appendingPathComponent("Applications"),
+        ]
+        for dir in searchDirs {
+            guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items where item.lowercased().hasSuffix(".app") {
+                let low = item.lowercased()
+                guard low.contains("workbuddy") || low.contains("codebuddy") else { continue }
+                let fullPath = (dir as NSString).appendingPathComponent(item)
+                if seenPaths.insert(fullPath).inserted {
+                    let url = URL(fileURLWithPath: fullPath)
+                    let bid = Bundle(url: url)?.bundleIdentifier ?? ""
+                    candidates.append((url, bid))
+                }
+            }
+        }
+        return candidates.max { a, b in
+            let sa = scoreWorkBuddyCandidate(
+                bundleId: a.bundleId,
+                name: a.url.deletingPathExtension().lastPathComponent,
+                path: a.url.path,
+                preferredRegion: preferredRegion
+            )
+            let sb = scoreWorkBuddyCandidate(
+                bundleId: b.bundleId,
+                name: b.url.deletingPathExtension().lastPathComponent,
+                path: b.url.path,
+                preferredRegion: preferredRegion
+            )
+            return sa < sb
+        }?.url
+    }
+
+    private func inferWorkBuddyRegion(app: NSRunningApplication, preferredRegion: String) -> String {
+        let pref = preferredRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if pref == "intl" || pref == "cn" { return pref }
+        let combined = "\((app.bundleIdentifier ?? "").lowercased()) \((app.localizedName ?? "").lowercased()) \((app.bundleURL?.path ?? "").lowercased())"
+        if combined.contains("intl") || combined.contains("global") || combined.contains("international") || combined.contains("workbuddy.ai") {
+            return "intl"
+        }
+        return "cn"
+    }
+
+    func syncWorkBuddyAppQuota(silentOnly: Bool = true, accountId: String = "", preferredRegion: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard AXIsProcessTrusted() else {
             completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
             return
         }
-        let wbBundleId = "com.tencent.workbuddy.mac"
-        var wbApp = NSRunningApplication.runningApplications(withBundleIdentifier: wbBundleId).first
+        var wbApp = findRunningWorkBuddyApp(preferredRegion: preferredRegion)
         if wbApp == nil {
             if silentOnly {
                 completion(["ok": false, "silent_skip": true, "reason": "app_not_running", "hint": "WorkBuddy 没打开（后台不自动拉起）"])
                 return
             }
-            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: wbBundleId)
-                ?? (FileManager.default.fileExists(atPath: "/Applications/WorkBuddy.app") ? URL(fileURLWithPath: "/Applications/WorkBuddy.app") : nil) {
+            if let appURL = findInstalledWorkBuddyAppURL(preferredRegion: preferredRegion) {
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = false
                 let sem = DispatchSemaphore(value: 0)
                 NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in sem.signal() }
                 _ = sem.wait(timeout: .now() + 4.0)
                 for _ in 0..<25 {
-                    if let running = NSRunningApplication.runningApplications(withBundleIdentifier: wbBundleId).first {
+                    if let running = findRunningWorkBuddyApp(preferredRegion: preferredRegion) {
                         wbApp = running
                         break
                     }
@@ -1549,6 +1675,7 @@ extension AppDelegate {
             completion(["ok": false, "reason": "app_not_running", "hint": "WorkBuddy 没打开，也未找到已安装的 WorkBuddy.app"])
             return
         }
+        let resolvedRegion = inferWorkBuddyRegion(app: wbApp, preferredRegion: preferredRegion)
 
         let appEl = AXUIElementCreateApplication(wbApp.processIdentifier)
         AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
@@ -1560,7 +1687,8 @@ extension AppDelegate {
 
         // Fast zero-UI path: if 套餐与积分 is already visible, read directly
         for w in wins {
-            if let direct = readWorkBuddyCreditsFromWindow(w) {
+            if var direct = readWorkBuddyCreditsFromWindow(w) {
+                direct["region"] = resolvedRegion
                 postWorkBuddyQuotaToServer(direct, accountId: accountId)
                 completion(direct)
                 return
@@ -1643,13 +1771,14 @@ extension AppDelegate {
             if wasCoopVisible {
                 self?.showPanel()
             } else if let prev = prevFrontApp,
-                      prev.bundleIdentifier != wbBundleId,
+                      prev.processIdentifier != wbApp.processIdentifier,
                       prev.bundleIdentifier != Bundle.main.bundleIdentifier {
                 prev.activate(options: [])
             }
         }
 
-        if let snap = found {
+        if var snap = found {
+            snap["region"] = resolvedRegion
             postWorkBuddyQuotaToServer(snap, accountId: accountId)
             logPaste("syncWorkBuddyAppQuota ok remaining=\(snap["remaining"] ?? "?") plan=\(snap["plan"] ?? "")")
             completion(snap)

@@ -159,13 +159,6 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     return true;
   }
 
-  if (pathname === "/api/cooperation/quota/channel-switches/dismiss-migration" && req.method === "POST") {
-    if (!ctx?.verifyMutationAuth?.(req, res)) return true;
-    const channelSwitches = defaultQuotaEngine.dismissChannelMigrationNotice();
-    sendJson(res, 200, { ok: true, channelSwitches });
-    return true;
-  }
-
   if (pathname === "/api/cooperation/quota/channel-switches" && req.method === "POST") {
     if (!ctx?.verifyMutationAuth?.(req, res)) return true;
     const body = await readJsonBody(req).catch(() => ({}));
@@ -346,7 +339,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     if (!ctx.verifyMutationAuth(req, res)) return true;
     const body = await readJsonBody(req);
     if (body?.tier_override !== undefined) {
-      const saved = setQuotaTierOverride(body.tier_override, body.account_id || "");
+      const saved = setQuotaTierOverride(body.tier_override, body.account_id || "", body.scope || "");
       const refreshed = await getCooperationQuota({ force: false });
       sendJson(res, 200, { ...saved, quota: refreshed });
       return true;

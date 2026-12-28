@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
-  setAccountSecret, hasAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
+  setAccountSecret, hasAccountSecret, fetchQuota, getCachedProviderSnapshot, parseResetLabelToIso, scanInstalledProviders,
   scanUnregisteredAgentApps, detectRegionForBrandKey,
   getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot,
   PRESET_PROVIDERS, EXTRA_DETECTABLE_PROVIDERS,
@@ -64,7 +64,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     sendJson(res, 200, {
       ok: true,
       items,
-      unregisteredApps: scanUnregisteredAgentApps(),
+      unregisteredApps: [],
       config: publicProvidersView(),
       discovery: discoverLocalAccounts({ installedItems: items }),
       discoverySettings: getDiscoverySettings(),
@@ -494,10 +494,23 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const cfg = loadProvidersConfig();
     const p = cfg.providers.find((x) => x.id === body.providerId) || cfg.providers[0];
     const a = p.accounts.find((x) => x.id === body.accountId) || p.accounts[0];
+    const cachedOnly = body.cachedOnly === true;
     const isAuto = Boolean(body.auto);
-    const isForce = body.force === true || !isAuto;
+    const isForce = body.force === true || (!isAuto && !cachedOnly);
     const reason = String(body.reason || "");
-    const snapshot = await fetchQuota(p, a, fetch, undefined, { auto: isAuto, force: isForce, reason });
+    if (cachedOnly) {
+      const cachedSnap = getCachedProviderSnapshot(p, a);
+      if (cachedSnap) {
+        sendJson(res, 200, {
+          ok: true,
+          cached: true,
+          snapshot: cachedSnap,
+          history: getQuotaHistory(p.id, a.id, 30),
+        });
+        return true;
+      }
+    }
+    const snapshot = await fetchQuota(p, a, fetch, undefined, { auto: isAuto || cachedOnly, force: isForce, reason });
     const localPlan = detectLocalProviderPlan(p.id);
     const resolvedPlan = String(snapshot?.plan || localPlan.plan || "").trim().slice(0, 20);
     let configChanged = false;

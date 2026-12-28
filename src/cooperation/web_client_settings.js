@@ -2530,6 +2530,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // ===== LOCAL QUOTA STATUS PILL & USAGE BAR POPOVER =====
   let latestQuotaData = null;
+  let editingBuiltinAcctId = "";
+  let editingBuiltinAlertScope = "";
+  let builtinAlertDraftKey = "";
+  let builtinAlertDraftPct = {};
+  let builtinNewAcctAlertDraft = { enabled: {}, modes: {}, pcts: {} };
+
+  function normalizeBuiltinScope(scope) {
+    const s = typeof scope === "string" ? scope.trim().toLowerCase() : "";
+    if (s === "antigravity" || s === "builtin_antigravity") return "antigravity";
+    if (s === "gemini_app" || s === "builtin_gemini_app") return "gemini_app";
+    return "";
+  }
 
   function quotaBarToneClass(pct) {
     const n = Number(pct);
@@ -3878,12 +3890,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     });
 
-    let editingBuiltinAcctId = "";
-    let editingBuiltinAlertScope = "";
-    let builtinAlertDraftKey = "";
-    let builtinAlertDraftPct = {};
-    let builtinNewAcctAlertDraft = { enabled: {}, modes: {}, pcts: {} };
-
     const syncTierSegmentedUi = (val) => {
       const clean = ["auto", "pro", "ultra", "free"].includes(String(val || "auto").toLowerCase())
         ? String(val || "auto").toLowerCase()
@@ -3928,17 +3934,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const box = document.getElementById("quotaAccountAlertSection");
       if (!box) return;
       if (scopeOverride !== null && scopeOverride !== undefined) {
-        editingBuiltinAlertScope = String(scopeOverride || "").trim();
+        editingBuiltinAlertScope = normalizeBuiltinScope(scopeOverride);
+      } else if (!editingBuiltinAlertScope) {
+        editingBuiltinAlertScope = normalizeBuiltinScope(document.getElementById("quotaAccountDialog")?.dataset?.scope || "");
       }
       const list = Array.isArray(latestQuotaData?.accounts_summary) ? latestQuotaData.accounts_summary : accountsSummary;
+      const scopeActiveId = editingBuiltinAlertScope === "gemini_app"
+        ? (latestQuotaData?.gemini_app_account?.id || "")
+        : (editingBuiltinAlertScope === "antigravity" ? (latestQuotaData?.agy_account?.id || "") : "");
       const resolved = isNewMode
         ? null
         : (targetAcct
           || (editingBuiltinAcctId ? list.find((x) => x.id === editingBuiltinAcctId) : null)
+          || (scopeActiveId ? list.find((x) => x.id === scopeActiveId) : null)
           || list.find((x) => x.is_active)
           || list[0]
           || null);
-      const aid = isNewMode ? "" : String(resolved?.id || latestQuotaData?.agy_account?.id || latestQuotaData?.account?.id || "").trim();
+      const aid = isNewMode ? "" : String(resolved?.id || scopeActiveId || latestQuotaData?.agy_account?.id || latestQuotaData?.account?.id || "").trim();
       if (!isNewMode) editingBuiltinAcctId = aid;
       const draftScopeKey = (isNewMode ? "__new__" : aid) + "|" + editingBuiltinAlertScope;
       if (builtinAlertDraftKey !== draftScopeKey) {
@@ -4091,7 +4103,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         editingBuiltinAcctId = target.id;
         if (emailEl) emailEl.value = target.email || "";
         if (labelEl) labelEl.value = target.label || "";
-        syncTierSegmentedUi(target.tier_override || "auto");
+        const scopedTier = editingBuiltinAlertScope === "antigravity"
+          ? (target.agy_tier_override || target.tier_override || "auto")
+          : (editingBuiltinAlertScope === "gemini_app"
+            ? (target.gemini_app_tier_override || target.tier_override || "auto")
+            : (target.tier_override || "auto"));
+        syncTierSegmentedUi(scopedTier);
         if (titleEl) titleEl.textContent = "账号信息";
         if (modeMetaEl) modeMetaEl.textContent = target.is_live ? "当前实时登录" : "";
         if (saveBtn) saveBtn.textContent = "保存更改";
@@ -4123,9 +4140,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         const chipTitle = a.is_live
           ? "点击编辑 · 当前实时登录账号"
           : "点击直接编辑该账号";
+        const scopedTierLabel = editingBuiltinAlertScope === "antigravity"
+          ? (a.agy_tier || a.tier)
+          : (editingBuiltinAlertScope === "gemini_app"
+            ? (a.gemini_app_tier || a.tier)
+            : a.tier);
         const metaText = a.is_live
-          ? (a.tier && a.tier !== "未识别方案" ? (a.tier + " · 当前登录") : "当前登录")
-          : (a.tier || "未识别方案");
+          ? (scopedTierLabel && scopedTierLabel !== "未识别方案" ? (scopedTierLabel + " · 当前登录") : "当前登录")
+          : (scopedTierLabel || "未识别方案");
         return (
           '<div class="quota-mgr-item' + (isSelected ? ' is-selected' : '') + '" role="button" tabindex="0" data-mgr-edit="' + esc(a.id) + '" title="' + esc(chipTitle) + '">' +
             '<div class="quota-mgr-main">' +
@@ -4238,8 +4260,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (!dlg) return;
       const list = Array.isArray(latestQuotaData?.accounts_summary) ? latestQuotaData.accounts_summary : accountsSummary;
       const wantedId = typeof editAcctId === "string" ? editAcctId : "";
-      const target = (wantedId ? list.find((x) => x.id === wantedId) : null) || list.find((x) => x.is_active) || list[0] || null;
-      editingBuiltinAlertScope = String(scope || "").trim();
+      editingBuiltinAlertScope = normalizeBuiltinScope(scope);
+      dlg.dataset.scope = editingBuiltinAlertScope;
+      const scopeDefaultId = editingBuiltinAlertScope === "gemini_app"
+        ? (latestQuotaData?.gemini_app_account?.id || "")
+        : (editingBuiltinAlertScope === "antigravity" ? (latestQuotaData?.agy_account?.id || "") : "");
+      const target =
+        (wantedId ? list.find((x) => x.id === wantedId) : null) ||
+        (scopeDefaultId ? list.find((x) => x.id === scopeDefaultId) : null) ||
+        list.find((x) => x.is_active) ||
+        list[0] ||
+        null;
       applyAccountToForm(target, { focusField: target ? "label" : "email" });
       renderAccountManagerList();
       dlg.showModal();
@@ -4562,11 +4593,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         return;
       }
       const saveBtn = document.getElementById("btnQuotaMgrSave");
+      const currentScope = normalizeBuiltinScope(
+        editingBuiltinAlertScope || document.getElementById("quotaAccountDialog")?.dataset?.scope || "",
+      );
       if (saveBtn) saveBtn.disabled = true;
       try {
         const res = await api("/api/cooperation/quota/accounts", {
           method: "POST",
-          body: JSON.stringify({ email, label, tier_override, switch_to }),
+          body: JSON.stringify({ email, label, tier_override, switch_to, scope: currentScope }),
         });
         const savedId = String(res?.account?.id || email.toLowerCase() || label).trim();
         const alertPatch = typeof window.__gcCollectBuiltinMgrAlertPatch === "function"

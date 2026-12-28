@@ -314,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var hotUpdateInProgress = false
     var shellUpdateInProgress = false
     var cachedNodeBinaryURL: URL?
+    var cachedNodeSupportsSystemCA: Bool = false
     var speechBridgeManager: SpeechBridgeManager?
     var didResolveNodeBinary = false
     var lastPassiveQuotaCheckTime: TimeInterval = 0

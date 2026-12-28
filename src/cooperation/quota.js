@@ -974,11 +974,34 @@ function resolveTargetAccountId(store, explicitAccountId = "", scope = "") {
   return firstKey || "default";
 }
 
-export function upsertQuotaAccount({ id = "", email = "", label = "", tier_override = "auto", switch_to = false } = {}) {
+function normalizeBuiltinAccountScope(scope = "") {
+  const s = String(scope || "").trim().toLowerCase();
+  if (s === "antigravity" || s === "builtin_antigravity") return "antigravity";
+  if (s === "gemini_app" || s === "builtin_gemini_app") return "gemini_app";
+  return "";
+}
+
+function getAccountTierOverride(rec, scope = "") {
+  const norm = normalizeBuiltinAccountScope(scope);
+  const valid = (v) => ["auto", "free", "pro", "ultra"].includes(String(v || "").trim().toLowerCase())
+    ? String(v).trim().toLowerCase()
+    : "";
+  if (norm === "antigravity") {
+    return valid(rec?.agy_tier_override) || valid(rec?.tier_override) || "auto";
+  }
+  if (norm === "gemini_app") {
+    return valid(rec?.gemini_app_tier_override) || valid(rec?.tier_override) || "auto";
+  }
+  return valid(rec?.tier_override) || "auto";
+}
+
+export function upsertQuotaAccount({ id = "", email = "", label = "", tier_override = undefined, switch_to = false, scope = "" } = {}) {
   const cleanEmail = String(email || "").trim().toLowerCase();
   const cleanLabel = String(label || "").trim();
   const cleanId = normalizeAccountId(id || cleanEmail || cleanLabel);
   if (!cleanId) throw new Error("email or label is required");
+  const normScope = normalizeBuiltinAccountScope(scope);
+  const hasTierOverride = tier_override !== undefined;
   const cleanTier = ["auto", "free", "pro", "ultra"].includes(String(tier_override || "auto").trim().toLowerCase())
     ? String(tier_override || "auto").trim().toLowerCase()
     : "auto";
@@ -988,18 +1011,57 @@ export function upsertQuotaAccount({ id = "", email = "", label = "", tier_overr
   const rec = ensureAccountRecord(store, cleanId, {
     email: cleanEmail,
     label: cleanLabel,
-    tier_override: cleanTier,
+    tier_override: normScope ? "auto" : cleanTier,
   });
   if (cleanEmail) rec.email = cleanEmail;
   if (cleanLabel || !existed) rec.label = cleanLabel;
-  if (tier_override !== undefined) rec.tier_override = cleanTier;
+  if (hasTierOverride) {
+    if (normScope === "antigravity") {
+      rec.agy_tier_override = cleanTier;
+    } else if (normScope === "gemini_app") {
+      rec.gemini_app_tier_override = cleanTier;
+    } else {
+      rec.tier_override = cleanTier;
+      rec.agy_tier_override = cleanTier;
+      rec.gemini_app_tier_override = cleanTier;
+    }
+  }
   rec.updated_at = new Date().toISOString();
 
-  if (switch_to || !store.active_account_id) {
+  const fallbackOther =
+    (store.active_account_id && store.accounts[store.active_account_id])
+      ? store.active_account_id
+      : ((store.last_live_account_id && store.accounts[store.last_live_account_id]) ? store.last_live_account_id : cleanId);
+
+  if (switch_to) {
+    if (normScope === "antigravity") {
+      if (!store.gemini_app_active_account_id || !store.accounts[store.gemini_app_active_account_id]) {
+        store.gemini_app_active_account_id = fallbackOther;
+      }
+      store.agy_active_account_id = cleanId;
+      store.active_account_id = cleanId;
+    } else if (normScope === "gemini_app") {
+      if (!store.agy_active_account_id || !store.accounts[store.agy_active_account_id]) {
+        store.agy_active_account_id = fallbackOther;
+      }
+      store.gemini_app_active_account_id = cleanId;
+    } else {
+      store.active_account_id = cleanId;
+      store.agy_active_account_id = cleanId;
+      store.gemini_app_active_account_id = cleanId;
+    }
+  } else if (!store.active_account_id) {
     store.active_account_id = cleanId;
   }
   saveAccountsStore(store);
-  return { ok: true, account: rec, active_account_id: store.active_account_id };
+  return {
+    ok: true,
+    account: rec,
+    active_account_id: store.active_account_id,
+    agy_active_account_id: store.agy_active_account_id,
+    gemini_app_active_account_id: store.gemini_app_active_account_id,
+    scope: normScope || "all",
+  };
 }
 
 export function switchQuotaAccount(accountId, scope = "") {
@@ -1439,17 +1501,26 @@ export function saveWebQuotaTelemetry({
   };
 }
 
-export function setQuotaTierOverride(tier = "auto", account_id = "") {
+export function setQuotaTierOverride(tier = "auto", account_id = "", scope = "") {
   const clean = String(tier || "auto").trim().toLowerCase();
   const allowed = new Set(["auto", "free", "pro", "ultra"]);
   const next = allowed.has(clean) ? clean : "auto";
+  const normScope = normalizeBuiltinAccountScope(scope);
   const store = loadAccountsStore();
-  const targetId = resolveTargetAccountId(store, account_id, "gemini_app");
+  const targetId = resolveTargetAccountId(store, account_id, normScope || "gemini_app");
   const rec = ensureAccountRecord(store, targetId);
-  rec.tier_override = next;
+  if (normScope === "antigravity") {
+    rec.agy_tier_override = next;
+  } else if (normScope === "gemini_app") {
+    rec.gemini_app_tier_override = next;
+  } else {
+    rec.tier_override = next;
+    rec.agy_tier_override = next;
+    rec.gemini_app_tier_override = next;
+  }
   rec.updated_at = new Date().toISOString();
   saveAccountsStore(store);
-  return { ok: true, account_id: targetId, tier_override: next };
+  return { ok: true, account_id: targetId, tier_override: next, scope: normScope || "all" };
 }
 
 function resolveTierCode(detectedTierName, overrideCode) {
@@ -1570,8 +1641,12 @@ function syncLiveTelemetryToAccountsStore(rawData, structuredPools, routingAdvic
 
 function buildAccountsSummaryList(store, liveId, activeId) {
   const entries = Object.values(store.accounts).map((rec) => {
-    const tierCode = resolveTierCode(rec.detected_tier || "", rec.tier_override || "auto");
+    const agyTierOverride = getAccountTierOverride(rec, "antigravity");
+    const gemTierOverride = getAccountTierOverride(rec, "gemini_app");
+    const tierCode = resolveTierCode(rec.detected_tier || "", agyTierOverride);
     const tier = tierDisplayName(tierCode, rec.detected_tier || "");
+    const gemTierCode = resolveTierCode(rec.detected_tier || "", gemTierOverride);
+    const gemTier = tierDisplayName(gemTierCode, rec.detected_tier || "");
     const snap = rec.agy_snapshot || null;
     const snapPools = Array.isArray(snap?.agy_pools) ? snap.agy_pools : [];
     const gemPool = snapPools.find((p) => p.pool === "agy_gemini_weekly");
@@ -1612,6 +1687,10 @@ function buildAccountsSummaryList(store, liveId, activeId) {
       tier,
       tier_code: tierCode,
       tier_override: rec.tier_override || "auto",
+      agy_tier: tier,
+      agy_tier_override: agyTierOverride,
+      gemini_app_tier: gemTier,
+      gemini_app_tier_override: gemTierOverride,
       is_live: isLive,
       is_active: rec.id === activeId,
       agy_gemini_pct: agyGemPct,
@@ -1654,7 +1733,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const detectedTierName = String(activeRec?.detected_tier || "").trim();
   const accountEmail = activeRec?.email || "";
   const accountLabel = activeRec?.label || "";
-  const tierOverride = activeRec?.tier_override || "auto";
+  const tierOverride = getAccountTierOverride(activeRec, "antigravity");
   const tierCode = resolveTierCode(detectedTierName, tierOverride);
   const tierDetected = tierCode !== "unknown";
   const accountTier = tierDisplayName(tierCode, detectedTierName);
@@ -1662,7 +1741,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const isFree = tierCode === "free";
 
   const gemDetectedTierName = String(gemRec?.detected_tier || "").trim();
-  const gemTierOverride = gemRec?.tier_override || "auto";
+  const gemTierOverride = getAccountTierOverride(gemRec, "gemini_app");
   const gemTierCode = resolveTierCode(gemDetectedTierName, gemTierOverride);
   const gemAccountTier = tierDisplayName(gemTierCode, gemDetectedTierName);
   const gemAccountObj = {

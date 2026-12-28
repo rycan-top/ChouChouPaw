@@ -541,46 +541,56 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "file_read",
     label: "读文件与检索",
+    desc: "读取源码、正则搜索、符号引用与目录结构",
     tools: ["read_file", "batch_read_files", "search_files", "find_symbol_refs", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots"],
   },
   {
     id: "file_write",
     label: "写文件与补丁",
+    desc: "原子写入、精准替换、补丁应用与快照回滚",
     tools: ["write_file", "edit_file", "apply_patch", "rollback_file"],
   },
   {
     id: "shell",
     label: "Shell 与后台任务",
+    desc: "执行本机命令、管理长时后台作业与日志",
     tools: ["run_shell", "run_background_shell", "read_shell_job", "list_shell_jobs", "stop_shell_job"],
   },
   {
     id: "terminal",
     label: "终端会话控制",
+    desc: "读写 iTerm2 / Terminal / tmux 交互终端",
     tools: ["list_terminal_sessions", "open_terminal_session", "send_terminal_command", "send_terminal_key", "read_terminal_output", "close_terminal_session"],
   },
   {
     id: "macos",
     label: "macOS 系统与剪贴板",
+    desc: "剪贴板、截屏、AppleScript、通知与应用控制",
     tools: ["get_clipboard", "set_clipboard", "open_app_or_path", "run_applescript", "take_screenshot", "send_notification", "list_running_apps", "get_system_info"],
   },
   {
     id: "workspace",
     label: "工作区与 Git 交接",
+    desc: "切换项目目录、读写交接进度与 Git 变更审查",
     tools: ["project_bootstrap", "get_active_workspace", "set_active_workspace", "read_handoff", "write_handoff", "get_git_review_summary"],
   },
   {
     id: "antigravity",
-    label: "Antigravity 与本地 Agent 编排",
+    label: "Agent 编排与桌面任务",
+    desc: "本地 CLI/Agent 委派、Antigravity 桌面任务与 Worktree 隔离",
+    search_keywords: ["Agent 编排", "antigravity", "派单", "委派"],
     tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task", "manage_antigravity_worktree", "dispatch_local_agent"],
   },
   {
     id: "research_web",
     label: "反向调研与网页检视",
+    desc: "触发 Gemini 深度调研与页面 DOM/截图检视",
     tools: ["start_gemini_research", "get_gemini_research_status", "list_gemini_research_jobs", "inspect_web_page"],
   },
   {
     id: "cooperation",
     label: "提示词、会话与队列",
+    desc: "管理提示词库、会话分组与跨会话任务队列",
     tools: [
       "prompt_upsert", "prompt_list", "prompt_delete",
       "folder_upsert", "folder_list", "folder_delete",
@@ -592,6 +602,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "diagnostics",
     label: "诊断、元工具与批处理",
+    desc: "按需路由、批量合并调用、外部 MCP 与健康诊断",
     tools: ["find_tools", "invoke_tool", "do_all_process", "mcp_hub", "diagnose_changes", "mac_mcp_doctor", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
   },
 ];
@@ -639,6 +650,8 @@ export function getMcpToolCatalog(requestedProfile) {
       categories.push({
         id: rule.id,
         label: rule.label,
+        desc: rule.desc || "",
+        ...(Array.isArray(rule.search_keywords) ? { search_keywords: rule.search_keywords } : {}),
         count: matched.length,
         tools: matched,
       });
@@ -653,6 +666,7 @@ export function getMcpToolCatalog(requestedProfile) {
     categories.push({
       id: "other",
       label: "其他工具",
+      desc: "其他已注册的扩展与辅助工具",
       count: others.length,
       tools: others,
     });
@@ -664,13 +678,28 @@ export function getMcpToolCatalog(requestedProfile) {
     if (meta.read_only) readOnlyCount += 1;
   }
 
+  const allRegisteredNames = Object.keys(reg);
+  const frozenCoreCount = allRegisteredNames.filter((n) => FROZEN_CODING_TOOLS.has(n)).length;
+  const profiles = TOOL_PROFILE_OPTIONS.map((opt) => {
+    let toolCount = allRegisteredNames.length;
+    if (opt.value !== "all") {
+      const allow = PROFILE_TOOL_SETS[opt.value];
+      toolCount = allow ? allRegisteredNames.filter((n) => allow.has(n)).length : 0;
+    }
+    return {
+      ...opt,
+      tool_count: toolCount,
+    };
+  });
+
   const catalog = {
     profile,
     total,
     read_only_count: readOnlyCount,
     write_count: total - readOnlyCount,
+    frozen_core_count: frozenCoreCount,
     categories,
-    profiles: TOOL_PROFILE_OPTIONS,
+    profiles,
   };
   toolCatalogCache.set(profile, catalog);
   return catalog;

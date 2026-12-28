@@ -10,12 +10,16 @@ export function isGeminiAppInstalled() {
   try {
     if (process.platform === "darwin") {
       return fs.existsSync("/Applications/Gemini.app")
-        || fs.existsSync(path.join(os.homedir(), "Applications", "Gemini.app"));
+        || fs.existsSync(path.join(os.homedir(), "Applications", "Gemini.app"))
+        || fs.existsSync("/Applications/Google Gemini.app")
+        || fs.existsSync(path.join(os.homedir(), "Applications", "Google Gemini.app"));
     }
     if (process.platform === "win32") {
       const local = process.env.LOCALAPPDATA || "";
-      return Boolean(local) && (fs.existsSync(path.join(local, "Programs", "Gemini", "Gemini.exe"))
-        || fs.existsSync(path.join(local, "Gemini", "Gemini.exe")));
+      const progFiles = process.env.ProgramFiles || "";
+      return (Boolean(local) && (fs.existsSync(path.join(local, "Programs", "Gemini", "Gemini.exe"))
+        || fs.existsSync(path.join(local, "Gemini", "Gemini.exe"))))
+        || (Boolean(progFiles) && fs.existsSync(path.join(progFiles, "Gemini", "Gemini.exe")));
     }
   } catch {}
   return false;

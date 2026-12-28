@@ -240,6 +240,18 @@ async function fetchWithRetry(url, opts = {}, timeoutMs = 6000, retries = 0) {
   throw lastErr || new Error("网络请求失败");
 }
 
+function formatFetchError(err) {
+  if (!err) return "连接失败";
+  if (err?.name === "AbortError") return "请求更新源超时";
+  const msg = String(err?.message || err);
+  const cause = err?.cause;
+  const causeCode = cause?.code ? String(cause.code) : "";
+  const causeMsg = cause?.message ? String(cause.message) : "";
+  if (causeCode && !msg.includes(causeCode)) return `${msg}: ${causeCode}`;
+  if (causeMsg && !msg.includes(causeMsg)) return `${msg}: ${causeMsg}`;
+  return msg;
+}
+
 /** @param {{ repo?: string, appcastUrl?: string, currentVersion?: string }} [options] @returns {Promise<Record<string, any>>} */
 export async function checkForUpdates({
   repo = process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO,
@@ -312,7 +324,8 @@ export async function checkForUpdates({
       else if (r.notPublished) notPublishedYet = true;
       else if (r.error) lastError = r.error;
     } catch (err) {
-      lastError = err?.name === "AbortError" ? "请求更新源超时" : String(err?.message || err);
+      lastError = formatFetchError(err);
+      console.error("[updater] explicit appcast check failed:", lastError);
     }
   } else {
     // Production default: race appcast.xml and GitHub Releases API in parallel so first check finishes in ~1-2s.
@@ -334,8 +347,9 @@ export async function checkForUpdates({
     } catch (aggErr) {
       if (!lastError && !notPublishedYet) {
         const first = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
-        lastError = first?.name === "AbortError" ? "请求更新源超时" : String(first?.message || "连接更新源失败");
+        lastError = formatFetchError(first);
       }
+      console.error("[updater] update check failed:", lastError);
     }
   }
 

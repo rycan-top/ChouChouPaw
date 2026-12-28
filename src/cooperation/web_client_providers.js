@@ -60,7 +60,7 @@ export const CLIENT_SCRIPT_PART = `
           provSaveLocalCache();
         }
       }
-      toast(on ? "✓ 已开启该账号非官方通道（2 倍刷新）" : "已关闭该账号非官方通道，已停止请求并保留上次数据");
+      toast(on ? "✓ 已开启该账号非官方通道（2 倍频率刷新）" : "已关闭该账号非官方通道，已停止请求并保留上次数据");
       provRender();
       if (on) {
         await provFetchOne(cleanPid, true);
@@ -471,11 +471,14 @@ export const CLIENT_SCRIPT_PART = `
       ev.preventDefault();
       ev.stopPropagation();
       const bid = vlineBuiltin.dataset.provVlineBuiltin || "builtin_antigravity";
+      const wasVisible = provIsBuiltinVisible(bid);
       provSetBuiltinVisible(bid, true);
       provVendorModalId = "";
       provRender();
-      if (typeof window.__gcOpenQuotaAccountManager === "function") {
+      if (wasVisible && typeof window.__gcOpenQuotaAccountManager === "function") {
         window.__gcOpenQuotaAccountManager("", bid === "builtin_gemini_app" ? "gemini_app" : "antigravity");
+      } else if (!wasVisible) {
+        toast("✓ 已恢复显示");
       }
       return;
     }
@@ -693,14 +696,14 @@ export const CLIENT_SCRIPT_PART = `
     const fn = provWbWaiters.get(reqId);
     if (fn) { provWbWaiters.delete(reqId); fn(payload); }
   };
-  function callNativeSyncWorkBuddyQuota(accountId = "", silentOnly = false) {
+  function callNativeSyncWorkBuddyQuota(accountId = "", silentOnly = false, region = "") {
     const handler = window.webkit?.messageHandlers?.syncWorkBuddyAppQuota;
     if (!handler) return Promise.resolve({ ok: false, no_bridge: true, hint: "在浏览器里无法同步，请在 cooperation App 内打开" });
     const reqId = "wb_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     return new Promise((resolve) => {
       const timer = setTimeout(() => { provWbWaiters.delete(reqId); resolve({ ok: false, hint: "读取 WorkBuddy 积分面板超时" }); }, 5000);
       provWbWaiters.set(reqId, (res) => { clearTimeout(timer); resolve(res || { ok: false }); });
-      handler.postMessage({ reqId, accountId, silentOnly });
+      handler.postMessage({ reqId, accountId, silentOnly, region });
     });
   }
 
@@ -734,7 +737,7 @@ export const CLIENT_SCRIPT_PART = `
     if (/5\s*(h|小时)/i.test(s) || /当前/.test(s)) return "5h";
     if (/7\s*(d|天)/i.test(s) || /周/.test(s)) return "7d";
     if (/月|month/i.test(s)) return "本月";
-    return s.slice(0, 6);
+    return s;
   }
   function provRingColor(remPct, accent = "purple") {
     if (remPct <= 10) return "var(--q-danger,#dc2626)";
@@ -743,14 +746,15 @@ export const CLIENT_SCRIPT_PART = `
     if (accent === "green") return "var(--q-green,#16a34a)";
     return "var(--q-purple,#7c3aed)";
   }
-  function provRenderRingSvg(pctVal, remPct, shortLabel, accent = "purple") {
+  function provRenderRingSvg(pctVal, remPct, shortLabel, accent = "purple", fullLabel = "") {
     const safe = Math.max(0, Math.min(100, Number(pctVal) || 0));
     const r = 18;
     const c = 2 * Math.PI * r;
     const dash = ((safe / 100) * c).toFixed(1);
     const col = provRingColor(remPct, accent);
     const disp = Math.round(safe) + "%";
-    return '<div class="prov-ring-item">' +
+    const tip = String(fullLabel || shortLabel || "").trim();
+    return '<div class="prov-ring-item"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' +
       '<svg class="prov-ring-svg" viewBox="0 0 44 44" aria-hidden="true">' +
         '<circle cx="22" cy="22" r="' + r + '" fill="none" class="prov-ring-track" stroke-width="4"/>' +
         '<circle cx="22" cy="22" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="4" stroke-linecap="round" stroke-dasharray="' + dash + ' ' + c.toFixed(1) + '" transform="rotate(-90 22 22)"/>' +
@@ -1426,10 +1430,11 @@ export const CLIENT_SCRIPT_PART = `
     }
     provRender();
   };
-  window.__gcOpenManageModelsDrawer = ({ scrollToDiscovery = false, scrollToSettings = false } = {}) => {
+  window.__gcOpenManageModelsDrawer = ({ scrollToDiscovery = false, scrollToSettings = false, expandRefresh = false } = {}) => {
     provDrawerOpen = true;
     provDrawerScrollToDiscovery = Boolean(scrollToDiscovery);
     provDrawerScrollToSettings = Boolean(scrollToSettings);
+    if (expandRefresh) provDrawerExpandRefresh = true;
     provRender();
     provRefreshDrawerChannelState();
   };
@@ -1767,7 +1772,7 @@ export const CLIENT_SCRIPT_PART = `
         if (synced) return { ok: true, snapshot: key ? provSnapCache[key] : null };
       }
       if ((p.id === "workbuddy" || p.id === "workbuddy-intl") && !acct.hasKey && window.webkit?.messageHandlers?.syncWorkBuddyAppQuota) {
-        const synced = await provSyncWorkBuddyApp({ accountId: acct.id, silentOnly: false, showFeedback: false });
+        const synced = await provSyncWorkBuddyApp({ providerId: p.id, accountId: acct.id, silentOnly: false, showFeedback: false });
         if (synced) return { ok: true, snapshot: key ? provSnapCache[key] : null };
       }
       const r = await api("/api/cooperation/providers/quota", {
@@ -1855,10 +1860,11 @@ export const CLIENT_SCRIPT_PART = `
     if (!wbProv) return false;
     const wbAcct = wbProv.accounts.find((a) => a.id === (accountId || wbProv.activeAccountId)) || wbProv.accounts[0];
     if (!wbAcct) return false;
-    let res = await callNativeSyncWorkBuddyQuota(wbAcct.id, silentOnly);
+    const reqRegion = (wbProv.id === "workbuddy-intl" || wbProv.region === "intl") ? "intl" : "cn";
+    let res = await callNativeSyncWorkBuddyQuota(wbAcct.id, silentOnly, reqRegion);
     if (allowRetry && !res?.ok && !res?.silent_skip && !res?.no_bridge) {
       await new Promise((r) => setTimeout(r, 900));
-      res = await callNativeSyncWorkBuddyQuota(wbAcct.id, silentOnly);
+      res = await callNativeSyncWorkBuddyQuota(wbAcct.id, silentOnly, reqRegion);
     }
     if (!res?.ok) {
       if (!silentOnly || !res?.silent_skip) {
@@ -1884,12 +1890,13 @@ export const CLIENT_SCRIPT_PART = `
           breakdown: res.breakdown || undefined,
           packages: Array.isArray(res.packages) ? res.packages : undefined,
           resetAt: res.reset_at || "",
-          region: res.region || "cn",
+          region: res.region || reqRegion,
           source: "workbuddy_panel_ax",
         }),
       });
       if (saved?.config) provCfg = saved.config;
-      const targetProv = provExternalProviders().find((x) => x.id === (res.region === "intl" ? "workbuddy-intl" : "workbuddy")) || wbProv;
+      const syncedRegion = res.region || reqRegion;
+      const targetProv = provExternalProviders().find((x) => x.id === (syncedRegion === "intl" ? "workbuddy-intl" : "workbuddy")) || wbProv;
       const targetAcct = targetProv.accounts.find((a) => a.id === wbAcct.id) || targetProv.accounts[0] || wbAcct;
       const origK = provCacheKey(wbProv, wbAcct);
       const k = provCacheKey(targetProv, targetAcct);
@@ -2594,15 +2601,15 @@ export const CLIENT_SCRIPT_PART = `
           const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
           const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
           const acc = idx === 0 ? "ok" : (idx === 1 ? "purple" : "green");
-          return provRenderRingSvg(rem, rem, provShortWinLabel(w.label), acc);
+          return provRenderRingSvg(rem, rem, provShortWinLabel(w.label), acc, w.label);
         }).join("") + '</div>';
-        const rs = wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean).slice(0, 2).join(" · ");
+        const rs = Array.from(new Set(wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean))).slice(0, 2).join(" · ");
         if (rs) subText = rs;
       } else if (isMuseApp) {
         rightVisual = '<button type="button" class="btn xs primary" data-prov-sync-muse-app="1" title="打开 Muse.app 设置页只读同步周限额">打开 Muse 设置同步</button>';
         subText = museFailReason || "未同步 · 点击打开 Muse 设置只读同步";
       } else if (isWorkBuddy) {
-        rightVisual = '<button type="button" class="btn xs primary" data-prov-sync-wb-app="1" title="打开 WorkBuddy 积分面板只读同步">打开 WorkBuddy 查看积分</button>';
+        rightVisual = '<button type="button" class="btn xs primary" data-prov-sync-wb-app="' + esc(pid) + '" title="打开 WorkBuddy 积分面板只读同步">打开 WorkBuddy 查看积分</button>';
         subText = wbFailReason || "点击打开 WorkBuddy 积分面板只读同步";
       } else if (isNoPublicApiManual) {
         subText = "无公开额度接口";
@@ -2651,7 +2658,7 @@ export const CLIENT_SCRIPT_PART = `
         '<div class="prov-menu-pop' + (provOpenMenuPid === pid ? ' is-open' : '') + '">' +
           '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑</button>' +
           (isMuseApp ? '<button type="button" class="prov-menu-item" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
-          (isWorkBuddy ? '<button type="button" class="prov-menu-item" data-prov-sync-wb-app="1">打开 WorkBuddy 查看积分</button>' : '') +
+          (isWorkBuddy ? '<button type="button" class="prov-menu-item" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
           '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>' +
           '<button type="button" class="prov-menu-item" data-prov-hide="' + esc(pid) + '">隐藏</button>' +
         '</div>' +
@@ -2706,7 +2713,7 @@ export const CLIENT_SCRIPT_PART = `
       } else if (isWorkBuddy && wbFailReason && creditsObj) {
         card += '<div class="prov-err-box">' +
           '<span>' + (snap?.credits || (snap?.windows && snap.windows.length) ? '<span class="tag-quiet">上次同步</span> ' : '<span class="tag-quiet">已过期</span> ') + esc(wbFailReason) + (snap?.updatedAt ? '（更新于 ' + esc(provFormatLocalHm(snap.updatedAt)) + '）' : '') + '</span>' +
-          '<button type="button" class="btn xs primary" data-prov-sync-wb-app="1">打开 WorkBuddy 查看积分</button>' +
+          '<button type="button" class="btn xs primary" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' +
         '</div>';
       } else if (snap?.throttled && Number(snap?.retryAfterMs) > 0) {
         const retryMins = Math.max(1, Math.ceil(Number(snap.retryAfterMs) / 60000));
@@ -2865,7 +2872,7 @@ export const CLIENT_SCRIPT_PART = `
           if (isMuseApp) {
             emptyActs = '<button type="button" class="btn xs primary" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>';
           } else if (pid === "workbuddy" || pid === "workbuddy-intl") {
-            emptyActs = '<button type="button" class="btn xs primary" data-prov-sync-wb-app="1">同步 WorkBuddy 积分</button>';
+            emptyActs = '<button type="button" class="btn xs primary" data-prov-sync-wb-app="' + esc(pid) + '">同步 WorkBuddy 积分</button>';
           } else if (!isLocallyDetected && supportsKey && !acct.hasKey && !keyEditOpen) {
             const keyBtnLbl = (pid === "cursor" || pid === "github-copilot") ? "配置 Token" : "配置 API Key";
             emptyActs = '<button type="button" class="btn xs primary" data-prov-toggle-key="' + esc(pid) + '">' + keyBtnLbl + '</button>'
@@ -3712,7 +3719,17 @@ export const CLIENT_SCRIPT_PART = `
     const isPureBalance = p.adapter === "balance_api" && acct.hasKey && !isSubscriptionAcct;
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
     const supportsKey = isPureBalance || isOpenCode || pid === "workbuddy" || pid === "workbuddy-intl" || pid === "bailian-plan" || pid === "bailian-intl" || pid === "cursor" || pid === "github-copilot" || pid === "zcode" || pid === "zhipu-coding" || pid === "zai" || pid === "zhipu" || pid === "kimi-code" || pid === "kimi-code-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl" || pid === "minimax" || pid === "deepseek" || pid === "moonshot" || pid === "moonshot-intl" || pid === "openrouter" || pid === "doubao-coding" || pid === "doubao-agent" || pid === "doubao-api" || pid === "gemini-api" || pid === "anthropic-api" || pid === "openai-api" || pid === "xai" || pid === "ollama-cloud";
-    const isTokenProvider = pid === "workbuddy" || pid === "cursor" || pid === "github-copilot";
+    const isTokenProvider = pid === "workbuddy" || pid === "workbuddy-intl" || pid === "cursor" || pid === "github-copilot";
+    const dualBrandDef = provFindBrandDef(p.brand || pid) || (
+      (pid === "minimax-plan" || pid === "minimax-plan-intl")
+        ? {
+            brand: "minimax-plan",
+            name: "MiniMax M Plan",
+            cn: { providerId: "minimax-plan", tabLabel: "国内版", badgeLabel: "国内版", baseUrl: "https://api.minimax.cn" },
+            intl: { providerId: "minimax-plan-intl", tabLabel: "国际版", badgeLabel: "国际版", baseUrl: "https://api.minimax.io" },
+          }
+        : null
+    );
     const canBindCli = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode;
     const isUnofficialChannel = provIsUnofficialToggleable(pid, acct);
     const isChannelEnabled = isUnofficialChannel ? provIsAccountChannelEnabled(pid, acct.id) : false;
@@ -3728,6 +3745,24 @@ export const CLIENT_SCRIPT_PART = `
     }).join("");
 
     let bodyHtml = "";
+    // 0. Dual-region switcher (CN / INTL) directly inside Edit modal for all dual-region brands
+    if (dualBrandDef && dualBrandDef.cn?.providerId && dualBrandDef.intl?.providerId) {
+      const isCurIntl = pid === dualBrandDef.intl.providerId || p.region === "intl";
+      const cnLabel = dualBrandDef.cn.tabLabel || dualBrandDef.cn.badgeLabel || "国内版";
+      const intlLabel = dualBrandDef.intl.tabLabel || dualBrandDef.intl.badgeLabel || "国际版";
+      bodyHtml += '<div class="prov-edit-sec" id="provEditRegionSec">' +
+        '<div class="prov-edit-inline-act">' +
+          '<div style="min-width:0;">' +
+            '<strong>服务区域</strong>' +
+            '<div class="card-meta" style="font-size:11px;margin-top:2px;">国内 / 国际独立账本与凭证，点击即时切换</div>' +
+          '</div>' +
+          '<div class="prov-seg" role="tablist" aria-label="服务区域切换">' +
+            '<button type="button" class="prov-seg-btn' + (!isCurIntl ? ' active' : '') + '" data-prov-edit-region-pid="' + esc(dualBrandDef.cn.providerId) + '" data-prov-edit-region-brand="' + esc(dualBrandDef.brand) + '" role="tab" aria-selected="' + (!isCurIntl ? 'true' : 'false') + '">' + esc(cnLabel) + '</button>' +
+            '<button type="button" class="prov-seg-btn' + (isCurIntl ? ' active' : '') + '" data-prov-edit-region-pid="' + esc(dualBrandDef.intl.providerId) + '" data-prov-edit-region-brand="' + esc(dualBrandDef.brand) + '" role="tab" aria-selected="' + (isCurIntl ? 'true' : 'false') + '">' + esc(intlLabel) + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }
     // 1. Account management (switch, rename current account, direct clear/delete at top, add new account)
     bodyHtml += '<div class="prov-edit-sec">' +
       '<div class="prov-edit-sec-head">' +
@@ -3740,7 +3775,7 @@ export const CLIENT_SCRIPT_PART = `
       '</div>' +
       '<div class="prov-edit-accts">' + acctPillsHtml + '</div>' +
       '<div class="prov-inline-form">' +
-        '<input id="provEditRenameAcctInput" type="text" maxlength="40" value="' + esc(acct.label && acct.label !== "主账号" ? acct.label : "") + '" placeholder="当前账号名称 / 邮箱" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
+        '<input id="provEditRenameAcctInput" class="acct-maskable-input" type="text" maxlength="40" value="' + esc(acct.label && acct.label !== "主账号" ? acct.label : "") + '" placeholder="当前账号名称 / 邮箱" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
         '<button type="button" class="btn xs" id="provEditRenameAcctBtn">保存名称</button>' +
       '</div>' +
       '<div class="prov-inline-form">' +
@@ -3757,7 +3792,7 @@ export const CLIENT_SCRIPT_PART = `
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<strong>非官方通道</strong>' +
               '<span class="card-meta acct-maskable">· ' + esc(curAcctDisplay) + '</span>' +
-              '<span class="tag-quiet">2 倍刷新</span>' +
+              '<button type="button" class="prov-getkey-link" id="provEditUnofficialRefreshLink" title="前往刷新频率设置调整具体间隔">2 倍频率刷新 ↗</button>' +
             '</div>' +
             '<div class="card-meta" style="font-size:11px;margin-top:3px;line-height:1.45;">' + esc(PROV_UNOFFICIAL_RISK_COPY) + '</div>' +
           '</div>' +
@@ -3773,16 +3808,7 @@ export const CLIENT_SCRIPT_PART = `
     // 2. API Key / Access Token (wide input, never echoes plaintext)
     if (supportsKey) {
       const editCap = provAuthCapFor(p);
-      const isWbIntl = pid === "workbuddy" && /workbuddy\.ai/i.test(String(p.baseUrl || ""));
-      const wbRegionTabsHtml = pid === "workbuddy"
-        ? '<div class="prov-add-mode-row" style="margin-bottom:2px;">' +
-            '<span class="prov-add-mode-lbl">服务区域</span>' +
-            '<div class="prov-seg" role="tablist" aria-label="WorkBuddy 服务区域">' +
-              '<button type="button" class="prov-seg-btn' + (!isWbIntl ? ' active' : '') + '" data-prov-wb-region="cn" role="tab" aria-selected="' + (!isWbIntl ? 'true' : 'false') + '">国内版</button>' +
-              '<button type="button" class="prov-seg-btn' + (isWbIntl ? ' active' : '') + '" data-prov-wb-region="intl" role="tab" aria-selected="' + (isWbIntl ? 'true' : 'false') + '">国际版</button>' +
-            '</div>' +
-          '</div>'
-        : '';
+      const isWbIntl = pid === "workbuddy-intl";
       bodyHtml += '<div class="prov-edit-sec">' +
         '<div class="prov-edit-sec-head">' +
           '<strong>' + (isTokenProvider ? "Access Token" : (acct.hasKey ? "修改 API Key" : "配置 API Key")) + '</strong>' +
@@ -3793,10 +3819,9 @@ export const CLIENT_SCRIPT_PART = `
             '<span class="prov-auth-pill' + (acct.hasKey ? ' is-ok' : '') + '">' + (acct.hasKey ? '已保存（不回显明文）' : '未配置') + '</span>' +
           '</div>' +
         '</div>' +
-        wbRegionTabsHtml +
         (editCap.keyHint ? '<div class="card-meta" style="font-size:11px;">' + esc(editCap.keyHint) + '</div>' : '') +
         '<div class="prov-edit-key-row">' +
-          provKeyInputHtml("__edit__", pid === "workbuddy"
+          provKeyInputHtml("__edit__", (pid === "workbuddy" || pid === "workbuddy-intl")
             ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : (isWbIntl ? "粘贴国际版 (workbuddy.ai) Access Token" : "粘贴国内版 (codebuddy.cn) Access Token"))
             : (isTokenProvider
               ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : ("粘贴 " + p.name + " Access Token"))
@@ -3908,7 +3933,7 @@ export const CLIENT_SCRIPT_PART = `
       }
       bodyHtml += '<div class="prov-edit-sec" id="provEditAlertSec">' +
         '<div class="prov-edit-sec-head">' +
-          '<strong>用量告警 · ' + esc(provAcctDisplayName(p, acct)) + '</strong>' +
+          '<strong>用量告警 · <span class="acct-maskable">' + esc(provAcctDisplayName(p, acct)) + '</span></strong>' +
           '<div style="display:flex;align-items:center;gap:8px;">' +
             '<span class="card-meta acct-maskable">' + esc(provAcctDisplayName(p, acct)) + '</span>' +
             (alertSchema.kind !== "none"
@@ -4025,6 +4050,7 @@ export const CLIENT_SCRIPT_PART = `
       id: "gemini", name: "Gemini", iconId: "gemini", category: "vendor", tag: "订阅 + API",
       lines: [
         { pid: "builtin_antigravity", name: "AI Pro · Antigravity 额度", kind: "订阅套餐", region: "国际", isBuiltin: true, hint: "本机 Antigravity / Gemini App 自动同步" },
+        { pid: "builtin_gemini_app", name: "Gemini App", kind: "订阅套餐", region: "国际", isBuiltin: true, hint: "本机 Gemini.app / 网页端双周期额度自动同步" },
         { pid: "gemini-api", name: "Gemini API", kind: "API 余额", region: "国际", authMode: "api_key", keyUrl: "https://aistudio.google.com/apikey", hint: "Google AI Studio API Key" },
       ],
     },
@@ -4615,20 +4641,6 @@ export const CLIENT_SCRIPT_PART = `
                 '<div class="prov-mgr-grid">' + relayUnaddedRows.map(renderVendorRow).join("") + '</div>' +
               '</div>'
             : '') +
-          (Array.isArray(provCfg?.unregisteredApps) && provCfg.unregisteredApps.length
-            ? '<div class="prov-drawer-sec">' +
-                '<h4>已发现 · 未登记 · ' + provCfg.unregisteredApps.length + ' <span class="prov-drawer-h4-sub">暂不支持派单，可一键反馈登记</span></h4>' +
-                provCfg.unregisteredApps.map((u) =>
-                  '<div class="prov-unreg-row">' +
-                    '<div style="min-width:0;flex:1;">' +
-                      '<strong style="font-weight:600;">' + esc(u.name) + '</strong>' +
-                      '<div class="card-meta" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(u.path) + '</div>' +
-                    '</div>' +
-                    '<button type="button" class="btn xs ghost" data-prov-unreg-feedback="' + esc(u.name) + '" data-prov-unreg-path="' + esc(u.path) + '">反馈登记</button>' +
-                  '</div>'
-                ).join("") +
-              '</div>'
-            : '') +
           '<div id="provDrawerDiscZone">' + combinedDiscoveryHtml + '</div>' +
           drawerSettingsHtml +
           '<div class="prov-drawer-ticket-hint">' +
@@ -4755,16 +4767,14 @@ export const CLIENT_SCRIPT_PART = `
 
     const builtinCards = provBuildBuiltinCards();
     const totalModels = builtinCards.length + enabled.length;
-    const foldSummaryMeta = totalModels
-      ? (builtinCards.map(x => x.name.replace(/^Antigravity · /, "Agy ")).concat(enabled.map(x => x.name)).slice(0, 4).join(" · ") + "（共 " + totalModels + " 项）")
-      : "未添加模型 · 点「管理模型」选择";
+    const foldSummaryMeta = totalModels ? "" : "未添加模型 · 点「管理模型」选择";
     const foldOpenAttr = provGetFoldOpen() ? " open" : "";
 
     let html =
       '<details class="quota-section-fold" data-quota-fold="providers"' + foldOpenAttr + '>' +
         '<summary class="quota-section-head">' +
           '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>模型额度总览</span></span>' +
-          '<span class="card-meta">' + esc(foldSummaryMeta) + '</span>' +
+          (foldSummaryMeta ? '<span class="card-meta">' + esc(foldSummaryMeta) + '</span>' : '') +
         '</summary>' +
         '<div class="quota-section-fold-body">';
 
@@ -4798,14 +4808,6 @@ export const CLIENT_SCRIPT_PART = `
         '<button type="button" class="prov-tb-btn is-icon' + (provManualRefreshing ? " is-spinning" : "") + '" id="provRefreshAllBtn"' + (provManualRefreshing ? " disabled" : "") + ' title="立即刷新全部模型额度（刷新中禁用防重复点）" aria-label="立即刷新全部模型额度">↻</button>' +
       '</div>' +
     '</div>';
-
-    const migNotice = provChannelSwitches?.migrationNotice;
-    if (migNotice && Array.isArray(migNotice.migratedProviders) && migNotice.migratedProviders.length > 0) {
-      html += '<div class="prov-remind-bar" id="provChannelMigrationBanner" style="margin-bottom:8px;">' +
-        '<span class="prov-remind-text">非官方通道开关已升级为按账号独立控制，原有已开启的通道（' + esc(migNotice.migratedProviders.join("、")) + '）已重置为关闭，请在对应模型编辑弹窗内按需重新开启。</span>' +
-        '<button type="button" class="btn xs ghost" id="btnDismissChannelMigration">知道了</button>' +
-      '</div>';
-    }
 
     const groupedItems = provGroupEnabledForView(builtinCards, enabled);
     const orderedItems = provSortItems(groupedItems);
@@ -5837,17 +5839,53 @@ export const CLIENT_SCRIPT_PART = `
     portal.querySelector("#provEditModalMask")?.addEventListener("click", (ev) => {
       if (ev.target && ev.target.id === "provEditModalMask") closeEditModal();
     });
-    portal.querySelectorAll("[data-prov-wb-region]").forEach(b => b.onclick = async () => {
-      const p = provCfg.providers.find(x => x.id === provEditModalPid);
-      if (!p) return;
-      const region = b.dataset.provWbRegion === "intl" ? "intl" : "cn";
-      const nextUrl = region === "intl" ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn";
-      if (p.baseUrl === nextUrl) return;
-      p.baseUrl = nextUrl;
-      await provSave();
-      provRender();
-      const acct = p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0];
-      if (acct?.hasKey) await provFetchOne(p.id, true);
+    portal.querySelectorAll("[data-prov-edit-region-pid]").forEach(b => b.onclick = async () => {
+      const targetPid = b.dataset.provEditRegionPid;
+      const brand = b.dataset.provEditRegionBrand || "";
+      if (!targetPid || targetPid === provEditModalPid) return;
+      let target = provCfg.providers.find(x => x.id === targetPid);
+      let mutated = false;
+      if (!target) {
+        const allPresets = [...(provCfg.presets || []), ...(provCfg.extraPresets || [])];
+        const preset = allPresets.find(x => x.id === targetPid);
+        const bDef = provFindBrandDef(brand || targetPid);
+        const isIntl = targetPid === bDef?.intl?.providerId || /-intl$|^zai$/.test(targetPid);
+        const slot = isIntl ? bDef?.intl : bDef?.cn;
+        const name = preset?.name || (bDef ? (bDef.name + (isIntl ? "（国际版）" : "")) : targetPid);
+        const adapter = preset?.adapter || ((targetPid === "workbuddy" || targetPid === "workbuddy-intl" || targetPid === "bailian-plan" || targetPid === "bailian-intl") ? "local_auto" : "balance_api");
+        const baseUrl = preset?.baseUrl || slot?.baseUrl || "";
+        const needsKey = adapter === "balance_api" || targetPid === "workbuddy" || targetPid === "workbuddy-intl";
+        target = {
+          id: targetPid,
+          name,
+          adapter,
+          baseUrl,
+          enabled: true,
+          order: provCfg.providers.length + 1,
+          activeAccountId: targetPid + "-main",
+          accounts: [{ id: targetPid + "-main", label: "主账号", plan: "", authType: needsKey ? "api_key" : "session_ref", authRef: "keychain:quota:" + targetPid + "-main" }],
+          ...(bDef ? { brand: bDef.brand, region: isIntl ? "intl" : "cn" } : {}),
+        };
+        provCfg.providers.push(target);
+        mutated = true;
+      } else if (!target.enabled) {
+        target.enabled = true;
+        mutated = true;
+      }
+      if (brand) {
+        provBrandActiveTab[brand] = targetPid;
+        provSaveBrandTabs();
+      }
+      provEditModalPid = targetPid;
+      if (mutated) {
+        await provSave();
+      } else {
+        provRender();
+      }
+      const targetAcct = target.accounts.find(a => a.id === target.activeAccountId) || target.accounts[0];
+      if (targetAcct && !provSnapCache[provCacheKey(target, targetAcct)]) {
+        await provFetchOne(targetPid, false);
+      }
     });
     portal.querySelectorAll("[data-prov-edit-acct]").forEach(b => b.onclick = async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
@@ -5923,10 +5961,16 @@ export const CLIENT_SCRIPT_PART = `
     };
     portal.querySelector("#provEditKeyClearBtn")?.addEventListener("click", handleEditKeyClear);
     portal.querySelector("#provEditKeyClearTopBtn")?.addEventListener("click", handleEditKeyClear);
+    portal.querySelector("#provEditUnofficialRefreshLink")?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provEditModalPid = "";
+      window.__gcOpenManageModelsDrawer?.({ scrollToSettings: true, expandRefresh: true });
+    });
     portal.querySelector("#provEditWbSyncBtn")?.addEventListener("click", async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
-      await provSyncWorkBuddyApp({ accountId: p.activeAccountId, silentOnly: false, showFeedback: true });
+      await provSyncWorkBuddyApp({ providerId: p.id, accountId: p.activeAccountId, silentOnly: false, showFeedback: true });
     });
     portal.querySelector("#provEditBindCliBtn")?.addEventListener("click", async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
@@ -6273,19 +6317,6 @@ export const CLIENT_SCRIPT_PART = `
         if (c.checked) await provFetchOne(id, true);
       };
     });
-    portal.querySelectorAll("[data-prov-unreg-feedback]").forEach((btn) => {
-      btn.onclick = () => {
-        const appName = btn.dataset.provUnregFeedback || "";
-        const appPath = btn.dataset.provUnregPath || "";
-        closeDrawer();
-        if (typeof window.openToolRequestTicket === "function") {
-          window.openToolRequestTicket("未登记 App：" + appName + (appPath ? (" (" + appPath + ")") : ""));
-        } else {
-          toast("已记录未登记工具：" + appName + "，请在「设置 → 反馈」提交登记申请");
-        }
-      };
-    });
-
     portal.querySelectorAll("[data-prov-del]").forEach(b => b.onclick = async (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const id = b.dataset.provDel;
@@ -6430,11 +6461,12 @@ export const CLIENT_SCRIPT_PART = `
       e.stopPropagation();
       provOpenMenuPid = "";
       if (b.disabled) return;
+      const targetPid = b.dataset.provSyncWbApp && b.dataset.provSyncWbApp !== "1" ? b.dataset.provSyncWbApp : "";
       const prevTxt = b.textContent;
       b.disabled = true;
       b.textContent = "同步中…";
       try {
-        await provSyncWorkBuddyApp({ silentOnly: false, showFeedback: true });
+        await provSyncWorkBuddyApp({ providerId: targetPid, silentOnly: false, showFeedback: true });
       } finally {
         b.disabled = false;
         b.textContent = prevTxt;
@@ -6457,25 +6489,12 @@ export const CLIENT_SCRIPT_PART = `
           body: JSON.stringify({ providerId: pid, accountId: effAid, enabled: true }),
         });
         if (res?.channelSwitches) provChannelSwitches = res.channelSwitches;
-        toast("✓ 已开启 " + (pObj?.name || pid) + " 非官方通道（2 倍刷新）");
+        toast("✓ 已开启 " + (pObj?.name || pid) + " 非官方通道（2 倍频率刷新）");
         await provFetchOne(pid, true);
       } catch (err) {
         b.disabled = false;
         b.textContent = prevTxt;
         toast("开启非官方通道失败：" + (err?.message || err));
-      }
-    });
-    root.querySelector("#btnDismissChannelMigration")?.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      try {
-        const res = await api("/api/cooperation/quota/channel-switches/dismiss-migration", {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
-        if (res?.channelSwitches) provChannelSwitches = res.channelSwitches;
-        provRender();
-      } catch (err) {
-        toast("关闭提示失败：" + (err?.message || err));
       }
     });
     root.querySelectorAll("[data-prov-open-app]").forEach(b => b.onclick = async (e) => {

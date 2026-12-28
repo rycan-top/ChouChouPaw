@@ -840,22 +840,38 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 let extGroup = DispatchGroup()
                 let lock = NSLock()
                 var collected: [(Int, PopoverQuotaRow)] = []
+                let prevRowsById: [String: PopoverQuotaRow] = Dictionary(
+                    uniqueKeysWithValues: self.cachedQuotaRows.map { ($0.id, $0) }
+                )
                 for (idx, p) in enabled.enumerated() {
                     let pid = p["id"] as? String ?? ""
                     let name = (p["name"] as? String ?? pid).trimmingCharacters(in: .whitespacesAndNewlines)
                     let activeAcctId = p["activeAccountId"] as? String ?? ""
+                    let reqBody: [String: Any] = forceProbeRemoteHosts
+                        ? ["providerId": pid, "accountId": activeAcctId, "force": true, "reason": "popover_refresh"]
+                        : ["providerId": pid, "accountId": activeAcctId, "cachedOnly": true, "auto": true, "reason": "popover_open"]
+                    let reqTimeout: TimeInterval = forceProbeRemoteHosts ? 8.0 : 5.0
                     extGroup.enter()
                     self.postJSON(
                         urlString: "http://127.0.0.1:\(port)/api/cooperation/providers/quota",
-                        body: ["providerId": pid, "accountId": activeAcctId],
-                        timeout: 3.0
+                        body: reqBody,
+                        timeout: reqTimeout
                     ) { qObj in
-                        let row = self.parseExternalProviderRow(
-                            id: "ext:\(pid)",
-                            name: name,
-                            snapshot: qObj?["snapshot"] as? [String: Any],
-                            history: qObj?["history"] as? [[String: Any]] ?? []
-                        )
+                        let rowId = "ext:\(pid)"
+                        let snap = qObj?["snapshot"] as? [String: Any]
+                        let row: PopoverQuotaRow
+                        if snap == nil,
+                           let prev = prevRowsById[rowId],
+                           (!prev.rings.isEmpty || prev.balanceText != nil) {
+                            row = prev
+                        } else {
+                            row = self.parseExternalProviderRow(
+                                id: rowId,
+                                name: name,
+                                snapshot: snap,
+                                history: qObj?["history"] as? [[String: Any]] ?? []
+                            )
+                        }
                         lock.lock()
                         collected.append((idx, row))
                         lock.unlock()

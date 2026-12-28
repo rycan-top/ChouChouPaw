@@ -1,16 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { homeDir } from "./platform.js";
+import { FROZEN_CODING_TOOLS } from "./harness.js";
 
 /**
  * MCP tool exposure groups -- scenario-based, model-switchable.
  *
- *   coding       (default, 15 tools) core coding loop: files/search/edit/shell/git/pipeline + find_tools/invoke_tool
- *   desktop      (14 tools) macOS GUI apps, clipboard, screenshot, AppleScript, browser check
- *   terminal     (14 tools) interactive terminal sessions (iTerm2/Terminal/tmux/WezTerm/Kitty) + background shells
- *   antigravity  (15 tools) Antigravity Desktop/CLI orchestration, worktrees, workspace & git handoff
- *   cooperation  (22 tools) prompts, folders, conversations, task queue & reverse research bridge
- *   all          (71 tools) full toolset across all scenarios
+ * Runtime tool counts are computed dynamically from the registered MCP server
+ * in `getMcpToolCatalog()` (no hardcoded counts here).
  *
  * The model can narrow or widen groups autonomously via the always-visible
  * `switch_tool_profile` meta tool; unset/invalid values fall back to "coding".
@@ -18,6 +15,7 @@ import { homeDir } from "./platform.js";
 export const TOOL_PROFILES = ["coding", "desktop", "terminal", "antigravity", "cooperation", "all"];
 export const DEFAULT_TOOL_PROFILE = "coding";
 export const SWITCH_TOOL_NAME = "switch_tool_profile";
+export const FROZEN_CORE_TOOL_COUNT = FROZEN_CODING_TOOLS.size;
 
 export const LEGACY_TOOL_PROFILE_MAP = {
   "dev-coding": "coding",
@@ -27,12 +25,37 @@ export const LEGACY_TOOL_PROFILE_MAP = {
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "编程研发", tool_count: 18, desc: "默认冻结 17 核心门面工具（含 project_bootstrap + do_all_process + batch_invoke + wait_for_task + find_tools/invoke_tool），极致省 Token 且永不漂移" },
-  { value: "desktop", label: "桌面与浏览器", tool_count: 14, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务（内部按需路由）" },
-  { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell（内部按需路由）" },
-  { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接（内部按需路由）" },
-  { value: "cooperation", label: "协作、队列与调研", tool_count: 22, desc: "提示词库、会话整理、任务队列与反向调研桥（内部按需路由）" },
-  { value: "all", label: "全部工具", tool_count: 76, desc: "全部已注册内部工具总览（远程模式通过 do_all_process / invoke_tool 零开销按需调用）" },
+  {
+    value: "coding",
+    label: "编程研发",
+    desc: `远程默认冻结 ${FROZEN_CORE_TOOL_COUNT} 核心门面工具（含 project_bootstrap + do_all_process + batch_invoke + wait_for_task + find_tools/invoke_tool），极致省 Token 且永不漂移`,
+  },
+  {
+    value: "desktop",
+    label: "桌面与浏览器",
+    desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务",
+  },
+  {
+    value: "terminal",
+    label: "终端进程",
+    desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell",
+  },
+  {
+    value: "antigravity",
+    label: "Agent 编排",
+    desc: "本地 CLI/Agent 委派、Worktree 隔离与 Git 交接",
+    search_keywords: ["Agent 编排", "antigravity", "派单", "委派"],
+  },
+  {
+    value: "cooperation",
+    label: "协作与调研",
+    desc: "提示词库、会话整理、任务队列与反向调研桥",
+  },
+  {
+    value: "all",
+    label: "全部",
+    desc: "全部已注册内部工具总览（分组可重叠，合计大于总数）",
+  },
 ];
 
 export function isRecognizedToolProfile(raw) {

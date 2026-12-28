@@ -189,33 +189,30 @@ try {
   assert.equal(eng2.isChannelEnabled("cursor", "cur-a"), false, "Deleting account must clear its switch");
   assert.equal(eng2.getCachedRecord("cursor", "cur-a"), null, "Deleting account must clear its cached record");
 
-  // 5. Legacy v1 flat switches migration -> resets previously-ON channels to OFF + one-time notice
-  const migSwPath = path.join(tmpDir, "legacy-v1-switches.json");
-  const migCachePath = path.join(tmpDir, "legacy-v1-cache.json");
+  // 5. Clean v2 store only (no legacy v1 migration logic or migrationNotice)
+  const freshSwPath = path.join(tmpDir, "clean-v2-switches.json");
+  const freshCachePath = path.join(tmpDir, "clean-v2-cache.json");
   fs.writeFileSync(
-    migSwPath,
-    JSON.stringify({ anthropic: true, cursor: true, openai: false }),
+    freshSwPath,
+    JSON.stringify({ anthropic: true, cursor: true }),
     "utf8"
   );
-  const migEng1 = createQuotaEngine({ cachePath: migCachePath, switchesPath: migSwPath });
-  assert.equal(migEng1.isChannelEnabled("anthropic", "a-1"), false, "Migrated v1 ON channel must reset to OFF");
-  assert.equal(migEng1.isChannelEnabled("cursor", "c-1"), false, "Migrated v1 ON channel must reset to OFF");
-  const migView1 = migEng1.getChannelSwitchesView();
-  assert.ok(migView1.migrationNotice, "Migration must surface a one-time panel notice");
-  assert.deepEqual(
-    migView1.migrationNotice.migratedProviders.sort(),
-    ["anthropic", "cursor"],
-    "Migration notice must list previously enabled providers"
-  );
-  // Dismiss notice & verify it stays dismissed across reload
-  migEng1.dismissChannelMigrationNotice();
-  const migEng2 = createQuotaEngine({ cachePath: migCachePath, switchesPath: migSwPath });
-  assert.equal(migEng2.getChannelSwitchesView().migrationNotice, null, "Dismissed migration notice must stay dismissed");
+  const cleanEng = createQuotaEngine({ cachePath: freshCachePath, switchesPath: freshSwPath });
+  assert.equal(cleanEng.isChannelEnabled("anthropic", "a-1"), false, "Non-v2 file starts cleanly with all channels OFF");
+  assert.equal(cleanEng.isChannelEnabled("cursor", "c-1"), false, "Non-v2 file starts cleanly with all channels OFF");
+  assert.equal("dismissChannelMigrationNotice" in cleanEng, false, "No migration dismiss API should be exported");
+  const cleanView = cleanEng.getChannelSwitchesView();
+  assert.equal("migrationNotice" in cleanView, false, "Switch view must not include migrationNotice");
 
   // 6. Frontend & route invariants
   const editChkMatches = PROV_JS.match(/id="provEditUnofficialChk"/g) || [];
   assert.equal(editChkMatches.length, 1, "Edit modal must render exactly one unofficial switch checkbox");
   assert.equal(PROV_JS.includes("provEditUnofficialToggleBtn"), false, "Duplicate unofficial button must not exist");
+  assert.equal(PROV_JS.includes("provChannelMigrationBanner"), false, "No migration banner in UI");
+  assert.ok(
+    PROV_JS.includes('id="provEditUnofficialRefreshLink"') && PROV_JS.includes("2 倍频率刷新 ↗"),
+    "Edit modal must label 2 倍频率刷新 and link to refresh interval settings"
+  );
   assert.equal(
     PROV_JS.includes("data-prov-open-unofficial-settings"),
     false,
@@ -230,9 +227,10 @@ try {
       `Official CLI ${officialCli} must NOT be inside PROV_UNOFFICIAL_IDS`
     );
   }
-  assert.ok(
+  assert.equal(
     syncRouteSrc.includes("/api/cooperation/quota/channel-switches/dismiss-migration"),
-    "sync route must expose dismiss-migration endpoint"
+    false,
+    "sync route must not expose dismiss-migration endpoint"
   );
   assert.ok(
     syncRouteSrc.includes("if (isAll || !pid"),
@@ -240,7 +238,7 @@ try {
   );
 
   console.log(
-    `PASS: unofficial_channel_switch.test.js (${expectedUnofficialIds.length} unofficial models default-OFF/0-req, ${nonToggleableIds.length} official/CLI/AX excluded, multi-account isolation, close-preserves-last-good, delete-cleanup, v1 migration notice, UI invariants)`
+    `PASS: unofficial_channel_switch.test.js (${expectedUnofficialIds.length} unofficial models default-OFF/0-req, ${nonToggleableIds.length} official/CLI/AX excluded, multi-account isolation, close-preserves-last-good, delete-cleanup, clean v2 store without migration, UI invariants)`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

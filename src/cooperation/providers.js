@@ -1893,6 +1893,28 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ],
     },
     {
+      id: "gemini",
+      name: "Gemini",
+      agentId: "gemini",
+      adapter: "gemini_existing",
+      baseUrl: "",
+      quotaMode: "本机 Gemini.app / CLI 自动同步",
+      checks: isHermetic ? [] : [
+        ...(isWin
+          ? [
+              ["Gemini.exe", pathExists(winAppPath("Gemini", "Gemini.exe")) || pathExists(path.join(localAppData, "Gemini", "Gemini.exe"))],
+            ]
+          : [
+              ["Gemini.app", pathExists(appPath("Gemini.app")) || pathExists(path.join(home, "Applications", "Gemini.app")) || pathExists(appPath("Google Gemini.app")) || pathExists(path.join(home, "Applications", "Google Gemini.app"))],
+              ["GeminiMacOS", pathExists(path.join(home, "Library", "Caches", "com.google.GeminiMacOS")) || pathExists(path.join(home, "Library", "Application Support", "com.google.GeminiMacOS"))],
+            ]),
+        ["gemini CLI", cliHit("gemini")],
+        ["~/.gemini", pathExists(path.join(home, ".gemini", "google_accounts.json")) || pathExists(path.join(home, ".gemini", "oauth_creds.json")) || pathExists(path.join(home, ".gemini"))],
+        ["GEMINI_API_KEY", Boolean(env.GEMINI_API_KEY || env.GOOGLE_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("gemini-api"))],
+      ],
+    },
+    {
       id: "github-copilot",
       name: "GitHub Copilot",
       agentId: "copilot",
@@ -1947,7 +1969,7 @@ export function publicProvidersView() {
     extraPresets: EXTRA_DETECTABLE_PROVIDERS,
     dualRegionBrands: DUAL_REGION_BRANDS,
     detected: scanInstalledProviders(),
-    unregisteredApps: scanUnregisteredAgentApps(),
+    unregisteredApps: [],
     providers: cfg.providers.map((p) => ({
       ...p,
       accounts: p.accounts.map((a) => ({
@@ -4147,6 +4169,28 @@ function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
     throttleReason: th.reason,
     retryAfterMs: th.retryAfterMs || 0,
     unifiedRecord: rec,
+  };
+}
+
+export function getCachedProviderSnapshot(provider, account) {
+  if (!isUnifiedQuotaEngineEnabled() || !provider?.id) return null;
+  const pid = String(provider.id).trim().toLowerCase();
+  const aid = account?.id || `${pid}-main`;
+  const rec = defaultQuotaEngine.getCachedRecord(pid, aid);
+  if (!rec) return null;
+  const hasMetrics = (Array.isArray(rec.windows) && rec.windows.length > 0)
+    || rec.status === "ok"
+    || Boolean(rec.updatedAt);
+  if (!hasMetrics) return null;
+  const snap = unifiedRecordToThrottledSnapshot(provider, account || { id: aid }, rec, {
+    reason: "cached_only",
+    retryAfterMs: 0,
+  });
+  return {
+    ...snap,
+    throttled: false,
+    throttleReason: "",
+    cached: true,
   };
 }
 

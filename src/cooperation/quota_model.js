@@ -569,52 +569,20 @@ export function createQuotaEngine({
         }
       } catch {}
     }
-    if (!rawObj) {
+    if (!rawObj || rawObj.version !== 2 || !rawObj.accounts || typeof rawObj.accounts !== "object" || Array.isArray(rawObj.accounts)) {
       return {
         version: 2,
         accounts: {},
-        migration: { migratedProviders: [], noticeDismissed: true },
       };
     }
-    if (rawObj.version === 2 && rawObj.accounts && typeof rawObj.accounts === "object") {
-      const cleanAccounts = {};
-      for (const [k, v] of Object.entries(rawObj.accounts)) {
-        if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
-      }
-      const mig = rawObj.migration && typeof rawObj.migration === "object" ? rawObj.migration : {};
-      const migratedProviders = Array.isArray(mig.migratedProviders)
-        ? mig.migratedProviders.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
-        : [];
-      return {
-        version: 2,
-        accounts: cleanAccounts,
-        migration: {
-          v2MigratedAt: mig.v2MigratedAt || null,
-          migratedProviders,
-          noticeDismissed: mig.noticeDismissed !== undefined ? Boolean(mig.noticeDismissed) : migratedProviders.length === 0,
-        },
-      };
+    const cleanAccounts = {};
+    for (const [k, v] of Object.entries(rawObj.accounts)) {
+      if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
     }
-    // Legacy v1 flat map ({ [providerId]: boolean }):
-    // Migrate previously enabled channels to OFF and surface a one-time panel notice (never silently continue).
-    const migratedProviders = [];
-    for (const [k, v] of Object.entries(rawObj)) {
-      if (v === true) {
-        const pid = String(k || "").trim().toLowerCase();
-        if (pid && !migratedProviders.includes(pid)) migratedProviders.push(pid);
-      }
-    }
-    const migratedStore = {
+    return {
       version: 2,
-      accounts: {},
-      migration: {
-        v2MigratedAt: new Date(nowFn()).toISOString(),
-        migratedProviders,
-        noticeDismissed: migratedProviders.length === 0,
-      },
+      accounts: cleanAccounts,
     };
-    saveSwitchStore(migratedStore);
-    return migratedStore;
   }
 
   function saveSwitchStore(store) {
@@ -622,18 +590,9 @@ export function createQuotaEngine({
     for (const [k, v] of Object.entries(store?.accounts || {})) {
       if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
     }
-    const mig = store?.migration && typeof store.migration === "object" ? store.migration : {};
-    const migratedProviders = Array.isArray(mig.migratedProviders)
-      ? [...new Set(mig.migratedProviders.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean))]
-      : [];
     const payload = {
       version: 2,
       accounts: cleanAccounts,
-      migration: {
-        v2MigratedAt: mig.v2MigratedAt || null,
-        migratedProviders,
-        noticeDismissed: mig.noticeDismissed !== undefined ? Boolean(mig.noticeDismissed) : migratedProviders.length === 0,
-      },
     };
     if (typeof setSettingFn === "function") {
       try {
@@ -737,15 +696,6 @@ export function createQuotaEngine({
     return getChannelSwitchesView();
   }
 
-  function dismissChannelMigrationNotice() {
-    const store = loadSwitchStore();
-    if (!store.migration.noticeDismissed) {
-      store.migration.noticeDismissed = true;
-      saveSwitchStore(store);
-    }
-    return getChannelSwitchesView();
-  }
-
   function getChannelSwitchesView() {
     const store = loadSwitchStore();
     const seen = new Set();
@@ -771,18 +721,10 @@ export function createQuotaEngine({
         enabled,
       });
     }
-    const migProviders = Array.isArray(store.migration?.migratedProviders) ? store.migration.migratedProviders : [];
-    const migrationNotice = migProviders.length > 0 && !store.migration?.noticeDismissed
-      ? {
-          migratedProviders: migProviders,
-          migratedAt: store.migration?.v2MigratedAt || null,
-        }
-      : null;
     return {
       notice: COPY_UNOFFICIAL_NOTICE,
       items,
       accountSwitches: { ...store.accounts },
-      migrationNotice,
       anyEnabled: items.some((x) => x.enabled) || Object.values(store.accounts).some(Boolean),
     };
   }
@@ -1075,7 +1017,6 @@ export function createQuotaEngine({
     isChannelEnabled,
     setChannelEnabled,
     clearAccountChannelSwitch,
-    dismissChannelMigrationNotice,
     getChannelSwitchesView,
     getProviderChannelMeta,
     getCachedRecord,

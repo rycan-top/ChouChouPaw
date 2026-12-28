@@ -1,4 +1,21 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { readJsonBody, sendJson } from "./helpers.js";
+const execFileAsync = promisify(execFile);
+
+const SAFE_AGENT_LOGIN_COMMANDS = {
+  opencode: "opencode auth login",
+  claude: "claude login",
+  codex: "codex login",
+  grok: "grok login",
+  "cursor-agent": "cursor-agent login",
+  "command-code": "command-code login",
+  kimi: "kimi login",
+  amp: "amp login",
+  droid: "droid login",
+  qoder: "qoder login",
+  agy: "agy login",
+};
 import {
   AGENT_DICTIONARY,
   displayGroups,
@@ -118,6 +135,32 @@ export async function handleAgentsRoutes(req, res, pathname, url, ctx = {}) {
       const id = url?.searchParams?.get("id") || (await readJsonBody(req).catch(() => ({}))).id || "";
       removeCustomAgent(id);
       sendJson(res, 200, { ok: true, removed: id, ...enrichAgentsWithAuthStatus(await listAgentsView({ force: true })) });
+      return true;
+    }
+    if (pathname === "/api/cooperation/agents/open-login" && req.method === "POST") {
+      if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const id = String(body.id || "").trim().toLowerCase();
+      const channel = String(body.channel || "").trim().toLowerCase();
+      const bundle = String(body.bundle || "").trim();
+      if (process.platform !== "darwin") {
+        sendJson(res, 200, { ok: false, error: "仅 macOS 支持一键唤起终端/应用，请复制命令后手动执行" });
+        return true;
+      }
+      if (channel === "cdp" && bundle && bundle.endsWith(".app") && !/[;&|`$<>]/.test(bundle)) {
+        await execFileAsync("open", [bundle], { timeout: 5000 });
+        sendJson(res, 200, { ok: true, mode: "app", target: bundle });
+        return true;
+      }
+      const cmd = SAFE_AGENT_LOGIN_COMMANDS[id] || (/^[a-z0-9][a-z0-9._-]{0,30}$/i.test(id) ? `${id} login` : "");
+      if (!cmd) {
+        sendJson(res, 400, { ok: false, error: "不支持自动执行该工具的登录命令，请复制命令手动运行" });
+        return true;
+      }
+      const escapedCmd = cmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const script = `tell application "Terminal"\nactivate\ndo script "${escapedCmd}"\nend tell`;
+      await execFileAsync("osascript", ["-e", script], { timeout: 6000 });
+      sendJson(res, 200, { ok: true, mode: "terminal", command: cmd });
       return true;
     }
     sendJson(res, 404, { ok: false, error: "unknown agents route" });
