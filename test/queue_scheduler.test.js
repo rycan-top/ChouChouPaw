@@ -310,5 +310,5 @@ try {
   console.log("queue_scheduler.test.js: all Stage 2 assertions passed!");
 } finally {
   server.close();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows: sqlite handle may still be closing; temp dir cleanup is best-effort */ }
 }
