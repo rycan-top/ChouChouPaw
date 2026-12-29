@@ -315,10 +315,6 @@
           '<span class="tag-quiet">' + esc(curStateWord) + '</span>' +
           (verifiedHm ? '<span class="card-meta" style="font-size:11px;">上次验证 ' + esc(verifiedHm) + '</span>' : '') +
           '<span style="flex:1;"></span>' +
-          '<label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">' +
-            '<input type="checkbox" id="chkTunnelAutoFailover"' + (tunnelOptionsView?.auto_failover !== false ? ' checked' : '') + ' />' +
-            '<span>故障自动切换（默认开）</span>' +
-          '</label>' +
           '<button id="btnToggleOAuthClients" class="btn xs ghost" type="button">已授权 ' + clientCount + '</button>' +
         '</div>' +
       '</div>' + oauthDrawerHtml;
@@ -652,22 +648,6 @@
       copyText(aiConfigurePrompt);
       toast("✓ 已复制「让 AI 帮我配」提示词（含当前状态与地址）");
     });
-
-    const autoFailChk = document.getElementById("chkTunnelAutoFailover");
-    if (autoFailChk) {
-      autoFailChk.onchange = async () => {
-        try {
-          const r = await api("/api/cooperation/tunnel/auto-failover", {
-            method: "POST",
-            body: JSON.stringify({ auto_failover: autoFailChk.checked }),
-          });
-          if (r?.view) tunnelOptionsView = r.view;
-          toast(autoFailChk.checked ? "已开启故障自动切换（切换后需要重新授权）" : "已关闭故障自动切换");
-        } catch (err) {
-          toast(err?.message || "保存设置失败");
-        }
-      };
-    }
 
     const cancelBtn = document.getElementById("btnCancelTunnelChoice");
     if (cancelBtn) {
@@ -1871,7 +1851,9 @@
     const input = document.getElementById("mcpServerNameInput");
     if (!dispBtn || !editWrap) return;
     dispBtn.hidden = Boolean(editing);
+    dispBtn.style.display = editing ? "none" : "";
     editWrap.hidden = !editing;
+    editWrap.style.display = editing ? "" : "none";
     if (editing && input) {
       input.value = String(window.__mcpEffectiveServerName || input.value || "");
       setTimeout(() => {
@@ -1912,41 +1894,6 @@
         setMcpNameEditing(false);
       }
     }, 120);
-  });
-
-  // Inspector Drawer: 网络连接
-  function openMcpTunnelDrawer() {
-    const dlg = document.getElementById("mcpTunnelDialog");
-    const btn = document.getElementById("btnOpenTunnelDrawer");
-    if (!dlg) return;
-    try {
-      if (!dlg.open) dlg.showModal();
-    } catch {
-      dlg.setAttribute("open", "open");
-    }
-    if (btn) btn.setAttribute("aria-expanded", "true");
-    if (typeof refreshTunnelStatus === "function") refreshTunnelStatus();
-  }
-  function closeMcpTunnelDrawer() {
-    const dlg = document.getElementById("mcpTunnelDialog");
-    const btn = document.getElementById("btnOpenTunnelDrawer");
-    if (!dlg) return;
-    try {
-      if (dlg.open) dlg.close();
-      else dlg.removeAttribute("open");
-    } catch {
-      dlg.removeAttribute("open");
-    }
-    if (btn) btn.setAttribute("aria-expanded", "false");
-  }
-  document.getElementById("btnOpenTunnelDrawer")?.addEventListener("click", openMcpTunnelDrawer);
-  document.querySelector('[data-drawer-close="mcpTunnelDialog"]')?.addEventListener("click", closeMcpTunnelDrawer);
-  document.getElementById("mcpTunnelDialog")?.addEventListener("click", (e) => {
-    if (e.target === e.currentTarget) closeMcpTunnelDrawer();
-  });
-  document.getElementById("mcpTunnelDialog")?.addEventListener("close", () => {
-    const btn = document.getElementById("btnOpenTunnelDrawer");
-    if (btn) btn.setAttribute("aria-expanded", "false");
   });
 
   async function saveReplyNotifyConfig(partial) {
@@ -2193,9 +2140,20 @@
     } catch {}
   }
 
-  // ===== 协同与扩展 · macOS 分段控制器 =====
+  // ===== 协同与扩展 · macOS 分段控制器 + 整体折叠 =====
   const MCP_COLLAB_TAB_KEY = "gc_mcp_collab_tab_v1";
+  const MCP_COLLAB_FOLD_KEY = "gc_mcp_collab_collapsed_v1";
   let mcpCollabActiveTab = "agents";
+  function setMcpCollabCollapsed(collapsed, { persist = true } = {}) {
+    const card = document.getElementById("mcpCollabCard");
+    const foldBtn = document.getElementById("btnMcpCollabFold");
+    const isCollapsed = Boolean(collapsed);
+    if (card) card.classList.toggle("is-collapsed", isCollapsed);
+    if (foldBtn) foldBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    if (persist) {
+      try { localStorage.setItem(MCP_COLLAB_FOLD_KEY, isCollapsed ? "1" : "0"); } catch {}
+    }
+  }
   function selectMcpCollabTab(tab, opts = {}) {
     const allowed = new Set(["agents", "research", "hub"]);
     const next = allowed.has(tab) ? tab : "agents";
@@ -2224,18 +2182,40 @@
   }
   (function initMcpCollabSegmentedControl() {
     const ctrl = document.getElementById("mcpCollabSegControl");
+    const head = document.getElementById("mcpCollabHead");
+    const foldBtn = document.getElementById("btnMcpCollabFold");
+    const card = document.getElementById("mcpCollabCard");
     if (!ctrl) return;
     ctrl.querySelectorAll("[data-collab-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (card?.classList.contains("is-collapsed")) {
+          setMcpCollabCollapsed(false, { persist: true });
+        }
         selectMcpCollabTab(btn.dataset.collabTab || "agents", { persist: true, refresh: true });
       });
     });
+    const toggleCollapse = () => {
+      const curCollapsed = Boolean(card?.classList.contains("is-collapsed"));
+      setMcpCollabCollapsed(!curCollapsed, { persist: true });
+    };
+    foldBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleCollapse();
+    });
+    head?.addEventListener("click", (e) => {
+      if (e.target?.closest?.("#mcpCollabSegControl, button")) return;
+      toggleCollapse();
+    });
     let saved = "agents";
+    let savedCollapsed = false;
     try {
       const v = localStorage.getItem(MCP_COLLAB_TAB_KEY);
       if (v === "agents" || v === "research" || v === "hub") saved = v;
+      savedCollapsed = localStorage.getItem(MCP_COLLAB_FOLD_KEY) === "1";
     } catch {}
     selectMcpCollabTab(saved, { persist: false, refresh: false });
+    setMcpCollabCollapsed(savedCollapsed, { persist: false });
   })();
 
   // ===== 轻量登录 / 配置引导 Popover =====
@@ -3230,7 +3210,9 @@
     const isSearching = q.length > 0;
     let activeOpenId = catalogExpandedCategoryId;
     if (!isSearching) {
-      if (!activeOpenId || !filteredCategories.some((c) => c.id === activeOpenId)) {
+      if (activeOpenId === "__none__") {
+        activeOpenId = "";
+      } else if (!activeOpenId || !filteredCategories.some((c) => c.id === activeOpenId)) {
         activeOpenId = filteredCategories[0].id;
       }
     }
@@ -3282,7 +3264,7 @@
           }
           return;
         }
-        catalogExpandedCategoryId = activeOpenId === id ? "" : id;
+        catalogExpandedCategoryId = activeOpenId === id ? "__none__" : id;
         saveStoredCatalogPref(TOOL_CATALOG_STORAGE_CAT_KEY, catalogExpandedCategoryId);
         renderToolCatalog();
       });

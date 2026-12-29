@@ -1550,6 +1550,39 @@ export function getQueueItemImageFile(id, index = 0) {
   return imgs[idx];
 }
 
+export function getQueueItemAttachmentFile(id, index = 0) {
+  const db = getDb();
+  const row = db.prepare("SELECT attachments_json FROM queue_items WHERE id = ?").get(id);
+  if (!row) return null;
+  const atts = parseStoredQueueAttachments(row);
+  const idx = Number(index);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= atts.length) return null;
+  const att = atts[idx];
+  if (!att || att.cleaned || !att.path || !fs.existsSync(att.path)) return null;
+  return att;
+}
+
+export function getQueueItemCopyPayload(id) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
+  if (!row) return null;
+  const existingImgs = parseStoredQueueImages(row).filter((img) => img.path && fs.existsSync(img.path));
+  const attSections = readQueueItemAttachmentSections(id);
+  const fullText = appendQueueAttachmentSections(row.content || "", attSections);
+  return {
+    id: row.id,
+    text: String(row.content || ""),
+    fullText: String(fullText || ""),
+    attachmentCount: attSections.length,
+    imagePaths: existingImgs.map((img) => img.path),
+    images: existingImgs.map((img, idx) => ({
+      index: idx,
+      name: img.name || `image-${idx + 1}.png`,
+      url: `/api/cooperation/queue/${encodeURIComponent(row.id)}/images/${idx}`,
+    })),
+  };
+}
+
 export function readQueueItemImagesBase64(id) {
   const db = getDb();
   const row = db.prepare("SELECT image_path, images_json FROM queue_items WHERE id = ?").get(id);

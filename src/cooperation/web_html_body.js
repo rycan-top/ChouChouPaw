@@ -344,7 +344,7 @@ flowchart LR
     <!-- 1. 协同与扩展（macOS 分段控制器：派单给本机 AI / 交给 Gemini 查资料 / 外部 MCP 代理） -->
     <div class="mcp-section-eyebrow" style="margin-top:12px;">协同与扩展</div>
     <div class="mcp-group mcp-collab-card" id="mcpCollabCard">
-      <div class="mcp-collab-head">
+      <div class="mcp-collab-head" id="mcpCollabHead">
         <div class="mcp-seg-control" id="mcpCollabSegControl" role="tablist" aria-label="协同与扩展功能切换">
           <button type="button" class="mcp-seg-btn is-active" role="tab" aria-selected="true" data-collab-tab="agents" id="mcpCollabTabAgents">
             <span>派单给本机 AI</span>
@@ -359,6 +359,9 @@ flowchart LR
             <span id="mcpHubSummaryMeta" class="mcp-seg-badge">0</span>
           </button>
         </div>
+        <button type="button" class="mcp-collab-fold-btn" id="btnMcpCollabFold" aria-expanded="true" aria-label="折叠或展开协同与扩展" title="折叠或展开协同与扩展">
+          <span class="mcp-collab-fold-caret" aria-hidden="true">▾</span>
+        </button>
       </div>
 
       <div class="mcp-collab-body">
@@ -435,7 +438,7 @@ flowchart LR
       </details>
     </div>
 
-    <!-- 3. 服务与安全配置（工具与能力 + 网络连接 + 写入安全锁） -->
+    <!-- 3. 服务与安全配置（工具与能力 + MCP 命名） -->
     <div class="mcp-section-eyebrow" style="margin-top:14px;">服务与安全配置</div>
     <div class="mcp-group">
       <button type="button" id="btnOpenToolCatalogDrawer" class="mcp-tool-entry-row" aria-haspopup="dialog" aria-controls="toolCatalogDrawer" aria-expanded="false">
@@ -446,24 +449,6 @@ flowchart LR
           <span class="mcp-tool-entry-chevron" aria-hidden="true">›</span>
         </span>
       </button>
-      <button type="button" id="btnOpenTunnelDrawer" class="mcp-tool-entry-row" aria-haspopup="dialog" aria-controls="mcpTunnelDialog" aria-expanded="false">
-        <span class="mcp-row-title">网络连接</span>
-        <span class="card-meta mcp-row-meta">公网 HTTPS 隧道与远程访问</span>
-        <span class="mcp-tool-entry-right">
-          <span id="mcpTunnelSummaryMeta" class="mcp-tool-entry-count">检测中…</span>
-          <span class="mcp-tool-entry-chevron" aria-hidden="true">›</span>
-        </span>
-      </button>
-
-      <div class="mcp-settings-row" id="mcpRowPin">
-        <div class="mcp-settings-row-main">
-          <span class="mcp-row-title">写入安全锁</span>
-          <span id="mcpPinSummaryMeta" class="mcp-settings-row-sub">首次写文件或执行命令需本地 6 位 PIN 确认</span>
-        </div>
-        <div class="mcp-settings-row-right" id="pinGateSettingsRoot">
-          <span class="card-meta">读取中…</span>
-        </div>
-      </div>
 
       <div class="mcp-settings-row" id="mcpRowIdentity">
         <div class="mcp-settings-row-main">
@@ -484,21 +469,10 @@ flowchart LR
       </div>
     </div>
 
-    <!-- Inspector Drawer: 网络连接 -->
-    <dialog id="mcpTunnelDialog" class="mcp-drawer-dialog" aria-labelledby="mcpTunnelDialogTitle">
-      <div class="mcp-drawer-shell">
-        <div class="mcp-drawer-header">
-          <div class="mcp-drawer-head-text">
-            <h3 id="mcpTunnelDialogTitle" class="mcp-drawer-title">网络连接</h3>
-            <span class="mcp-drawer-sub">管理 Tailscale Funnel、ngrok 与 Cloudflare Tunnel 公网入口</span>
-          </div>
-          <button type="button" class="btn xs ghost mcp-drawer-close" data-drawer-close="mcpTunnelDialog" aria-label="关闭">✕</button>
-        </div>
-        <div class="mcp-drawer-body">
-          <div id="tunnelSelectorRoot"><div class="card-meta">正在检测隧道状态…</div></div>
-        </div>
-      </div>
-    </dialog>
+    <!-- 4. 网络连接（直接展示在 MCP 首页下方，不再弹出抽屉） -->
+    <div class="mcp-group" id="mcpTunnelInlineCard" style="margin-top:12px;padding:12px 14px;">
+      <div id="tunnelSelectorRoot"><div class="card-meta">正在检测隧道状态…</div></div>
+    </div>
 
     <!-- Lightweight Popover: Agent 登录 / 配置引导 -->
     <div id="agentLoginPopover" class="agent-login-popover" role="dialog" aria-modal="false" hidden></div>
@@ -1017,6 +991,15 @@ flowchart LR
                 <input id="chkMcpFeatureEnabled" type="checkbox" />
                 <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
               </label>
+            </div>
+          </div>
+          <div class="settings-row" id="mcpRowPin">
+            <div class="settings-row-info">
+              <div class="settings-row-label">写入安全锁</div>
+              <div id="mcpPinSummaryMeta" class="settings-row-desc">首次写文件或执行命令需本地 6 位 PIN 确认</div>
+            </div>
+            <div class="settings-row-actions" id="pinGateSettingsRoot">
+              <span class="card-meta">读取中…</span>
             </div>
           </div>
           <div class="settings-row">

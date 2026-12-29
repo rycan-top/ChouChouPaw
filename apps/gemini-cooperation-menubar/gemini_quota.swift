@@ -994,12 +994,28 @@ extension AppDelegate {
             if seenUsageHeading {
                 if role == "AXProgressIndicator" || role == "AXValueIndicator" {
                     var vRef: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &vRef) == .success {
+                    var minRef: CFTypeRef?
+                    var maxRef: CFTypeRef?
+                    let hasVal = AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &vRef) == .success
+                    _ = AXUIElementCopyAttributeValue(el, kAXMinValueAttribute as CFString, &minRef)
+                    _ = AXUIElementCopyAttributeValue(el, kAXMaxValueAttribute as CFString, &maxRef)
+                    let minVal = (minRef as? NSNumber)?.doubleValue ?? 0.0
+                    let maxVal = (maxRef as? NSNumber)?.doubleValue ?? 100.0
+                    if hasVal {
+                        var rawVal: Double? = nil
                         if let n = vRef as? NSNumber {
-                            let d = n.doubleValue
-                            if d >= 0 && d <= 100 { usedPct = d }
+                            rawVal = n.doubleValue
                         } else if let s = vRef as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            if d >= 0 && d <= 100 { usedPct = d }
+                            rawVal = d
+                        }
+                        if let d = rawVal {
+                            if maxVal > minVal && maxVal <= 1.05 && d >= minVal && d <= maxVal {
+                                usedPct = max(0, min(100, ((d - minVal) / (maxVal - minVal)) * 100.0))
+                            } else if maxVal > minVal && maxVal != 100.0 && d >= minVal && d <= maxVal {
+                                usedPct = max(0, min(100, ((d - minVal) / (maxVal - minVal)) * 100.0))
+                            } else if d >= 0 && d <= 100 {
+                                usedPct = d
+                            }
                         }
                     }
                     if planLabel.isEmpty {
@@ -1109,14 +1125,14 @@ extension AppDelegate {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    func syncMuseAppQuota(silentOnly: Bool = true, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
+    func syncMuseAppQuota(silentOnly: Bool = true, onlyIfRunning: Bool = false, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard AXIsProcessTrusted() else {
             completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
             return
         }
         var museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first
         if museApp == nil {
-            if silentOnly {
+            if silentOnly || onlyIfRunning {
                 completion(["ok": false, "silent_skip": true, "reason": "app_not_running", "hint": "Muse.app 没打开（后台不自动拉起）"])
                 return
             }
@@ -1185,18 +1201,37 @@ extension AppDelegate {
             return
         }
         var found: [String: Any]? = nil
-        for _ in 0..<28 {
+        var firstFoundAt: CFAbsoluteTime = 0
+        var initialPct: Double? = nil
+        for _ in 0..<36 {
             Thread.sleep(forTimeInterval: 0.05)
             var curWinsRef: CFTypeRef?
             AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &curWinsRef)
             let curWins = (curWinsRef as? [AXUIElement]) ?? wins
+            var latestSnap: [String: Any]? = nil
             for w in curWins {
                 if let snap = readMuseUsageSnapshotFromWindow(w) {
-                    found = snap
+                    latestSnap = snap
                     break
                 }
             }
-            if found != nil { break }
+            if let snap = latestSnap {
+                found = snap
+                let curPct = snap["used_pct"] as? Double ?? 0
+                let hasReset = !((snap["reset_label"] as? String ?? "").isEmpty)
+                let now = CFAbsoluteTimeGetCurrent()
+                if firstFoundAt == 0 {
+                    firstFoundAt = now
+                    initialPct = curPct
+                }
+                // Wait briefly (~350ms) after sheet mounts so Muse finishes its fresh network usage fetch
+                // instead of grabbing a stale pre-fetch / 0% placeholder value.
+                let elapsed = now - firstFoundAt
+                let valueUpdated = initialPct != nil && abs(curPct - (initialPct ?? curPct)) >= 0.05
+                if (valueUpdated && hasReset) || (elapsed >= 0.40 && hasReset && curPct > 0) || elapsed >= 0.85 {
+                    break
+                }
+            }
         }
         closeMuseSettingsOverlay(primaryWin)
 

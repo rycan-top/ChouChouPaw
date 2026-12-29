@@ -616,7 +616,18 @@ extension AppDelegate {
                     ?? (result["releases_url"] as? String)
                     ?? (hotResult?["releases_url"] as? String)
                     ?? ""
-                let notes = (result["notes"] as? String) ?? (hotResult?["notes"] as? String) ?? ""
+                let appNotes = ((result["notes"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let hotNotes = (hasHotUpdate || needsShellUpgrade)
+                    ? ((hotResult?["notes"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+                let notes: String
+                if !appNotes.isEmpty && !hotNotes.isEmpty && appNotes != hotNotes && !appNotes.contains(hotNotes) {
+                    notes = "【版本更新】\n\(appNotes)\n\n【包含热更新内容】\n\(hotNotes)"
+                } else if !appNotes.isEmpty {
+                    notes = appNotes
+                } else {
+                    notes = hotNotes
+                }
 
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()

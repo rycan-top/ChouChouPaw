@@ -198,7 +198,7 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
   const buildNewer = Boolean(hotBuild) && (
     effectiveBuild ? hotBuild > effectiveBuild : hotBuild !== runtime.hot_build
   );
-  const hasHot = !needsShellUpgrade && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer;
+  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer;
 
   const kind = hasShell ? "shell" : (hasHot ? "hot" : "none");
   return {

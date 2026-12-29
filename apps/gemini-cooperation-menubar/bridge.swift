@@ -28,6 +28,164 @@ extension AppDelegate {
             return
         }
 
+        if message.name == "copyToClipboard" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let mode = ((body["mode"] as? String) ?? "text").lowercased()
+            let text = body["text"] as? String ?? ""
+            let imagePaths = (body["imagePaths"] as? [String]) ?? []
+            let imageBase64List = (body["imageBase64List"] as? [String]) ?? []
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let pb = NSPasteboard.general
+                pb.clearContents()
+
+                func loadImageData(path: String) -> (nsImg: NSImage, pngData: Data)? {
+                    guard !path.isEmpty, FileManager.default.fileExists(atPath: path),
+                          let raw = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                          let img = NSImage(data: raw) else { return nil }
+                    if let tiff = img.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let png = rep.representation(using: .png, properties: [:]) {
+                        return (img, png)
+                    }
+                    return (img, raw)
+                }
+
+                func loadBase64Image(_ b64: String) -> (nsImg: NSImage, pngData: Data)? {
+                    let clean = b64.contains(",") ? String(b64.split(separator: ",", maxSplits: 1).last ?? "") : b64
+                    guard let raw = Data(base64Encoded: clean, options: .ignoreUnknownCharacters),
+                          let img = NSImage(data: raw) else { return nil }
+                    if let tiff = img.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let png = rep.representation(using: .png, properties: [:]) {
+                        return (img, png)
+                    }
+                    return (img, raw)
+                }
+
+                let validPaths = imagePaths.filter { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) }
+                let fnType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+                var copiedOk = false
+                var copiedImageCount = 0
+
+                if mode == "images" {
+                    if validPaths.count > 1 {
+                        // Multiple images: write one NSPasteboardItem per fileURL + NSFilenamesPboardType
+                        // (deliberately omit single raw .png bitmap so apps don't stop at image #1!)
+                        let items: [NSPasteboardItem] = validPaths.map { p in
+                            let it = NSPasteboardItem()
+                            it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
+                            return it
+                        }
+                        copiedOk = pb.writeObjects(items)
+                        if copiedOk {
+                            pb.addTypes([fnType], owner: nil)
+                            pb.setPropertyList(validPaths, forType: fnType)
+                        }
+                        copiedImageCount = copiedOk ? validPaths.count : 0
+                    } else if let firstPath = validPaths.first {
+                        let item = NSPasteboardItem()
+                        let fileUrl = URL(fileURLWithPath: firstPath)
+                        item.setString(fileUrl.absoluteString, forType: .fileURL)
+                        if let loaded = loadImageData(path: firstPath) {
+                            item.setData(loaded.pngData, forType: .png)
+                            if let tiff = loaded.nsImg.tiffRepresentation {
+                                item.setData(tiff, forType: .tiff)
+                            }
+                        }
+                        copiedOk = pb.writeObjects([item])
+                        if copiedOk {
+                            pb.addTypes([fnType], owner: nil)
+                            pb.setPropertyList([firstPath], forType: fnType)
+                        }
+                        copiedImageCount = copiedOk ? 1 : 0
+                    } else if let firstB64 = imageBase64List.first, let loaded = loadBase64Image(firstB64) {
+                        let item = NSPasteboardItem()
+                        item.setData(loaded.pngData, forType: .png)
+                        if let tiff = loaded.nsImg.tiffRepresentation {
+                            item.setData(tiff, forType: .tiff)
+                        }
+                        copiedOk = pb.writeObjects([item])
+                        copiedImageCount = copiedOk ? 1 : 0
+                    }
+                } else if mode == "mixed" {
+                    let escHtml = text
+                        .replacingOccurrences(of: "&", with: "&amp;")
+                        .replacingOccurrences(of: "<", with: "&lt;")
+                        .replacingOccurrences(of: ">", with: "&gt;")
+                        .replacingOccurrences(of: "\n", with: "<br>")
+                    var htmlParts: [String] = []
+                    if !escHtml.isEmpty {
+                        htmlParts.append("<div>\(escHtml)</div>")
+                    }
+                    var firstLoaded: (nsImg: NSImage, pngData: Data)? = nil
+                    for p in validPaths {
+                        if let loaded = loadImageData(path: p) {
+                            if firstLoaded == nil { firstLoaded = loaded }
+                            let b64 = loaded.pngData.base64EncodedString()
+                            htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
+                            copiedImageCount += 1
+                        }
+                    }
+                    if copiedImageCount == 0 {
+                        for b64Raw in imageBase64List {
+                            if let loaded = loadBase64Image(b64Raw) {
+                                if firstLoaded == nil { firstLoaded = loaded }
+                                let b64 = loaded.pngData.base64EncodedString()
+                                htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
+                                copiedImageCount += 1
+                            }
+                        }
+                    }
+                    let htmlDoc = htmlParts.isEmpty
+                        ? ""
+                        : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>\(htmlParts.joined())</body></html>"
+
+                    if !validPaths.isEmpty {
+                        var items: [NSPasteboardItem] = []
+                        for (idx, p) in validPaths.enumerated() {
+                            let it = NSPasteboardItem()
+                            it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
+                            if idx == 0 {
+                                if !text.isEmpty { it.setString(text, forType: .string) }
+                                if !htmlDoc.isEmpty { it.setString(htmlDoc, forType: .html) }
+                                // Only attach raw .png bitmap when there is a single image;
+                                // for multiple images, raw .png causes apps to paste only 1 image instead of all fileURLs.
+                                if validPaths.count == 1, let first = firstLoaded {
+                                    it.setData(first.pngData, forType: .png)
+                                }
+                            }
+                            items.append(it)
+                        }
+                        copiedOk = pb.writeObjects(items)
+                        if copiedOk {
+                            pb.addTypes([fnType], owner: nil)
+                            pb.setPropertyList(validPaths, forType: fnType)
+                        }
+                    } else {
+                        let item = NSPasteboardItem()
+                        if !text.isEmpty { item.setString(text, forType: .string) }
+                        if !htmlDoc.isEmpty { item.setString(htmlDoc, forType: .html) }
+                        if let first = firstLoaded {
+                            item.setData(first.pngData, forType: .png)
+                        }
+                        copiedOk = pb.writeObjects([item])
+                    }
+                } else {
+                    copiedOk = pb.setString(text, forType: .string)
+                }
+
+                self.sendNativeBridgeResult(callbackName: "__onNativeCopyResult", reqId: reqId, payload: [
+                    "ok": copiedOk,
+                    "mode": mode,
+                    "imageCount": copiedImageCount,
+                    "hasText": !text.isEmpty,
+                ])
+            }
+            return
+        }
+
         if message.name == "speechBridge" {
             let body = message.body as? [String: Any] ?? [:]
             let action = (body["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -47,8 +205,9 @@ extension AppDelegate {
                 let mgr = self.ensureSpeechBridgeManager()
                 if action == "start" {
                     let locale = (body["locale"] as? String) ?? "zh-CN"
-                    let silenceMs = (body["silenceTimeoutMs"] as? Int) ?? 3500
-                    mgr.start(localeId: locale, silenceTimeoutMs: silenceMs)
+                    let silenceMs = (body["silenceTimeoutMs"] as? Int) ?? 0
+                    let keepAlive = (body["keepAlive"] as? Bool) ?? (silenceMs <= 0)
+                    mgr.start(localeId: locale, silenceTimeoutMs: silenceMs, keepAlive: keepAlive)
                 } else if action == "stop" {
                     mgr.stop(reason: "user_stop")
                 }
@@ -532,10 +691,11 @@ extension AppDelegate {
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""
             let silentOnly = body["silentOnly"] as? Bool ?? false
+            let onlyIfRunning = body["onlyIfRunning"] as? Bool ?? false
             let accountId = body["accountId"] as? String ?? ""
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
-                self.syncMuseAppQuota(silentOnly: silentOnly, accountId: accountId) { outcome in
+                self.syncMuseAppQuota(silentOnly: silentOnly, onlyIfRunning: onlyIfRunning, accountId: accountId) { outcome in
                     self.sendNativeBridgeResult(callbackName: "__onNativeMuseQuotaResult", reqId: reqId, payload: outcome)
                 }
             }

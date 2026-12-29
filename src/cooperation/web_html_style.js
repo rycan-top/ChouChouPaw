@@ -2516,6 +2516,22 @@ export const COOPERATION_STYLE = `  :root {
   .prov-region-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: rgba(59,130,246,.12); color: var(--accent, #2563eb); font-weight: 600; white-space: nowrap; }
   .prov-brand-tabs-wrap { display: flex; align-items: center; margin: 4px 0 6px; }
   .prov-brand-tabs { display: inline-flex; }
+  .prov-brand-tabs.is-compact {
+    padding: 1.5px;
+    border-radius: 7px;
+    height: 22px;
+    gap: 1px;
+    flex-shrink: 0;
+    background: var(--panel-2, rgba(15, 23, 42, 0.05));
+    border: 1px solid var(--border);
+  }
+  .prov-brand-tabs.is-compact .prov-seg-btn {
+    height: 17px;
+    padding: 0 6px;
+    font-size: 10.5px;
+    line-height: 17px;
+    border-radius: 5px;
+  }
   .prov-unreg-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--panel-2); margin-bottom: 6px; font-size: 12px; }
   .prov-wb-guide { font-size: 11.5px; line-height: 1.55; padding: 8px 10px; border-radius: 8px; background: var(--panel-2); color: var(--muted); }
   .prov-region-choice-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); display: flex; flex-direction: column; gap: 8px; }

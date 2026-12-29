@@ -177,4 +177,26 @@ assert.ok(
   "__gcStopVoiceInputIfActive must send stop signal BEFORE clearing visual listening state"
 );
 
+// 7. Continuous keep-alive, pause-reset segment preservation, live audio level waveform, pill UI & draft persistence
+assert.deepEqual(
+  classifySpeechProtocolEvent(JSON.stringify({ type: "level", rms: 0.42 })),
+  { type: "level", rms: 0.42 }
+);
+assert.deepEqual(
+  classifySpeechProtocolEvent(JSON.stringify({ type: "final", text: "第一段话", reason: "segment_commit", keepAlive: true })),
+  { type: "final", text: "第一段话", reason: "segment_commit", keepAlive: true }
+);
+const keepAlivePsScript = buildWindowsSpeechScript({ locale: "zh-CN", silenceTimeoutMs: 0, keepAlive: true });
+assert.ok(keepAlivePsScript.includes("$keepAlive = $true"), "Windows speech script supports continuous keepAlive without silence auto-stop");
+assert.ok(swiftBridgeSrc.includes("keepAliveMode"), "Mac Swift bridge supports continuous keepAlive mode");
+assert.ok(swiftBridgeSrc.includes("isLikelySegmentReset"), "Mac Swift bridge detects Apple Speech pause-reset and commits previous segment");
+assert.ok(swiftBridgeSrc.includes("scheduleTaskRotation"), "Mac Swift bridge seamlessly rotates SFSpeechRecognitionTask without dropping audioEngine");
+assert.ok(swiftBridgeSrc.includes('"type": "level"'), "Mac Swift bridge emits real-time mic RMS level events for waveform");
+assert.ok(SEND_JS.includes("isLikelyVoiceSegmentReset"), "Web voice handler guards against partial reset wiping prior Chinese text");
+assert.ok(SEND_JS.includes("gc_queue_draft_v1"), "Queue composer persists unsent draft across tab switches");
+assert.ok(SEND_JS.includes("pushVoiceWaveSample"), "Voice pill renders live audio waveform bars");
+const hudCssSrc = fs.readFileSync(path.join(rootDir, "src/cooperation/hud/hud.css"), "utf8");
+assert.ok(hudCssSrc.includes(".queue-voice-banner.is-listening.is-pill"), "hud.css styles dark rounded voice pill bar");
+assert.ok(hudCssSrc.includes(".voice-pill-wave"), "hud.css styles live blue waveform bars");
+
 console.log("PASS: speech_bridge.test.js (unified protocol, Win System.Speech lifecycle, Mac Swift on-device & plist/entitlements, Web UI invariants)");

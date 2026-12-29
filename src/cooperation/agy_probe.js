@@ -638,6 +638,7 @@ function buildCardWindows(poolSnap, { hideWakeup = false } = {}) {
       label: String(w.label || (kind === "5h" ? "5h 滚动额度" : "1周滚动额度")),
       pct: Math.round(Number(w.remaining_pct || 0) * 10) / 10,
       reset,
+      reset_iso: String(w.reset_time || ""),
       hours_left: w.hours_left ?? null,
       idle_unstarted: hideWakeup ? false : Boolean(w.idle_unstarted),
     });

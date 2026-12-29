@@ -5,12 +5,13 @@ import WebKit
 
 /// Native macOS on-device Speech Recognition bridge for WKWebView.
 /// Protocol (unified with Windows):
-///   Web -> Native: { action: "start" | "stop" | "open_settings", locale?: "zh-CN", silenceTimeoutMs?: 3500, target?: "microphone" | "speech" }
-///   Native -> Web: window.__gcSpeechBridgeEvent({ type: "state" | "partial" | "final" | "error", ... })
+///   Web -> Native: { action: "start" | "stop" | "open_settings", locale?: "zh-CN", silenceTimeoutMs?: 0, keepAlive?: true, target?: "microphone" | "speech" }
+///   Native -> Web: window.__gcSpeechBridgeEvent({ type: "state" | "partial" | "final" | "level" | "error", ... })
 /// Privacy: Strictly on-device (`requiresOnDeviceRecognition = true`), never uploads audio.
 final class SpeechBridgeManager {
     private let emitHandler: ([String: Any]) -> Void
     private var speechRecognizer: SFSpeechRecognizer?
+    private let requestLock = NSLock()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let audioEngine = AVAudioEngine()
@@ -19,14 +20,20 @@ final class SpeechBridgeManager {
     private var isStopping = false
     private var tapInstalled = false
     private var hasEmittedFinal = false
+    private var keepAliveMode = true
     private var sessionSeq: UInt64 = 0
+    private var taskSeq: UInt64 = 0
     private var lastTranscript: String = ""
     private var pendingStopReason: String = "user_stop"
     private var hasHeardSpeech = false
     private var lastRmsResetTime: CFAbsoluteTime = 0
+    private var lastLevelEmitTime: CFAbsoluteTime = 0
+    private var consecutiveRotateErrors: Int = 0
+    private var lastRotateErrorTime: CFAbsoluteTime = 0
 
     private var silenceTimer: Timer?
     private var finalizeFallbackTimer: Timer?
+    private var rotateTimer: Timer?
     private var silenceTimeoutSec: TimeInterval = 3.5
     private let initialSilenceTimeoutSec: TimeInterval = 8.0
     private let rmsSpeechThreshold: Float = 0.015
@@ -35,9 +42,9 @@ final class SpeechBridgeManager {
         self.emitHandler = emitHandler
     }
 
-    func start(localeId: String = "zh-CN", silenceTimeoutMs: Int = 3500) {
+    func start(localeId: String = "zh-CN", silenceTimeoutMs: Int = 0, keepAlive: Bool = true) {
         DispatchQueue.main.async { [weak self] in
-            self?.startOnMain(localeId: localeId, silenceTimeoutMs: silenceTimeoutMs)
+            self?.startOnMain(localeId: localeId, silenceTimeoutMs: silenceTimeoutMs, keepAlive: keepAlive)
         }
     }
 
@@ -53,7 +60,27 @@ final class SpeechBridgeManager {
         }
     }
 
-    private func startOnMain(localeId: String, silenceTimeoutMs: Int) {
+    private func setActiveRecognitionRequest(_ req: SFSpeechAudioBufferRecognitionRequest?) {
+        requestLock.lock()
+        recognitionRequest = req
+        requestLock.unlock()
+    }
+
+    private func appendAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+        requestLock.lock()
+        let req = recognitionRequest
+        requestLock.unlock()
+        req?.append(buffer)
+    }
+
+    private func endActiveRecognitionAudio() {
+        requestLock.lock()
+        let req = recognitionRequest
+        requestLock.unlock()
+        req?.endAudio()
+    }
+
+    private func startOnMain(localeId: String, silenceTimeoutMs: Int, keepAlive: Bool) {
         if isListening && !isStopping {
             stopOnMain(reason: "user_stop")
             return
@@ -61,13 +88,19 @@ final class SpeechBridgeManager {
         teardownOnMain(emitStopped: false)
         sessionSeq &+= 1
         let seq = sessionSeq
+        taskSeq = 0
         lastTranscript = ""
         hasHeardSpeech = false
         hasEmittedFinal = false
         isStopping = false
         pendingStopReason = "user_stop"
-        let clampedMs = max(1500, min(15000, silenceTimeoutMs))
-        silenceTimeoutSec = TimeInterval(clampedMs) / 1000.0
+        consecutiveRotateErrors = 0
+        lastRotateErrorTime = 0
+        keepAliveMode = keepAlive || silenceTimeoutMs <= 0
+        if !keepAliveMode {
+            let clampedMs = max(1500, min(15000, silenceTimeoutMs))
+            silenceTimeoutSec = TimeInterval(clampedMs) / 1000.0
+        }
 
         checkMicrophonePermission(seq: seq, localeId: localeId)
     }
@@ -179,27 +212,29 @@ final class SpeechBridgeManager {
             return
         }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.requiresOnDeviceRecognition = true
-        if #available(macOS 13.0, *) {
-            request.addsPunctuation = true
-        }
-        request.taskHint = .dictation
-
         self.speechRecognizer = recognizer
-        self.recognitionRequest = request
 
         if tapInstalled {
             inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self, weak request] buffer, _ in
-            request?.append(buffer)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
+            self.appendAudioBuffer(buffer)
             let rms = SpeechBridgeManager.computeRms(buffer)
-            if rms >= self.rmsSpeechThreshold {
-                let now = CFAbsoluteTimeGetCurrent()
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - self.lastLevelEmitTime >= 0.055 {
+                self.lastLevelEmitTime = now
+                let norm = min(1.0, max(0.0, (rms - 0.004) / 0.11))
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.sessionSeq == seq, self.isListening, !self.isStopping else { return }
+                    self.emit([
+                        "type": "level",
+                        "rms": Double(norm),
+                    ])
+                }
+            }
+            if !self.keepAliveMode && rms >= self.rmsSpeechThreshold {
                 if now - self.lastRmsResetTime >= 0.35 {
                     self.lastRmsResetTime = now
                     DispatchQueue.main.async { [weak self] in
@@ -220,7 +255,7 @@ final class SpeechBridgeManager {
                 inputNode.removeTap(onBus: 0)
                 tapInstalled = false
             }
-            self.recognitionRequest = nil
+            setActiveRecognitionRequest(nil)
             emitError(
                 code: "no_microphone",
                 message: "无法启动麦克风录音（\(error.localizedDescription)），请检查麦克风设备或权限。",
@@ -238,25 +273,76 @@ final class SpeechBridgeManager {
             "onDevice": true,
             "engine": "apple_speech",
             "locale": recognizer.locale.identifier,
+            "keepAlive": keepAliveMode,
         ])
-        scheduleSilenceTimer(seq: seq, timeout: initialSilenceTimeoutSec)
+        if !keepAliveMode {
+            scheduleSilenceTimer(seq: seq, timeout: initialSilenceTimeoutSec)
+        }
+        startRecognitionTask(seq: seq)
+    }
+
+    private func startRecognitionTask(seq: UInt64) {
+        guard sessionSeq == seq, isListening, !isStopping, let recognizer = speechRecognizer else { return }
+
+        rotateTimer?.invalidate()
+        rotateTimer = nil
+        recognitionTask?.cancel()
+        recognitionTask = nil
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = true
+        if #available(macOS 13.0, *) {
+            request.addsPunctuation = true
+        }
+        request.taskHint = .dictation
+        setActiveRecognitionRequest(request)
+
+        taskSeq &+= 1
+        let curTaskSeq = taskSeq
+        lastTranscript = ""
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self, self.sessionSeq == seq else { return }
+                guard let self, self.sessionSeq == seq, self.taskSeq == curTaskSeq else { return }
 
                 if let result {
                     let transcript = result.bestTranscription.formattedString
                     if !transcript.isEmpty {
+                        self.consecutiveRotateErrors = 0
+                        // Apple on-device dictation can reset formattedString after a pause inside the same task.
+                        // Commit the previous segment before replacing so earlier spoken text is never lost.
+                        if !self.isStopping && !result.isFinal && SpeechBridgeManager.isLikelySegmentReset(previous: self.lastTranscript, next: transcript) {
+                            let committed = self.lastTranscript
+                            self.emit([
+                                "type": "final",
+                                "text": committed,
+                                "reason": "segment_commit",
+                                "keepAlive": true,
+                            ])
+                        }
                         self.lastTranscript = transcript
                         self.hasHeardSpeech = true
-                        if !self.isStopping {
+                        if !self.isStopping && !self.keepAliveMode {
                             self.scheduleSilenceTimer(seq: seq, timeout: self.silenceTimeoutSec)
                         }
                     }
 
                     if result.isFinal {
                         let finalText = transcript.isEmpty ? self.lastTranscript : transcript
+                        if self.keepAliveMode && !self.isStopping {
+                            if !finalText.isEmpty {
+                                self.emit([
+                                    "type": "final",
+                                    "text": finalText,
+                                    "reason": "segment_commit",
+                                    "keepAlive": true,
+                                ])
+                            }
+                            self.lastTranscript = ""
+                            self.scheduleTaskRotation(seq: seq, delay: 0.12)
+                            return
+                        }
                         let reason = self.isStopping ? self.pendingStopReason : "recognizer_final"
                         self.finishWithFinal(text: finalText, reason: reason)
                         return
@@ -274,8 +360,35 @@ final class SpeechBridgeManager {
                         return
                     }
                     let nsErr = error as NSError
-                    // Benign Apple Speech cancellation / silence codes (1110 = no speech, 209/216 = canceled)
-                    if nsErr.code == 1110 || nsErr.code == 216 || nsErr.code == 209 {
+                    // Benign Apple Speech cancellation / silence / task-limit codes
+                    // (1110 = no speech, 209/216/301 = canceled, 1101/1107 = local service reset)
+                    let isBenignOrTimeout = (nsErr.code == 1110 || nsErr.code == 216 || nsErr.code == 209 || nsErr.code == 301 || nsErr.code == 1101 || nsErr.code == 1107)
+                    if self.keepAliveMode {
+                        if !self.lastTranscript.isEmpty {
+                            self.emit([
+                                "type": "final",
+                                "text": self.lastTranscript,
+                                "reason": "segment_commit",
+                                "keepAlive": true,
+                            ])
+                            self.lastTranscript = ""
+                        }
+                        let now = CFAbsoluteTimeGetCurrent()
+                        if !isBenignOrTimeout {
+                            if now - self.lastRotateErrorTime < 5.0 {
+                                self.consecutiveRotateErrors += 1
+                            } else {
+                                self.consecutiveRotateErrors = 1
+                            }
+                            self.lastRotateErrorTime = now
+                        } else {
+                            self.consecutiveRotateErrors = 0
+                        }
+                        if self.consecutiveRotateErrors < 5 {
+                            self.scheduleTaskRotation(seq: seq, delay: isBenignOrTimeout ? 0.18 : 0.45)
+                            return
+                        }
+                    } else if isBenignOrTimeout {
                         self.finishWithFinal(text: self.lastTranscript, reason: nsErr.code == 1110 ? "silence_timeout" : "user_stop")
                         return
                     }
@@ -293,6 +406,18 @@ final class SpeechBridgeManager {
         }
     }
 
+    private func scheduleTaskRotation(seq: UInt64, delay: TimeInterval) {
+        rotateTimer?.invalidate()
+        endActiveRecognitionAudio()
+        setActiveRecognitionRequest(nil)
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        rotateTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, self.sessionSeq == seq, self.isListening, !self.isStopping else { return }
+            self.startRecognitionTask(seq: seq)
+        }
+    }
+
     private func stopOnMain(reason: String) {
         guard isListening else {
             emit(["type": "state", "state": "stopped"])
@@ -303,6 +428,8 @@ final class SpeechBridgeManager {
         pendingStopReason = reason
         silenceTimer?.invalidate()
         silenceTimer = nil
+        rotateTimer?.invalidate()
+        rotateTimer = nil
 
         if audioEngine.isRunning {
             audioEngine.stop()
@@ -311,7 +438,7 @@ final class SpeechBridgeManager {
             audioEngine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        recognitionRequest?.endAudio()
+        endActiveRecognitionAudio()
 
         let seq = sessionSeq
         finalizeFallbackTimer?.invalidate()
@@ -342,6 +469,8 @@ final class SpeechBridgeManager {
         silenceTimer = nil
         finalizeFallbackTimer?.invalidate()
         finalizeFallbackTimer = nil
+        rotateTimer?.invalidate()
+        rotateTimer = nil
 
         if audioEngine.isRunning {
             audioEngine.stop()
@@ -351,8 +480,8 @@ final class SpeechBridgeManager {
             tapInstalled = false
         }
         audioEngine.reset()
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
+        endActiveRecognitionAudio()
+        setActiveRecognitionRequest(nil)
         recognitionTask?.cancel()
         recognitionTask = nil
 
@@ -366,6 +495,7 @@ final class SpeechBridgeManager {
     }
 
     private func scheduleSilenceTimer(seq: UInt64, timeout: TimeInterval) {
+        guard !keepAliveMode else { return }
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
             guard let self, self.sessionSeq == seq, self.isListening, !self.isStopping else { return }
@@ -407,6 +537,27 @@ final class SpeechBridgeManager {
 
     private func emit(_ payload: [String: Any]) {
         emitHandler(payload)
+    }
+
+    private static func isLikelySegmentReset(previous: String, next: String) -> Bool {
+        let prev = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cur = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard prev.count >= 4, !cur.isEmpty else { return false }
+        if cur.hasPrefix(prev) || prev.hasPrefix(cur) { return false }
+        let prevChars = Array(prev)
+        let curChars = Array(cur)
+        var commonPrefix = 0
+        let limit = min(prevChars.count, curChars.count)
+        while commonPrefix < limit && prevChars[commonPrefix] == curChars[commonPrefix] {
+            commonPrefix += 1
+        }
+        if Double(curChars.count) < Double(prevChars.count) * 0.55 {
+            return true
+        }
+        if curChars.count >= 2 && commonPrefix < 2 && !prev.contains(cur) {
+            return true
+        }
+        return false
     }
 
     private static func computeRms(_ buffer: AVAudioPCMBuffer) -> Float {

@@ -448,14 +448,14 @@ export const CLIENT_SCRIPT_PART = `
       ev.stopPropagation();
       provVendorModalId = "";
       provVendorRegion = "";
-      provRenderVendorModalOnly();
+      provRender();
       return;
     }
     if (ev.target?.id === "provVendorModalMask") {
       ev.stopPropagation();
       provVendorModalId = "";
       provVendorRegion = "";
-      provRenderVendorModalOnly();
+      provRender();
       return;
     }
     const regionBtn = ev.target?.closest?.("[data-prov-vendor-region]");
@@ -681,14 +681,14 @@ export const CLIENT_SCRIPT_PART = `
     const fn = provMuseWaiters.get(reqId);
     if (fn) { provMuseWaiters.delete(reqId); fn(payload); }
   };
-  function callNativeSyncMuseQuota(accountId = "", silentOnly = false) {
+  function callNativeSyncMuseQuota(accountId = "", silentOnly = false, onlyIfRunning = false) {
     const handler = window.webkit?.messageHandlers?.syncMuseAppQuota;
     if (!handler) return Promise.resolve({ ok: false, no_bridge: true, hint: "在浏览器里无法同步，请在 cooperation App 内打开" });
     const reqId = "muse_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { provMuseWaiters.delete(reqId); resolve({ ok: false, hint: "读取 Muse.app 用量超时" }); }, 5000);
+      const timer = setTimeout(() => { provMuseWaiters.delete(reqId); resolve({ ok: false, hint: "读取 Muse.app 用量超时" }); }, 6500);
       provMuseWaiters.set(reqId, (res) => { clearTimeout(timer); resolve(res || { ok: false }); });
-      handler.postMessage({ reqId, accountId, silentOnly });
+      handler.postMessage({ reqId, accountId, silentOnly, onlyIfRunning });
     });
   }
 
@@ -782,11 +782,15 @@ export const CLIENT_SCRIPT_PART = `
     if (provIsBuiltinVisible("builtin_antigravity") && (agyPools.length || agyAcct.id)) {
       const mergedWins = [];
       const mergedFamilies = [];
+      let agyGem5hIdle = false;
       for (const pool of agyPools) {
         const isClaude = /claude|oss/i.test(String(pool.pool || ""));
         const prefix = isClaude ? "Claude " : "Gemini ";
         for (const [idx, w] of (Array.isArray(pool.windows) ? pool.windows : []).entries()) {
           const rem = Math.max(0, Math.min(100, Number(w.pct) || 0));
+          if (!isClaude && w.kind === "5h" && rem >= 100 && (w.idle_unstarted || String(w.reset || "").includes("待唤醒"))) {
+            agyGem5hIdle = true;
+          }
           const baseLbl = String(w.label || w.kind || "周期")
             .replace(/滚动额度/g, "")
             .replace(/1周/g, "7d")
@@ -794,7 +798,10 @@ export const CLIENT_SCRIPT_PART = `
           mergedWins.push({
             label: prefix + baseLbl,
             usedPercent: Math.round((100 - rem) * 10) / 10,
+            resetAt: String(w.reset_iso || w.reset_time || ""),
             resetLabel: String(w.reset || ""),
+            syncedAt: fetchedIso,
+            maxWindowHours: w.kind === "5h" ? 5 : (w.kind === "weekly" ? 168 : 0),
             accent: isClaude ? "purple" : (idx === 0 ? "ok" : "green"),
           });
         }
@@ -819,6 +826,10 @@ export const CLIENT_SCRIPT_PART = `
         account: agyAcct,
         accounts: agyAccounts,
         isStale,
+        wakePool: agyAcct.is_live ? "agy_gemini_weekly" : "",
+        wakeTitle: "Antigravity 额度",
+        wakeIdle: agyGem5hIdle,
+        wakeTooltip: "通过本机 agy 发送极轻探测，立即启动 Gemini 5 小时滚动计时",
       });
     }
     const gem = d.gemini_app;
@@ -827,6 +838,13 @@ export const CLIENT_SCRIPT_PART = `
       const gemSyncedMs = gemSyncedAt ? Date.parse(gemSyncedAt) : NaN;
       const gemAgeSec = Number.isFinite(gemSyncedMs) ? Math.max(0, Math.floor((Date.now() - gemSyncedMs) / 1000)) : ageSec;
       const gemIsStale = gemAgeSec !== null && gemAgeSec >= 180;
+      const gemIsIdle = Boolean(
+        gem.official_synced &&
+        gem.current_used_pct !== null &&
+        gem.current_used_pct !== undefined &&
+        Number(gem.current_used_pct) === 0 &&
+        Number(gem.turns_5h || 0) === 0
+      );
       const wins = [];
       if (gem.current_used_pct !== null && gem.current_used_pct !== undefined) {
         wins.push({
@@ -864,6 +882,10 @@ export const CLIENT_SCRIPT_PART = `
         account: gemAcct,
         accounts: gemAccounts,
         isStale: gemIsStale,
+        wakePool: "__gemini_app__",
+        wakeTitle: "Gemini App",
+        wakeIdle: gemIsIdle,
+        wakeTooltip: "向 Gemini.app 新对话发送极轻消息 Hi，立即启动 5 小时滚动窗口计时并自动刷新额度",
       });
     }
     return cards;
@@ -897,6 +919,16 @@ export const CLIENT_SCRIPT_PART = `
     const wins = item.windows || [];
     const hist = provHistCache[item.id] || [];
     const resetSummary = wins.map(w => provCountdownText(w.resetAt, w.resetLabel, "后重置", { syncedAt: w.syncedAt, maxWindowHours: w.maxWindowHours })).filter(Boolean).slice(0, 2).join(" · ");
+    const wakeSt = item.wakePool && typeof window.__gcGetActiveWakeupState === "function"
+      ? window.__gcGetActiveWakeupState(item.wakePool)
+      : null;
+    const wakeBtnLabel = wakeSt?.status === "running"
+      ? ("唤醒中 " + Math.max(0.1, (Date.now() - wakeSt.startedAt) / 1000).toFixed(1) + "s…")
+      : (wakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
+    const wakeBtnDisabled = Boolean(wakeSt && (wakeSt.status === "running" || wakeSt.status === "done"));
+    const wakeBtnHtml = (item.wakePool && provIsWakeupEnabledFor(item.id))
+      ? '<button type="button" class="btn xs' + (item.wakeIdle && !wakeBtnDisabled ? ' primary' : ' ghost') + '" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '" data-stop-toggle="1"' + (wakeBtnDisabled ? ' disabled' : '') + ' style="padding:1px 7px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums;flex-shrink:0;" title="' + esc(item.wakeTooltip || "一键唤醒 5 小时滚动窗口") + '">' + esc(wakeBtnLabel) + '</button>'
+      : '';
 
     if (!expanded) {
       const ringsHtml = wins.length
@@ -913,6 +945,7 @@ export const CLIENT_SCRIPT_PART = `
               provBrandIconHtml(item.id, item.name) +
               '<span class="prov-card-name">' + esc(item.name) + '</span>' +
               (item.plan ? '<span class="prov-plan-pill">' + esc(item.plan) + '</span>' : '') +
+              wakeBtnHtml +
             '</div>' +
             '<div class="prov-ring-sub">' + esc(resetSummary || item.sourceLabel) + '</div>' +
           '</div>' +
@@ -1000,11 +1033,13 @@ export const CLIENT_SCRIPT_PART = `
         (item.plan ? '<span class="prov-plan-pill">' + esc(item.plan) + '</span>' : '') +
         statusPillHtml +
         '<span class="prov-head-spacer"></span>' +
+        wakeBtnHtml +
         '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-collapse="' + esc(item.id) + '" title="折叠为环形图">⌃</button>' +
         '<div class="prov-menu-wrap">' +
           '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(item.id) + '" title="更多操作">⋯</button>' +
           '<div class="prov-menu-pop' + (provOpenMenuPid === item.id ? ' is-open' : '') + '">' +
             '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">编辑</button>' +
+            (item.wakePool ? '<button type="button" class="prov-menu-item" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '">' + esc(wakeBtnLabel) + '</button>' : '') +
             '<button type="button" class="prov-menu-item" data-prov-refresh-all="1">刷新</button>' +
             '<button type="button" class="prov-menu-item" data-builtin-hide="' + esc(item.id) + '">从面板隐藏</button>' +
           '</div>' +
@@ -1213,8 +1248,6 @@ export const CLIENT_SCRIPT_PART = `
   }
   function provCountdownText(resetAt, resetLabel, suffix = "后重置", opts = {}) {
     const raw = String(resetLabel || "").trim();
-    // Already a countdown string like "4小时12分钟后重置" or "5天1小时后重置"
-    if (raw && /后重置|后到期|后$/.test(raw)) return raw;
     const isExpiry = String(suffix || "").includes("到期");
     const maxWindowHours = Number(opts?.maxWindowHours || 0);
     const expiredText = isExpiry
@@ -1234,6 +1267,16 @@ export const CLIENT_SCRIPT_PART = `
       const t = provParseIsoOrDateMs(resetAt, { endOfDay: isExpiry });
       const cd = formatTargetTs(t);
       if (cd) return cd;
+    }
+    // Already a countdown string like "4小时12分钟后重置" or "5天1小时后重置"
+    if (raw && /后重置|后到期|后$/.test(raw)) {
+      const syncedMs = opts?.syncedAt ? Date.parse(String(opts.syncedAt)) : NaN;
+      const cdMs = Number.isFinite(syncedMs) ? provParseCountdownMs(raw) : NaN;
+      if (Number.isFinite(syncedMs) && Number.isFinite(cdMs) && cdMs > 0) {
+        const liveCd = formatTargetTs(syncedMs + cdMs);
+        if (liveCd) return liveCd;
+      }
+      return raw;
     }
     const ts = provParseResetLabelToMs(raw, opts);
     if (Number.isFinite(ts)) {
@@ -1799,13 +1842,13 @@ export const CLIENT_SCRIPT_PART = `
     };
   }
 
-  async function provSyncMuseApp({ accountId = "", silentOnly = false, showFeedback = true, deferRender = false } = {}) {
+  async function provSyncMuseApp({ accountId = "", silentOnly = false, onlyIfRunning = false, showFeedback = true, deferRender = false } = {}) {
     if (!provCfg) return false;
     const museProv = provExternalProviders().find((x) => x.id === "muse" || x.adapter === "muse_app");
     if (!museProv) return false;
     const museAcct = museProv.accounts.find((a) => a.id === (accountId || museProv.activeAccountId)) || museProv.accounts[0];
     if (!museAcct) return false;
-    const res = await callNativeSyncMuseQuota(museAcct.id, silentOnly);
+    const res = await callNativeSyncMuseQuota(museAcct.id, silentOnly, onlyIfRunning);
     if (!res?.ok) {
       if (!silentOnly || !res?.silent_skip) {
         provMuseLastError = res?.no_bridge
@@ -1971,10 +2014,16 @@ export const CLIENT_SCRIPT_PART = `
             if (lastAt > 0 && (attemptStartedAt - lastAt) < (minGapMs - slackMs)) continue;
           }
           try {
-            // Never hijack foreground AX windows during bulk refresh (always silentOnly=true);
-            // interactive AX sync is triggered only by the explicit per-card sync button.
+            // Background auto-poll stays strictly silentOnly=true (zero interruption);
+            // explicit manual Refresh All (force=true, !isAutoReq) refreshes running Muse.app directly via AX!
             if ((tp.id === "muse" || tp.adapter === "muse_app") && window.webkit?.messageHandlers?.syncMuseAppQuota) {
-              const synced = await provSyncMuseApp({ accountId: ta.id, silentOnly: true, showFeedback: false, deferRender: true });
+              const synced = await provSyncMuseApp({
+                accountId: ta.id,
+                silentOnly: isAutoReq,
+                onlyIfRunning: !isAutoReq,
+                showFeedback: false,
+                deferRender: true,
+              });
               if (isAutoReq && k) provMarkAutoPoll(k, attemptStartedAt);
               if (synced || isAutoReq) continue;
             }
@@ -2048,6 +2097,27 @@ export const CLIENT_SCRIPT_PART = `
     }
   }
   window.__gcProvForceRefresh = (opts = {}) => provFetchAll({ force: true, showFeedback: false, reason: "manual", ...opts });
+  window.__gcProvRefreshCachedFromServer = async (pid = "") => {
+    try {
+      const fresh = await api("/api/cooperation/providers");
+      if (fresh?.config) provCfg = fresh.config;
+      if (pid) {
+        const p = provExternalProviders().find((x) => x.id === pid);
+        const a = p?.accounts?.find((x) => x.id === p.activeAccountId) || p?.accounts?.[0];
+        if (p && a) {
+          const r = await api("/api/cooperation/providers/quota", {
+            method: "POST",
+            body: JSON.stringify({ providerId: p.id, accountId: a.id, cachedOnly: false, force: false, reason: "sse_sync" }),
+          });
+          const k = provCacheKey(p, a);
+          if (k && r?.snapshot) provSnapCache[k] = r.snapshot;
+          if (k && Array.isArray(r?.history)) provHistCache[k] = r.history;
+        }
+      }
+      provSaveLocalCache();
+      provScheduleRender();
+    } catch {}
+  };
   window.__gcProvOnWake = (reason = "wake") => {
     if (!provCfg || provAutoRefreshing || provManualRefreshing) return;
     if (!provRefreshIntervalMin || provRefreshIntervalMin <= 0) return;
@@ -2450,6 +2520,166 @@ export const CLIENT_SCRIPT_PART = `
     return '<span class="prov-auth-pill"><span class="ink-dot"></span>未登录</span>';
   }
 
+  const PROV_WAKEUP_PREF_KEY = "gc_prov_wakeup_enabled_v1";
+  let provWakeupPrefs = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PROV_WAKEUP_PREF_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch { return {}; }
+  })();
+  function provIsWakeupEnabledFor(id) {
+    const k = String(id || "").trim().toLowerCase();
+    if (!k) return false;
+    if (Object.prototype.hasOwnProperty.call(provWakeupPrefs, k)) return Boolean(provWakeupPrefs[k]);
+    return k === "builtin_antigravity" || k === "builtin_gemini_app";
+  }
+  function provSetWakeupEnabledFor(id, on) {
+    const k = String(id || "").trim().toLowerCase();
+    if (!k) return;
+    provWakeupPrefs[k] = Boolean(on);
+    try { localStorage.setItem(PROV_WAKEUP_PREF_KEY, JSON.stringify(provWakeupPrefs)); } catch {}
+    provRender();
+  }
+  window.__gcSetProviderWakeupEnabled = provSetWakeupEnabledFor;
+
+  const provExtWakeStates = new Map();
+  let provExtWakeTickTimer = null;
+
+  function provHas5hWindow(p, snap) {
+    if (!p) return false;
+    const pid = String(p.id || "").trim().toLowerCase();
+    const schema = provAlertSchemaFor(pid, p, snap);
+    if (schema?.kind === "balance" || schema?.kind === "none" || schema?.kind === "credits_balance") return false;
+    if (schema?.kind === "windows" && Array.isArray(schema.modes)) {
+      return schema.modes.some((m) => m.key === "5h");
+    }
+    const wins = Array.isArray(snap?.windows) ? snap.windows : [];
+    return wins.some((w) => /5\s*(h|小时)|5h/i.test(String(w?.label || w?.kind || "")));
+  }
+
+  function provWakeupGuideFor(pid, p, acct) {
+    const id = String(pid || "").trim().toLowerCase();
+    const hasKey = Boolean(acct?.hasKey);
+    const cliNames = {
+      claude: "claude", anthropic: "claude",
+      codex: "codex", openai: "codex",
+      gemini: "agy",
+      opencode: "opencode", "opencode-go": "opencode",
+      "muse-code": "muse",
+      "bailian-plan": "bl", "bailian-intl": "bl",
+      "factory-droid": "droid",
+      "command-code": "command",
+    };
+    const keyOnlyIds = new Set(["kimi-code", "kimi-code-intl", "zhipu-coding", "zcode", "zai", "minimax-plan", "minimax-plan-intl", "doubao-coding", "doubao-agent"]);
+    const cliName = cliNames[id] || "";
+    const det = Array.isArray(provCfg?.detected) ? provCfg.detected.find((d) => d.id === id) : null;
+    const cliReady = Boolean(cliName && (det?.detected || det?.cli || det?.clientMeta?.installed));
+    if (cliReady) {
+      return { autoCapable: true, hint: "开启后卡片显示「一键唤醒」，点击通过本机 " + cliName + " CLI 发送极轻探测启动 5h 计时（会消耗极少量额度）。" };
+    }
+    if (hasKey) {
+      return { autoCapable: true, hint: "开启后卡片显示「一键唤醒」，点击通过已保存 API Key 发送 1 token 极轻探测启动 5h 计时。" };
+    }
+    if (cliName) {
+      return { autoCapable: false, hint: "当前未检测到本机 " + cliName + " CLI（也未配 API Key），暂无法自动唤醒。手动做法：先安装并登录 " + cliName + " CLI，或直接在该客户端发一句「Hi」即可启动 5h 计时。" };
+    }
+    if (keyOnlyIds.has(id)) {
+      return { autoCapable: false, hint: "当前未配置该套餐 API Key，暂无法自动唤醒。手动做法：配置对应套餐 API Key，或直接在该工具里发一句话即可启动 5h 计时。" };
+    }
+    return { autoCapable: false, hint: "该模型暂无自动唤醒接口。手动做法：直接在对应客户端或官网发一句「Hi」即可启动 5h 滚动计时。" };
+  }
+
+  function provIs5hWindowIdle(snap) {
+    const wins = Array.isArray(snap?.windows) ? snap.windows : [];
+    const w5 = wins.find((w) => /5\s*(h|小时)|5h/i.test(String(w?.label || w?.kind || "")));
+    if (!w5) return false;
+    const used = Number(w5.usedPercent);
+    if (!Number.isFinite(used) || used > 0.1) return false;
+    const rLbl = String(w5.resetLabel || "");
+    if (!w5.resetAt || /待唤醒|满额|未启动/.test(rLbl)) return true;
+    const rMs = Date.parse(String(w5.resetAt));
+    return Number.isFinite(rMs) && rMs <= Date.now();
+  }
+
+  function provEnsureExtWakeTicker() {
+    let anyRunning = false;
+    const now = Date.now();
+    for (const [k, st] of provExtWakeStates.entries()) {
+      if (st?.status === "running") {
+        if (now - st.startedAt > 35_000) provExtWakeStates.delete(k);
+        else anyRunning = true;
+      }
+    }
+    if (anyRunning && !provExtWakeTickTimer) {
+      provExtWakeTickTimer = setInterval(() => {
+        let still = false;
+        const t = Date.now();
+        document.querySelectorAll("[data-prov-wake-pid]").forEach((b) => {
+          const k = (b.dataset.provWakePid || "") + ":" + (b.dataset.provWakeAid || "default");
+          const st = provExtWakeStates.get(k);
+          if (st?.status === "running") {
+            still = true;
+            b.disabled = true;
+            b.textContent = "唤醒中 " + Math.max(0.1, (t - st.startedAt) / 1000).toFixed(1) + "s…";
+          }
+        });
+        if (!still && provExtWakeTickTimer) {
+          clearInterval(provExtWakeTickTimer);
+          provExtWakeTickTimer = null;
+        }
+      }, 200);
+    } else if (!anyRunning && provExtWakeTickTimer) {
+      clearInterval(provExtWakeTickTimer);
+      provExtWakeTickTimer = null;
+    }
+  }
+
+  async function provTriggerProviderWakeup(pid, aid, name, btn) {
+    const cleanPid = String(pid || "").trim();
+    const cleanAid = String(aid || "default").trim();
+    if (!cleanPid) return;
+    const wakeKey = cleanPid + ":" + cleanAid;
+    const prev = provExtWakeStates.get(wakeKey);
+    if (prev && prev.status === "running" && (Date.now() - prev.startedAt) < 35_000) {
+      toast((name || cleanPid) + " 正在唤醒中，请勿重复点击");
+      return;
+    }
+    const now = Date.now();
+    provExtWakeStates.set(wakeKey, { status: "running", startedAt: now, finishedAt: 0 });
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.remove("primary");
+      btn.textContent = "唤醒中 0.1s…";
+    }
+    provEnsureExtWakeTicker();
+    toast("正在向 " + (name || cleanPid) + " 发送极轻唤醒探测…");
+    try {
+      const res = await api("/api/cooperation/providers/wakeup", {
+        method: "POST",
+        body: JSON.stringify({ providerId: cleanPid, accountId: cleanAid }),
+      });
+      if (res?.ok) {
+        provExtWakeStates.set(wakeKey, { status: "done", startedAt: now, finishedAt: Date.now() });
+        const pObj = provCfg?.providers?.find((x) => x.id === cleanPid);
+        const aObj = pObj?.accounts?.find((a) => a.id === cleanAid) || pObj?.accounts?.[0];
+        const cacheK = pObj && aObj ? provCacheKey(pObj, aObj) : "";
+        if (cacheK && res.snapshot) provSnapCache[cacheK] = res.snapshot;
+        if (cacheK && Array.isArray(res.history)) provHistCache[cacheK] = res.history;
+        provSaveLocalCache();
+        toast(res.message || ("✓ 已唤醒 " + (name || cleanPid)));
+      } else {
+        provExtWakeStates.delete(wakeKey);
+        toast(res?.message || ("唤醒 " + (name || cleanPid) + " 未完成"));
+      }
+    } catch (err) {
+      provExtWakeStates.delete(wakeKey);
+      toast("唤醒失败：" + (err?.message || err));
+    } finally {
+      provEnsureExtWakeTicker();
+      provRender();
+    }
+  }
+
   function provRenderCardHtml(p, vaultLabel, brandCtx = null) {
     const acct = p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0];
     if (!acct) return "";
@@ -2464,12 +2694,13 @@ export const CLIENT_SCRIPT_PART = `
       ? (detectedEntry.clientMeta.client === "ZCode" ? "ZCode 已登录" : (detectedEntry.clientMeta.client === "WorkBuddy" ? "WorkBuddy 微信已登录" : ""))
       : "";
     const brandTabsHtml = isDualActive
-      ? '<div class="prov-seg prov-brand-tabs" role="tablist" aria-label="' + esc(cardDisplayName) + ' 区域切换">' +
+      ? '<div class="prov-seg prov-brand-tabs is-compact" role="tablist" data-stop-toggle="1" aria-label="' + esc(cardDisplayName) + ' 区域切换">' +
           brandLedgers.map((lp) => {
             const isIntl = lp.region === "intl" || lp.id === brandDef.intl?.providerId;
-            const lbl = isIntl ? (brandDef.intl?.tabLabel || "国际版") : (brandDef.cn?.tabLabel || "国内版");
+            const fullLbl = isIntl ? (brandDef.intl?.tabLabel || "国际版") : (brandDef.cn?.tabLabel || "国内版");
+            const lbl = isIntl ? (brandDef.intl?.shortTabLabel || "国际") : (brandDef.cn?.shortTabLabel || "国内");
             const isAct = lp.id === pid;
-            return '<button type="button" class="prov-seg-btn' + (isAct ? ' active' : '') + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '" data-prov-brand-tab="' + esc(brandDef.brand) + '" data-prov-brand-pid="' + esc(lp.id) + '">' + esc(lbl) + '</button>';
+            return '<button type="button" class="prov-seg-btn' + (isAct ? ' active' : '') + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '" title="切换到' + esc(fullLbl) + '" data-prov-brand-tab="' + esc(brandDef.brand) + '" data-prov-brand-pid="' + esc(lp.id) + '">' + esc(lbl) + '</button>';
           }).join("") +
         '</div>'
       : '';
@@ -2482,6 +2713,20 @@ export const CLIENT_SCRIPT_PART = `
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
     const isMuseApp = pid === "muse" || p.adapter === "muse_app";
     const isWorkBuddy = pid === "workbuddy" || pid === "workbuddy-intl";
+    const has5hCap = provHas5hWindow(p, snap);
+    const wakeupShownOnCard = has5hCap && provIsWakeupEnabledFor(pid);
+    const is5hIdle = wakeupShownOnCard && provIs5hWindowIdle(snap);
+    const extWakeKey = pid + ":" + (acct?.id || "default");
+    const extWakeSt = provExtWakeStates.get(extWakeKey) || null;
+    const extWakeRunning = Boolean(extWakeSt && extWakeSt.status === "running" && (Date.now() - extWakeSt.startedAt) < 35_000);
+    const extWakeDone = Boolean(extWakeSt && extWakeSt.status === "done" && (Date.now() - extWakeSt.finishedAt) < 15_000);
+    const extWakeLabel = extWakeRunning
+      ? ("唤醒中 " + Math.max(0.1, (Date.now() - extWakeSt.startedAt) / 1000).toFixed(1) + "s…")
+      : (extWakeDone ? "✓ 已唤醒" : "一键唤醒");
+    const extWakeDisabled = extWakeRunning || extWakeDone;
+    const extWakeBtnHtml = wakeupShownOnCard
+      ? '<button type="button" class="btn xs' + (is5hIdle && !extWakeDisabled ? ' primary' : ' ghost') + '" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(cardDisplayName) + '" data-stop-toggle="1"' + (extWakeDisabled ? ' disabled' : '') + ' style="padding:1px 7px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums;flex-shrink:0;" title="发送极轻探测，立即启动该模型 5 小时滚动窗口计时">' + esc(extWakeLabel) + '</button>'
+      : '';
     // Muse personal app NEVER falls back to dead "unavailable" card
     const isUnavailable = p.adapter === "unavailable" && !isMuseApp;
     const hasNativeMuseBridge = Boolean(window.webkit?.messageHandlers?.syncMuseAppQuota);
@@ -2619,8 +2864,19 @@ export const CLIENT_SCRIPT_PART = `
       if (isChannelDisabled && hasPreservedNumbers) {
         subText = "已关闭" + (snap?.updatedAt ? (" · 更新 " + provFormatLocalHm(snap.updatedAt)) : "");
       }
+      if (isMuseApp && snap?.updatedAt) {
+        const museAgeMin = Math.floor((Date.now() - Date.parse(snap.updatedAt)) / 60000);
+        if (Number.isFinite(museAgeMin) && museAgeMin >= 30) {
+          const ageTxt = museAgeMin >= 1440
+            ? (Math.floor(museAgeMin / 1440) + "天前同步")
+            : (museAgeMin >= 60 ? (Math.floor(museAgeMin / 60) + "小时前同步") : (museAgeMin + "分钟前同步"));
+          subText = (subText ? (subText + " · ") : "") + ageTxt;
+        }
+      }
+      const museQuickSyncBtnHtml = (isMuseApp && hasNativeMuseBridge && wins.length > 0)
+        ? '<button type="button" class="btn xs ghost" data-prov-sync-muse-app="1" data-stop-toggle="1" style="padding:1px 7px;font-size:11px;line-height:1.5;flex-shrink:0;" title="立刻从 Muse.app 设置页重新读取最新周额度">同步</button>'
+        : '';
       return '<div class="prov-card is-ring-mode" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '" data-prov-toggle-card="' + esc(pid) + '" title="点击展开进度条详情 · 拖拽可调整顺序">' +
-        (isDualActive ? '<div class="prov-brand-tabs-wrap" data-stop-toggle="1">' + brandTabsHtml + '</div>' : '') +
         '<div class="prov-ring-card-body">' +
           '<div class="prov-ring-left">' +
             '<div class="prov-card-head" style="gap:7px;">' +
@@ -2628,6 +2884,9 @@ export const CLIENT_SCRIPT_PART = `
               '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
               regionBadgeHtml +
               (planDisp ? '<span class="prov-plan-pill">' + esc(planDisp) + '</span>' : '') +
+              (isDualActive ? brandTabsHtml : '') +
+              extWakeBtnHtml +
+              museQuickSyncBtnHtml +
             '</div>' +
             '<div class="prov-ring-sub">' + esc(clientBadgeTxt && !subText.includes(clientBadgeTxt) ? (clientBadgeTxt + " · " + subText) : subText) + '</div>' +
           '</div>' +
@@ -2644,19 +2903,22 @@ export const CLIENT_SCRIPT_PART = `
     };
 
     let card = '<div class="prov-card" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '">';
-    // Header: brand icon + name + region badge + plan pill + auth status + collapse toggle + overflow menu
+    // Header: brand icon + name + region badge + plan pill + inline dual-region switch + auth status + collapse toggle + overflow menu
     card += '<div class="prov-card-head">' +
       provBrandIconHtml(pid, cardDisplayName) +
       '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
       regionBadgeHtml +
       (planDisp ? '<span class="prov-plan-pill">' + esc(planDisp) + '</span>' : '') +
+      (isDualActive ? brandTabsHtml : '') +
       provAuthStatusBadgeHtml(p, acct, snap, supportsKey) +
       '<span class="prov-head-spacer"></span>' +
+      extWakeBtnHtml +
       '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-collapse="' + esc(pid) + '" title="' + (isCollapsed ? "展开详情" : "折叠详情") + '">' + (isCollapsed ? "⌄" : "⌃") + '</button>' +
       '<div class="prov-menu-wrap">' +
         '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(pid) + '" title="更多操作">⋯</button>' +
         '<div class="prov-menu-pop' + (provOpenMenuPid === pid ? ' is-open' : '') + '">' +
           '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑</button>' +
+          (wakeupShownOnCard ? '<button type="button" class="prov-menu-item" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(cardDisplayName) + '">' + esc(extWakeLabel) + '</button>' : '') +
           (isMuseApp ? '<button type="button" class="prov-menu-item" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
           (isWorkBuddy ? '<button type="button" class="prov-menu-item" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
           '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>' +
@@ -2664,9 +2926,6 @@ export const CLIENT_SCRIPT_PART = `
         '</div>' +
       '</div>' +
     '</div>';
-    if (isDualActive) {
-      card += '<div class="prov-brand-tabs-wrap">' + brandTabsHtml + '</div>';
-    }
 
     // Compact account switcher: [Current Account] + [⇄ popover if >1 account | ＋ add if only 1]
     if (!isCollapsed) {
@@ -2994,13 +3253,23 @@ export const CLIENT_SCRIPT_PART = `
         const planAcctCell = (item.plan ? esc(item.plan) : "") +
           (acctName ? ((item.plan ? ' · ' : '') + provMaskHtml(acctName)) : (!item.plan ? "—" : "")) +
           (acctCount ? '<span class="card-meta">' + esc(acctCount) + '</span>' : '');
+        const tblWakeSt = item.wakePool && typeof window.__gcGetActiveWakeupState === "function"
+          ? window.__gcGetActiveWakeupState(item.wakePool)
+          : null;
+        const tblWakeLabel = tblWakeSt?.status === "running"
+          ? ("唤醒中 " + Math.max(0.1, (Date.now() - tblWakeSt.startedAt) / 1000).toFixed(1) + "s…")
+          : (tblWakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
+        const tblWakeDisabled = Boolean(tblWakeSt && (tblWakeSt.status === "running" || tblWakeSt.status === "done"));
+        const tblWakeBtn = (item.wakePool && provIsWakeupEnabledFor(item.id))
+          ? '<button type="button" class="btn xs' + (item.wakeIdle && !tblWakeDisabled ? ' primary' : ' ghost') + '" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '"' + (tblWakeDisabled ? ' disabled' : '') + ' title="' + esc(item.wakeTooltip || "一键唤醒") + '">' + esc(tblWakeLabel) + '</button>'
+          : '';
         return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-tbl-toggle="' + esc(item.id) + '">' +
           '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(item.id, item.name, "sm") + '<strong class="prov-tbl-name">' + esc(item.name) + '</strong></div></td>' +
           '<td class="prov-tbl-muted">' + planAcctCell + '</td>' +
           '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
           '<td class="prov-tbl-muted prov-tbl-num is-center">—</td>' +
           '<td class="prov-tbl-muted prov-tbl-num is-center">' + (item.updatedAt ? esc(provFormatLocalHm(item.updatedAt)) : "—") + '</td>' +
-          '<td class="prov-tbl-act"><button type="button" class="btn xs ghost" data-prov-refresh-all="1" title="刷新">↻</button></td>' +
+          '<td class="prov-tbl-act">' + tblWakeBtn + '<button type="button" class="btn xs ghost" data-prov-refresh-all="1" title="刷新">↻</button></td>' +
         '</tr>' + detailRow;
       }
       const p = entry.data;
@@ -3048,13 +3317,18 @@ export const CLIENT_SCRIPT_PART = `
       const extPlanAcctCell = (pPlan ? esc(pPlan) : "") +
         (showLbl ? ((pPlan ? ' · ' : '') + provMaskHtml(pLbl)) : (!pPlan ? provMaskHtml(pLbl || "—") : "")) +
         (pAcctCount ? '<span class="card-meta">' + esc(pAcctCount) + '</span>' : '');
+      const tblHas5h = provHas5hWindow(p, snap) && provIsWakeupEnabledFor(p.id);
+      const tbl5hIdle = tblHas5h && provIs5hWindowIdle(snap);
+      const tblExtWakeBtn = tblHas5h
+        ? '<button type="button" class="btn xs' + (tbl5hIdle ? ' primary' : ' ghost') + '" data-prov-wake-pid="' + esc(p.id) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(p.name) + '" title="发送极轻探测，启动 5h 滚动计时">一键唤醒</button>'
+        : '';
       return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(p.id) + '" data-prov-tbl-toggle="' + esc(p.id) + '">' +
         '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(p.id, p.name, "sm") + '<strong class="prov-tbl-name">' + esc(p.name) + '</strong></div></td>' +
         '<td class="prov-tbl-muted">' + extPlanAcctCell + '</td>' +
         '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
         '<td class="prov-tbl-muted prov-tbl-num is-center">' + esc(paceText) + '</td>' +
         '<td class="prov-tbl-muted prov-tbl-num is-center">' + (snap?.updatedAt ? esc(provFormatLocalHm(snap.updatedAt)) : "—") + '</td>' +
-        '<td class="prov-tbl-act"><button type="button" class="btn xs ghost" data-prov-refresh="' + esc(p.id) + '" title="刷新">↻</button></td>' +
+        '<td class="prov-tbl-act">' + tblExtWakeBtn + '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(p.id) + '" title="刷新">↻</button></td>' +
       '</tr>' + detailRow;
     }).join("");
     return '<div class="prov-table-wrap"><table class="prov-table">' +
@@ -3557,7 +3831,25 @@ export const CLIENT_SCRIPT_PART = `
                 '</div>'
               : '') +
             '<div class="prov-add-sec-note">' + esc(cap.tokenLabel ? (cap.cliHint || "凭证仅保存在本机 macOS 钥匙串（隔离加密），不上传、不回显原文。") : "API Key 仅保存在本机 macOS 钥匙串（隔离加密），不上传、不回显原文；双区厂商将自动判定国内/国际版。") + '</div>'
-          : accountScanHtml);
+          : accountScanHtml) +
+        (provHas5hWindow(sel, null)
+          ? (() => {
+              const wg = provWakeupGuideFor(sel.id, sel, { hasKey: isKeyMode });
+              const wOn = provIsWakeupEnabledFor(sel.id);
+              return '<div class="prov-edit-sec" style="margin-top:10px;">' +
+                '<div class="prov-edit-inline-act">' +
+                  '<div style="min-width:0;flex:1;padding-right:10px;">' +
+                    '<strong>5h 一键唤醒</strong>' +
+                    '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint) + '</div>' +
+                  '</div>' +
+                  '<label class="hig-switch" aria-label="开启 5h 一键唤醒按钮">' +
+                    '<input type="checkbox"' + (wOn ? ' checked' : '') + ' data-pid="' + esc(sel.id) + '" onchange="window.__gcSetProviderWakeupEnabled(this.dataset.pid, this.checked)" />' +
+                    '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
+                  '</label>' +
+                '</div>' +
+              '</div>';
+            })()
+          : '');
       const acctSubmitDisabled = !isKeyMode && selectedModalIds.length === 0 && matchedDisc.existing.length === 0;
       const acctSubmitLabel = selectedModalIds.length > 0
         ? ('接入选中账号并查额度 (' + selectedModalIds.length + ')')
@@ -3799,6 +4091,25 @@ export const CLIENT_SCRIPT_PART = `
           '<label class="hig-switch" aria-label="该账号非官方通道开关">' +
             '<input type="checkbox" id="provEditUnofficialChk"' + (isChannelEnabled ? ' checked' : '') +
             ' data-pid="' + esc(pid) + '" data-aid="' + esc(acct.id) + '" onchange="window.__gcToggleUnofficialChannel(this.dataset.pid, this.checked, this, this.dataset.aid)" />' +
+            '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
+          '</label>' +
+        '</div>' +
+      '</div>';
+    }
+
+    // 1.6 Per-model 5h One-Click Wakeup switch (only for models with 5h rolling windows; pure API balance models like DeepSeek never show this)
+    if (provHas5hWindow(p, snap)) {
+      const wg = provWakeupGuideFor(pid, p, acct);
+      const wOn = provIsWakeupEnabledFor(pid);
+      bodyHtml += '<div class="prov-edit-sec" id="provEditWakeupSec">' +
+        '<div class="prov-edit-inline-act">' +
+          '<div style="min-width:0;flex:1;padding-right:10px;">' +
+            '<strong>5h 一键唤醒</strong>' +
+            '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint) + '</div>' +
+          '</div>' +
+          '<label class="hig-switch" aria-label="开启 5h 一键唤醒按钮">' +
+            '<input type="checkbox" id="provEditWakeupChk"' + (wOn ? ' checked' : '') +
+            ' data-pid="' + esc(pid) + '" onchange="window.__gcSetProviderWakeupEnabled(this.dataset.pid, this.checked)" />' +
             '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
           '</label>' +
         '</div>' +
@@ -4250,7 +4561,7 @@ export const CLIENT_SCRIPT_PART = `
             : (st.configured
               ? ('<button type="button" class="btn xs" data-prov-vline-edit="' + esc(line.pid) + '">编辑</button>' +
                  '<button type="button" class="btn xs danger" data-prov-vline-del="' + esc(line.pid) + '" data-prov-vline-name="' + esc(line.name) + '" title="删除本地记录与凭据引用，不动原工具登录">删除</button>')
-              : '<button type="button" class="btn xs primary" data-prov-vline-add="' + esc(line.pid) + '" data-prov-vline-auth="' + esc(line.authMode || "account") + '" data-prov-vline-nokey="' + (line.noKey ? "1" : "") + '">' + (st.detectedLoggedIn ? "添加到桌面" : "添加") + '</button>')));
+              : '<button type="button" class="btn xs primary" data-prov-vline-add="' + esc(line.pid) + '" data-prov-vline-auth="' + esc(line.authMode || "account") + '" data-prov-vline-nokey="' + (line.noKey ? "1" : "") + '">添加</button>')));
       return '<div class="prov-vline-card' + (isAppUninstalled ? ' is-uninstalled' : '') + '">' +
         '<div class="prov-vline-main">' +
           provBrandIconHtml(line.pid, line.name, "sm") +
@@ -5479,11 +5790,34 @@ export const CLIENT_SCRIPT_PART = `
         const picked = selectable.filter((c) => provAddModalSelectedCands.has(c.candidateId));
         if (!picked.length && matched.existing.length > 0) {
           const targetPid = matched.existing[0].providerId || sel.id;
+          const targetAcctId = matched.existing[0].accountId || "";
+          const targetProv = provCfg?.providers?.find((x) => x.id === targetPid);
+          let needSave = false;
+          if (targetProv) {
+            if (!targetProv.enabled) {
+              targetProv.enabled = true;
+              needSave = true;
+            }
+            if (targetAcctId && targetProv.activeAccountId !== targetAcctId && (targetProv.accounts || []).some((a) => a.id === targetAcctId)) {
+              targetProv.activeAccountId = targetAcctId;
+              needSave = true;
+            }
+          }
+          const bDef = provFindBrandDef(sel.brand || targetPid);
+          if (bDef) {
+            provBrandActiveTab[bDef.brand] = targetPid;
+            provSaveBrandTabs();
+          }
           provExpandedOverrides.set(targetPid, true);
           provAddModalOpen = false;
-          provRender();
+          provDrawerOpen = false;
+          if (needSave) {
+            await provSave();
+          } else {
+            provRender();
+          }
           await provFetchOne(targetPid, true);
-          toast("✓ 已同步并刷新 " + sel.name + " 额度");
+          toast("✓ 已接入并展示 " + sel.name + " 额度");
           return;
         }
         if (!picked.length) {
@@ -5780,6 +6114,14 @@ export const CLIENT_SCRIPT_PART = `
       provRender();
     });
     // [data-prov-toggle-card] and [data-prov-collapse] are handled by root capture-phase delegation above for <1ms reliability.
+    root.querySelectorAll("[data-prov-wake-pid]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        provOpenMenuPid = "";
+        provTriggerProviderWakeup(btn.dataset.provWakePid, btn.dataset.provWakeAid, btn.dataset.provWakeName, btn);
+      };
+    });
     root.querySelectorAll("[data-prov-brand-tab]").forEach((btn) => {
       btn.onclick = async (ev) => {
         ev.preventDefault();
@@ -6177,6 +6519,18 @@ export const CLIENT_SCRIPT_PART = `
       provOpenMenuPid = "";
       provRender();
       toast("已从面板隐藏");
+    });
+    root.querySelectorAll("[data-wake-pool]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (btn.disabled) return;
+        provOpenMenuPid = "";
+        const poolId = btn.dataset.wakePool || "";
+        const poolTitle = btn.dataset.wakeTitle || "";
+        if (typeof window.__gcTriggerPoolWakeup === "function") {
+          window.__gcTriggerPoolWakeup(poolId, poolTitle, btn);
+        }
+      };
     });
 
     // Manage Models search box + unified per-vendor product-line modal bindings

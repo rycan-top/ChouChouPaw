@@ -485,4 +485,52 @@ const SAMPLE_PROVIDERS = [
   assert.ok(SETTINGS_SCRIPT.includes("maybeAutoSyncGeminiAppIfStale"), "web_client_settings.js auto-syncs stale Gemini App quota on boot/wake");
 }
 
+// 8. Antigravity 5h reset_iso live countdown, stale cache guard, SSE background refresh, and boot/wake follow-ups
+{
+  const { parseQuotaSummaryPayload } = await import("../src/cooperation/agy_probe.js");
+  const futureResetIso = "2026-12-29T07:30:00.000Z";
+  const parsedSummary = parseQuotaSummaryPayload({
+    groups: [{
+      groupId: "gemini",
+      displayName: "Gemini",
+      buckets: [{ bucketId: "gemini_5h", window: "5h", quotaInfo: { remainingFraction: 1, resetTime: futureResetIso } }],
+    }],
+  });
+  assert.equal(parsedSummary?.gemini?.windows?.["5h"]?.reset_time, futureResetIso, "agy_probe must parse reset_time ISO");
+  const quotaSrc = fs.readFileSync(path.join(repoRoot, "src/cooperation/quota.js"), "utf8");
+  const agyProbeSrc = fs.readFileSync(path.join(repoRoot, "src/cooperation/agy_probe.js"), "utf8");
+  assert.ok(agyProbeSrc.includes("reset_iso: String(w.reset_time || \"\")"), "agy_probe buildCardWindows must include reset_iso");
+  assert.ok(quotaSrc.includes("reset_iso: String(w?.reset_iso || w?.reset_time || \"\")"), "quota.js formatQuotaSnapshot must forward reset_iso");
+
+  const nowMs = Date.parse("2026-12-29T02:32:00.000Z"); // 4h 58m before 07:30:00Z
+  const h = createProvidersHarness({
+    initialNow: nowMs,
+    initialStorage: { gc_quota_refresh_sec: "180" },
+    initialProviders: [],
+  });
+  await h.flushMicrotasks();
+
+  // Live resetAt MUST override stale pre-formatted resetLabel ("42m 后重置")
+  const liveFromIso = h.window.__gcProvCountdownText(futureResetIso, "42m 后重置", "后重置", { maxWindowHours: 5 });
+  assert.equal(liveFromIso, "4小时58分钟后重置", "Live resetAt must override stale countdown string");
+
+  // Past resetAt MUST show expired guard instead of stale "42m 后重置"
+  const expiredIso = "2026-12-28T22:00:00.000Z";
+  const expiredFromIso = h.window.__gcProvCountdownText(expiredIso, "42m 后重置", "后重置", { maxWindowHours: 5 });
+  assert.equal(expiredFromIso, "已过重置 · 待同步", "Expired Antigravity resetAt must never show stale 42m 后重置");
+
+  // Legacy cached snapshot without resetAt but with old syncedAt must also detect expiry
+  const legacyExpired = h.window.__gcProvCountdownText("", "42m 后重置", "后重置", {
+    syncedAt: "2026-12-28T18:00:00.000Z",
+    maxWindowHours: 5,
+  });
+  assert.equal(legacyExpired, "已过重置 · 待同步", "Legacy cached 42m 后重置 from hours ago must expire via syncedAt");
+
+  // Server background SWR notifies SSE & client schedules boot/wake follow-ups
+  const syncRouteSrc = fs.readFileSync(path.join(repoRoot, "src/cooperation/routes/sync.js"), "utf8");
+  assert.ok(syncRouteSrc.includes("onBackgroundRefreshed"), "sync route must pass onBackgroundRefreshed to broadcast SSE quota_updated");
+  assert.ok(SETTINGS_SCRIPT.includes("scheduleBootWakeQuotaFollowups"), "web_client_settings.js must schedule delayed boot/wake follow-up force refreshes");
+  assert.ok(SETTINGS_SCRIPT.includes("hasExpiredShortQuotaWindow"), "web_client_settings.js must force-refresh when a 5h window has expired");
+}
+
 console.log("quota_refresh_interval.test.js passed");

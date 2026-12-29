@@ -7,7 +7,7 @@ import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
   setAccountSecret, hasAccountSecret, fetchQuota, getCachedProviderSnapshot, parseResetLabelToIso, scanInstalledProviders,
   scanUnregisteredAgentApps, detectRegionForBrandKey,
-  getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot,
+  getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot, wakeupProvider5hWindow,
   PRESET_PROVIDERS, EXTRA_DETECTABLE_PROVIDERS,
 } from "../providers.js";
 import {
@@ -147,6 +147,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     saveProvidersConfig(cfg);
     const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "muse_sync" });
     const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
+    ctx?.broadcastSse?.("quota_updated", { source: "muse_app_ax", providerId: "muse" });
     sendJson(res, 200, {
       ok: true,
       config: publicProvidersView(),
@@ -488,6 +489,21 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     setAccountSecret(a.authRef, String(body.key || "").trim());
     defaultQuotaEngine.clearThrottle(p.id);
     sendJson(res, 200, { ok: true, config: publicProvidersView() });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/wakeup") {
+    const cfg = loadProvidersConfig();
+    const p = cfg.providers.find((x) => x.id === body.providerId);
+    const a = p?.accounts.find((x) => x.id === body.accountId) || p?.accounts[0];
+    if (!p || !a) {
+      sendJson(res, 404, { ok: false, error: "模型或账号不存在" });
+      return true;
+    }
+    const wakeRes = await wakeupProvider5hWindow(p, a, fetch);
+    sendJson(res, 200, {
+      ...wakeRes,
+      history: getQuotaHistory(p.id, a.id, 30),
+    });
     return true;
   }
   if (pathname === "/api/cooperation/providers/quota") {

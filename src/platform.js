@@ -433,6 +433,101 @@ export async function writeClipboard(text, options = {}) {
   return { ok: true, platform };
 }
 
+/**
+ * Build a PowerShell STA script that writes multi-image / mixed / text payloads
+ * to the Windows system clipboard via System.Windows.Forms.Clipboard.
+ * Payload JSON ({ mode, text, imagePaths }) is read from UTF-8 stdin and never
+ * interpolated into script source.
+ */
+export function buildWindowsClipboardPayloadScript() {
+  return [
+    "$ErrorActionPreference='Stop'",
+    "[Console]::InputEncoding=[Text.Encoding]::UTF8",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    "$raw=[Console]::In.ReadToEnd()",
+    "$p=$raw | ConvertFrom-Json",
+    "$mode=[string]$p.mode",
+    "$text=if ($null -ne $p.text) { [string]$p.text } else { '' }",
+    "$valid=@()",
+    "foreach ($item in @($p.imagePaths)) { $s=[string]$item; if ($s -and (Test-Path -LiteralPath $s)) { $valid += (Resolve-Path -LiteralPath $s).Path } }",
+    "if ($mode -eq 'images') {",
+    "  if ($valid.Count -eq 0) { throw 'No readable image files found' }",
+    "  if ($valid.Count -gt 1) {",
+    "    $col=New-Object System.Collections.Specialized.StringCollection",
+    "    foreach ($f in $valid) { [void]$col.Add($f) }",
+    "    [System.Windows.Forms.Clipboard]::SetFileDropList($col)",
+    "  } else {",
+    "    $data=New-Object System.Windows.Forms.DataObject",
+    "    $data.SetData([System.Windows.Forms.DataFormats]::FileDrop, [string[]]$valid)",
+    "    $img=[System.Drawing.Image]::FromFile($valid[0])",
+    "    try {",
+    "      $bmp=New-Object System.Drawing.Bitmap($img)",
+    "      $data.SetData([System.Windows.Forms.DataFormats]::Bitmap, $true, $bmp)",
+    "      [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)",
+    "    } finally { $img.Dispose() }",
+    "  }",
+    "} elseif ($mode -eq 'mixed') {",
+    "  if ($text.Length -eq 0 -and $valid.Count -eq 0) { throw 'Nothing to copy' }",
+    "  $data=New-Object System.Windows.Forms.DataObject",
+    "  if ($text.Length -gt 0) { $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $true, $text) }",
+    "  if ($valid.Count -gt 0) { $data.SetData([System.Windows.Forms.DataFormats]::FileDrop, [string[]]$valid) }",
+    "  if ($valid.Count -eq 1) {",
+    "    $img=[System.Drawing.Image]::FromFile($valid[0])",
+    "    try {",
+    "      $bmp=New-Object System.Drawing.Bitmap($img)",
+    "      $data.SetData([System.Windows.Forms.DataFormats]::Bitmap, $true, $bmp)",
+    "      [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)",
+    "    } finally { $img.Dispose() }",
+    "  } else {",
+    "    [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)",
+    "  }",
+    "} else {",
+    "  if ($text.Length -gt 0) { [System.Windows.Forms.Clipboard]::SetText($text) } else { [System.Windows.Forms.Clipboard]::Clear() }",
+    "}",
+  ].join("\n");
+}
+
+/**
+ * Write a rich queue item payload (text, single/multi images, or mixed) to the
+ * Windows clipboard via PowerShell STA. Throws unsupportedError on non-Windows.
+ */
+export async function writeWindowsQueueClipboard(
+  { mode = "text", text = "", imagePaths = [] } = {},
+  options = {},
+) {
+  const platform = options.platform || process.platform;
+  if (platform !== "win32") throw unsupportedError("rich-clipboard", platform);
+  const ps = resolvePowerShell({ ...options, platform });
+  const normalizedMode = ["images", "mixed", "text"].includes(mode) ? mode : "text";
+  const cleanText = String(text ?? "");
+  const cleanPaths = Array.isArray(imagePaths)
+    ? imagePaths.map((p) => String(p || "").trim()).filter(Boolean)
+    : [];
+  const payload = JSON.stringify({
+    mode: normalizedMode,
+    text: cleanText,
+    imagePaths: cleanPaths,
+  });
+  try {
+    await runPlatformCommand(
+      ps,
+      ["-NoProfile", "-NonInteractive", "-STA", "-Command", buildWindowsClipboardPayloadScript()],
+      { timeout: 6000, ...options, input: payload },
+    );
+  } catch (err) {
+    if (err?.code === "ENOENT") throw unsupportedError("rich-clipboard", platform, `${ps} not found.`);
+    throw err;
+  }
+  return {
+    ok: true,
+    mode: normalizedMode,
+    imageCount: cleanPaths.length,
+    hasText: Boolean(cleanText.trim()),
+    platform,
+  };
+}
+
 const PS_TOAST_SCRIPT = [
   "$ErrorActionPreference='Stop'",
   "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null",

@@ -43,6 +43,8 @@ import {
   getDbDataVersion,
   getQueueItemById,
   getQueueItemImageFile,
+  getQueueItemAttachmentFile,
+  getQueueItemCopyPayload,
   getQueuePauseBlocker,
   getSetting,
   getSyncInfo,
@@ -108,6 +110,7 @@ import {
   setNativeNotificationHandler,
   unsupportedResult,
   writeClipboard,
+  writeWindowsQueueClipboard,
   zipDirectoryCommand,
 } from "../platform.js";
 
@@ -981,6 +984,35 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  const queueCopyMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/copy-payload$/);
+  if (queueCopyMatch && req.method === "GET") {
+    const payload = getQueueItemCopyPayload(decodeURIComponent(queueCopyMatch[1]));
+    if (!payload) {
+      sendJson(res, 404, { ok: false, error: "Queue item not found" });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, ...payload });
+    return true;
+  }
+
+  const queueAttMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/attachments\/(\d+)$/);
+  if (queueAttMatch && req.method === "GET") {
+    const attFile = getQueueItemAttachmentFile(decodeURIComponent(queueAttMatch[1]), Number(queueAttMatch[2]));
+    if (!attFile || !attFile.path || !fs.existsSync(attFile.path)) {
+      sendJson(res, 404, { ok: false, error: "Queue attachment not found or already cleaned" });
+      return true;
+    }
+    const text = await fsp.readFile(attFile.path, "utf8");
+    sendJson(res, 200, {
+      ok: true,
+      name: attFile.name || path.basename(attFile.path),
+      ext: attFile.ext || path.extname(attFile.path),
+      size: attFile.size || Buffer.byteLength(text, "utf8"),
+      text,
+    });
+    return true;
+  }
+
   if (pathname === "/api/cooperation/gemini-local-sessions" && req.method === "GET") {
     sendJson(res, 200, { ok: true, ...readGeminiLocalSessions({ limit: 40 }) });
     return true;
@@ -1402,6 +1434,47 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       }
       const delivery = await runGeminiAutoDelivery(existing.id, { manualRetry: true, deferCount: 0 });
       sendJson(res, 200, { ok: true, delivery, item: getQueueItemById(existing.id) });
+      return true;
+    }
+
+    const queueCopyClipboardMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/copy-clipboard$/);
+    if (queueCopyClipboardMatch && req.method === "POST") {
+      if (process.platform !== "win32") {
+        sendJson(res, 200, { ok: false, unsupported: true, platform: process.platform });
+        return true;
+      }
+      const qId = decodeURIComponent(queueCopyClipboardMatch[1]);
+      const payload = getQueueItemCopyPayload(qId);
+      if (!payload) {
+        sendJson(res, 404, { ok: false, error: "Queue item not found" });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const requestedMode = String(body?.mode || "auto").trim().toLowerCase();
+      const fullText = String(payload.fullText || payload.text || "");
+      const imagePaths = Array.isArray(payload.imagePaths) ? payload.imagePaths : [];
+      const hasText = Boolean(fullText.trim());
+      const hasImgs = imagePaths.length > 0;
+      const mode = requestedMode === "auto"
+        ? (hasImgs && hasText ? "mixed" : (hasImgs ? "images" : "text"))
+        : (["images", "mixed", "text"].includes(requestedMode) ? requestedMode : "text");
+      if (mode === "images" && !hasImgs) {
+        sendJson(res, 400, { ok: false, error: "Queue item has no images" });
+        return true;
+      }
+      if (mode === "text" && !hasText) {
+        sendJson(res, 400, { ok: false, error: "Queue item has no text" });
+        return true;
+      }
+      try {
+        const result = await writeWindowsQueueClipboard({ mode, text: fullText, imagePaths });
+        sendJson(res, 200, {
+          ...result,
+          attachmentCount: Number(payload.attachmentCount || 0),
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+      }
       return true;
     }
 
@@ -1866,9 +1939,13 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
     if (pathname === "/api/cooperation/speech/start" && req.method === "POST") {
       const body = await readJsonBody(req).catch(() => ({}));
+      const hasSilence = body?.silenceTimeoutMs !== undefined && body?.silenceTimeoutMs !== null && Number.isFinite(Number(body.silenceTimeoutMs));
+      const silenceMs = hasSilence ? Number(body.silenceTimeoutMs) : 0;
+      const keepAlive = body?.keepAlive !== undefined ? Boolean(body.keepAlive) : silenceMs <= 0;
       const result = windowsSpeechBridge.start({
         locale: String(body?.locale || "zh-CN"),
-        silenceTimeoutMs: Number(body?.silenceTimeoutMs || 3500),
+        silenceTimeoutMs: silenceMs,
+        keepAlive,
       });
       sendJson(res, result.ok ? 200 : 400, result);
       return true;

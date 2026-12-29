@@ -85,6 +85,17 @@ export const CLIENT_SCRIPT_PART = `(() => {
       }
     };
   }
+  const DRAFT_KEY = "gc_queue_draft_v1";
+  const input = document.getElementById("queueInput");
+  if (input) {
+    try {
+      const savedDraft = localStorage.getItem(DRAFT_KEY);
+      if (savedDraft && !input.value) input.value = savedDraft;
+    } catch {}
+    input.addEventListener("input", () => {
+      try { localStorage.setItem(DRAFT_KEY, input.value); } catch {}
+    });
+  }
   window.__injectQuoteToQueue = (quoteText) => {
     const text = String(quoteText || "");
     if (!text.trim()) return;
@@ -94,6 +105,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     if (!input) return;
     const prev = input.value;
     input.value = prev && prev.trim() ? (text + prev) : text;
+    try { localStorage.setItem(DRAFT_KEY, input.value); } catch {}
     input.focus();
     try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
     toast("已引用选中文本，可直接补充追问 (↵ 发送)");

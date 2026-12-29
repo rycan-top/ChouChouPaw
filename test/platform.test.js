@@ -5,6 +5,7 @@ import {
   resolveGit,
   resolveOsascript,
   resolveShell,
+  buildWindowsClipboardPayloadScript,
   chromeCandidates,
   clipboardCommand,
   cooperationDataDir,
@@ -26,6 +27,7 @@ import {
   splitPathList,
   unsupportedResult,
   writeClipboard,
+  writeWindowsQueueClipboard,
   zipDirectoryCommand,
 } from "../src/platform.js";
 
@@ -267,4 +269,73 @@ test("platform win32: zip via Compress-Archive and chrome candidates", () => {
   const candidates = chromeCandidates({ env: WIN_ENV, platform: "win32" });
   assert.ok(candidates.includes("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"));
   assert.ok(candidates.includes("C:\\Users\\Can\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe"));
+});
+
+test("platform win32: rich queue clipboard supports multi-image FileDrop, mixed, and text via STA stdin JSON", async () => {
+  const script = buildWindowsClipboardPayloadScript();
+  assert.match(script, /System\.Windows\.Forms\.Clipboard/);
+  assert.match(script, /SetFileDropList/);
+  assert.match(script, /System\.Windows\.Forms\.DataObject/);
+  assert.match(script, /ConvertFrom-Json/);
+  assert.match(script, /\$img\.Dispose\(\)/);
+
+  const calls = [];
+  const resMulti = await writeWindowsQueueClipboard(
+    {
+      mode: "images",
+      text: "",
+      imagePaths: ["C:\\Users\\Can\\img1.png", "C:\\Users\\Can\\img2 $(danger).png"],
+    },
+    {
+      platform: "win32",
+      env: WIN_ENV,
+      existsSync: () => false,
+      execFileImpl: async (file, args, opts) => {
+        calls.push({ file, args, input: opts.input });
+        return { stdout: "", stderr: "" };
+      },
+    },
+  );
+  assert.equal(resMulti.ok, true);
+  assert.equal(resMulti.mode, "images");
+  assert.equal(resMulti.imageCount, 2);
+  assert.equal(calls[0].file, "powershell.exe");
+  assert.ok(calls[0].args.includes("-STA"));
+  assert.ok(!calls[0].args.at(-1).includes("danger"));
+  assert.deepEqual(JSON.parse(calls[0].input), {
+    mode: "images",
+    text: "",
+    imagePaths: ["C:\\Users\\Can\\img1.png", "C:\\Users\\Can\\img2 $(danger).png"],
+  });
+
+  const resMixed = await writeWindowsQueueClipboard(
+    {
+      mode: "mixed",
+      text: "请对比这两张截图",
+      imagePaths: ["C:\\Users\\Can\\a.png", "C:\\Users\\Can\\b.png"],
+    },
+    {
+      platform: "win32",
+      env: WIN_ENV,
+      existsSync: () => false,
+      execFileImpl: async (file, args, opts) => {
+        calls.push({ file, args, input: opts.input });
+        return { stdout: "", stderr: "" };
+      },
+    },
+  );
+  assert.equal(resMixed.ok, true);
+  assert.equal(resMixed.mode, "mixed");
+  assert.equal(resMixed.hasText, true);
+  assert.equal(resMixed.imageCount, 2);
+  assert.deepEqual(JSON.parse(calls[1].input), {
+    mode: "mixed",
+    text: "请对比这两张截图",
+    imagePaths: ["C:\\Users\\Can\\a.png", "C:\\Users\\Can\\b.png"],
+  });
+
+  await assert.rejects(
+    () => writeWindowsQueueClipboard({ mode: "images", imagePaths: ["/tmp/a.png"] }, { platform: "darwin" }),
+    (err) => err.unsupported === true && err.code === "UNSUPPORTED_PLATFORM",
+  );
 });

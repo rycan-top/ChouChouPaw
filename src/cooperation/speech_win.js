@@ -9,10 +9,11 @@ import { spawn } from "node:child_process";
  *   { type: "error", code, message, settingsPath, target, canOpenSettings }
  */
 
-export function buildWindowsSpeechScript({ locale = "zh-CN", silenceTimeoutMs = 3500 } = {}) {
+export function buildWindowsSpeechScript({ locale = "zh-CN", silenceTimeoutMs = 3500, keepAlive = false } = {}) {
   const safeLocale = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(String(locale || ""))
     ? String(locale)
     : "zh-CN";
+  const isKeepAlive = Boolean(keepAlive) || Number(silenceTimeoutMs) === 0;
   const clampedMs = Math.max(1500, Math.min(15000, Math.round(Number(silenceTimeoutMs) || 3500)));
 
   return `
@@ -158,6 +159,7 @@ Emit-Json @{
   locale = $chosen.Culture.Name
 }
 
+$keepAlive = ${isKeepAlive ? "$true" : "$false"}
 $silenceMs = ${clampedMs}
 $initialMs = 8000
 while (-not $state.done) {
@@ -172,16 +174,18 @@ while (-not $state.done) {
     }
     $stdinTask = [Console]::In.ReadLineAsync()
   }
-  $elapsed = ([DateTime]::UtcNow - $state.lastActivity).TotalMilliseconds
-  if ($state.hasSpeech -and $elapsed -ge $silenceMs) {
-    $state.reason = 'silence_timeout'
-    $state.done = $true
-    break
-  }
-  if ((-not $state.hasSpeech) -and $elapsed -ge $initialMs) {
-    $state.reason = 'silence_timeout'
-    $state.done = $true
-    break
+  if (-not $keepAlive) {
+    $elapsed = ([DateTime]::UtcNow - $state.lastActivity).TotalMilliseconds
+    if ($state.hasSpeech -and $elapsed -ge $silenceMs) {
+      $state.reason = 'silence_timeout'
+      $state.done = $true
+      break
+    }
+    if ((-not $state.hasSpeech) -and $elapsed -ge $initialMs) {
+      $state.reason = 'silence_timeout'
+      $state.done = $true
+      break
+    }
   }
 }
 
@@ -208,6 +212,9 @@ export function classifySpeechProtocolEvent(rawLine) {
     const obj = JSON.parse(trimmed);
     if (!obj || typeof obj !== "object") return null;
     const t = String(obj.type || "").toLowerCase();
+    if (t === "level") {
+      return { type: "level", rms: Number(obj.rms) || 0 };
+    }
     if (t === "partial") {
       return { type: "partial", text: String(obj.text || "") };
     }
@@ -216,6 +223,7 @@ export function classifySpeechProtocolEvent(rawLine) {
         type: "final",
         text: String(obj.text || ""),
         reason: String(obj.reason || "user_stop"),
+        ...(obj.keepAlive ? { keepAlive: true } : {}),
       };
     }
     if (t === "state") {
@@ -281,7 +289,7 @@ export function createWindowsSpeechBridge({
     stdoutBuf = "";
   }
 
-  function start({ locale = "zh-CN", silenceTimeoutMs = 3500 } = {}) {
+  function start({ locale = "zh-CN", silenceTimeoutMs = 3500, keepAlive = false } = {}) {
     if (!isSupported()) {
       const evt = {
         type: "error",
@@ -299,7 +307,7 @@ export function createWindowsSpeechBridge({
       stop();
     }
 
-    const script = buildWindowsSpeechScript({ locale, silenceTimeoutMs });
+    const script = buildWindowsSpeechScript({ locale, silenceTimeoutMs, keepAlive });
     const encoded = Buffer.from(script, "utf16le").toString("base64");
     emittedTerminal = false;
     stopping = false;

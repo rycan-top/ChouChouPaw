@@ -5,6 +5,7 @@
 // on non-macOS or isolated test directories; never returned to UI, never logged.
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -5371,4 +5372,191 @@ function parseBalance(id, data) {
     if (amt !== null && amt !== undefined && Number.isFinite(Number(amt))) return { amount: Number(amt), currency: "魔粒" };
   }
   return { amount: null, currency: "", raw: "接口可达，该厂商无公开余额字段" };
+}
+
+// ===== UNIFIED 5H WINDOW ONE-CLICK WAKEUP (CLI FIRST -> MINIMAL API KEY PROBE -> MANUAL GUIDANCE) =====
+export const FIVE_HOUR_WAKEUP_SPECS = Object.freeze({
+  claude: { cli: "claude", args: ["-p", "ok", "--model", "haiku", "--max-turns", "1"], api: { kind: "anthropic", url: "https://api.anthropic.com/v1/messages", model: "claude-3-5-haiku-latest" } },
+  anthropic: { cli: "claude", args: ["-p", "ok", "--model", "haiku", "--max-turns", "1"], api: { kind: "anthropic", url: "https://api.anthropic.com/v1/messages", model: "claude-3-5-haiku-latest" } },
+  codex: { cli: "codex", args: ["exec", "ok", "--skip-git-repo-check"], api: { kind: "openai", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" } },
+  openai: { cli: "codex", args: ["exec", "ok", "--skip-git-repo-check"], api: { kind: "openai", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" } },
+  gemini: { cli: "agy", args: ["--model", "gemini-4-hydrogen-low", "--disable-slash-commands", "--print-timeout", "25s", "--print=ok"], api: { kind: "gemini", url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent", model: "gemini-2.5-flash-lite" } },
+  opencode: { cli: "opencode", args: ["run", "ok"], api: { kind: "openai", url: "https://opencode.ai/zen/v1/chat/completions", model: "big-pickle" } },
+  "opencode-go": { cli: "opencode", args: ["run", "ok"], api: { kind: "openai", url: "https://opencode.ai/zen/v1/chat/completions", model: "big-pickle" } },
+  "muse-code": { cli: "muse", args: ["-p", "ok"] },
+  "bailian-plan": { cli: "bl", args: ["-p", "ok"] },
+  "bailian-intl": { cli: "bl", args: ["-p", "ok"] },
+  "factory-droid": { cli: "droid", args: ["exec", "ok"] },
+  "command-code": { cli: "command", args: ["-p", "ok"] },
+  "kimi-code": { api: { kind: "anthropic", url: "https://api.kimi.com/coding/v1/messages", model: "kimi-for-coding" } },
+  "kimi-code-intl": { api: { kind: "anthropic", url: "https://api.kimi.com/coding/v1/messages", model: "kimi-for-coding" } },
+  "zhipu-coding": { api: { kind: "openai", url: "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", model: "glm-4.5-air" } },
+  zcode: { api: { kind: "openai", url: "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", model: "glm-4.5-air" } },
+  zai: { api: { kind: "openai", url: "https://api.z.ai/api/coding/paas/v4/chat/completions", model: "glm-4.5-air" } },
+  "minimax-plan": { api: { kind: "openai", url: "https://api.minimaxi.com/v1/text/chatcompletion_v2", model: "MiniMax-Text-01" } },
+  "minimax-plan-intl": { api: { kind: "openai", url: "https://api.minimax.io/v1/text/chatcompletion_v2", model: "MiniMax-Text-01" } },
+  "doubao-coding": { api: { kind: "openai", url: "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions", model: "doubao-seed-code-preview-latest" } },
+  "doubao-agent": { api: { kind: "openai", url: "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions", model: "doubao-seed-code-preview-latest" } },
+});
+
+const providerWakeupInflight = new Map(); // key -> Promise
+const providerWakeupCooldown = new Map(); // key -> finishedAtMs
+
+async function sendMinimalApiWakeup(apiSpec, apiKey, customBaseUrl, fetchImpl) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 18_000);
+  try {
+    const baseClean = String(customBaseUrl || "").trim().replace(/\/+$/, "");
+    let url = apiSpec.url;
+    if (baseClean && apiSpec.kind === "openai" && !/open\.bigmodel\.cn|api\.z\.ai|minimaxi\.com|minimax\.io|api\.openai\.com/.test(url)) {
+      url = `${baseClean}/v1/chat/completions`;
+    }
+    if (apiSpec.kind === "anthropic") {
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: apiSpec.model,
+          max_tokens: 1,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        const bodyTxt = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}${bodyTxt ? `: ${redactSensitiveText(bodyTxt).slice(0, 120)}` : ""}`);
+      }
+      return { ok: true, via: "api_key" };
+    }
+    if (apiSpec.kind === "gemini") {
+      const res = await fetchImpl(`${url}?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: "hi" }] }],
+          generationConfig: { maxOutputTokens: 1 },
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { ok: true, via: "api_key" };
+    }
+    // OpenAI-compatible minimal completion
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: apiSpec.model,
+        max_tokens: 1,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const bodyTxt = await res.text().catch(() => "");
+      throw new Error(`HTTP ${res.status}${bodyTxt ? `: ${redactSensitiveText(bodyTxt).slice(0, 120)}` : ""}`);
+    }
+    return { ok: true, via: "api_key" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function wakeupProvider5hWindow(provider, account, fetchImpl = fetch) {
+  const pid = String(provider?.id || "").trim().toLowerCase();
+  const aid = String(account?.id || "default").trim();
+  const lockKey = `${pid}:${aid}`;
+  const label = String(provider?.name || pid || "模型");
+
+  if (providerWakeupInflight.has(lockKey)) {
+    return { ok: true, deduped: true, message: `${label} 正在唤醒中，请稍候…` };
+  }
+  const lastDone = providerWakeupCooldown.get(lockKey) || 0;
+  if (lastDone && Date.now() - lastDone < 12_000) {
+    return { ok: true, deduped: true, message: `${label} 刚刚已完成唤醒` };
+  }
+
+  const run = (async () => {
+    const startedMs = Date.now();
+    const spec = FIVE_HOUR_WAKEUP_SPECS[pid] || null;
+    const apiKey = getAccountSecret(account?.authRef);
+    const errors = [];
+
+    // Channel A: Local CLI ultra-light headless probe
+    if (spec?.cli) {
+      const cliBin = findCliBinary(spec.cli);
+      if (cliBin) {
+        try {
+          const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(cliBin);
+          const cmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : cliBin;
+          const argv = isWinShim ? ["/d", "/s", "/c", cliBin, ...spec.args] : spec.args;
+          await execFileAsync(cmd, argv, {
+            cwd: os.tmpdir(),
+            timeout: 25_000,
+            maxBuffer: 1024 * 1024,
+            env: { ...process.env },
+          });
+          providerWakeupCooldown.set(lockKey, Date.now());
+          defaultQuotaEngine.clearThrottle(provider.id);
+          const snapshot = await fetchQuota(provider, account, fetchImpl, undefined, { force: true, reason: "wakeup" }).catch(() => null);
+          const sec = ((Date.now() - startedMs) / 1000).toFixed(1);
+          return {
+            ok: true,
+            via: `cli:${spec.cli}`,
+            elapsed_ms: Date.now() - startedMs,
+            snapshot,
+            message: `已通过本机 ${spec.cli} CLI 唤醒 ${label}（${sec}s），5h 滚动计时已启动`,
+          };
+        } catch (err) {
+          errors.push(`${spec.cli} CLI: ${redactSensitiveText(String(err?.stderr || err?.message || err)).slice(0, 120)}`);
+        }
+      }
+    }
+
+    // Channel B: Stored API Key ultra-light max_tokens=1 probe
+    const apiSpec = spec?.api || (provider?.baseUrl ? { kind: "openai", url: `${String(provider.baseUrl).replace(/\/+$/, "")}/v1/chat/completions`, model: "gpt-4o-mini" } : null);
+    if (apiKey && apiSpec) {
+      try {
+        await sendMinimalApiWakeup(apiSpec, apiKey, provider?.baseUrl || "", fetchImpl);
+        providerWakeupCooldown.set(lockKey, Date.now());
+        defaultQuotaEngine.clearThrottle(provider.id);
+        const snapshot = await fetchQuota(provider, account, fetchImpl, undefined, { force: true, reason: "wakeup" }).catch(() => null);
+        const sec = ((Date.now() - startedMs) / 1000).toFixed(1);
+        return {
+          ok: true,
+          via: "api_key",
+          elapsed_ms: Date.now() - startedMs,
+          snapshot,
+          message: `已通过 API Key 极轻探测唤醒 ${label}（${sec}s），5h 滚动计时已启动`,
+        };
+      } catch (err) {
+        errors.push(`API: ${redactSensitiveText(String(err?.message || err)).slice(0, 120)}`);
+      }
+    }
+
+    // Channel C: Graceful manual guidance when neither CLI nor API key is available
+    return {
+      ok: false,
+      needs_manual: errors.length === 0,
+      elapsed_ms: Date.now() - startedMs,
+      message: errors.length
+        ? `唤醒 ${label} 失败（${errors.join("；")}）`
+        : `未检测到 ${label} 的本机 CLI 或 API Key，请在该客户端发送任意一条消息以启动 5h 计时`,
+    };
+  })();
+
+  providerWakeupInflight.set(lockKey, run);
+  try {
+    return await run;
+  } finally {
+    providerWakeupInflight.delete(lockKey);
+  }
 }

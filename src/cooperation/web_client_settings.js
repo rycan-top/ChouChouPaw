@@ -157,6 +157,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     if (target === "features") {
       loadUnifiedQuotaSettingsUi().catch(() => {});
+      try { window.__COOPERATION_OPS__?.refreshPinStatus?.(); } catch {}
     }
     const anchorId = opts && typeof opts.anchorId === "string" ? opts.anchorId : "";
     if (anchorId) {
@@ -935,6 +936,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function hasUnseenHotNotes(hotRes) {
     if (!hotRes || typeof hotRes !== "object") return false;
     if (hotRes.has_hot_update && !hotRes.needs_shell_upgrade) return true;
+    // Never show a trailing hot-update reminder on a freshly upgraded native shell where no hot bundle is active.
+    if (!hotRes.hot_active) return false;
     const notes = String(hotRes.notes || "").trim();
     const sig = getHotSig(hotRes);
     if (!notes || !sig) return false;
@@ -943,6 +946,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     } catch {
       return false;
     }
+  }
+
+  function mergeShellAndHotNotes(appNotesRaw, hotNotesRaw) {
+    const appNotes = String(appNotesRaw || "").trim();
+    const hotNotes = String(hotNotesRaw || "").trim();
+    if (!appNotes) return hotNotes;
+    if (!hotNotes) return appNotes;
+    if (appNotes === hotNotes || appNotes.includes(hotNotes)) return appNotes;
+    if (hotNotes.includes(appNotes)) return hotNotes;
+    return "【版本更新】\\n" + appNotes + "\\n\\n【包含热更新内容】\\n" + hotNotes;
   }
 
   function markHotNotesSeen(sig) {
@@ -1240,12 +1253,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
     }
     if (!msg) return;
-    const txt = document.getElementById("appUpdateStatusText");
-    const banner = document.getElementById("appUpdateStatusBanner");
-    if (banner && txt) {
-      banner.style.display = "flex";
-      txt.textContent = msg;
-    }
     const stageLabel = stage === "downloading"
       ? (pct !== null ? ("下载中 " + pct + "%") : "下载中…")
       : stage === "verifying" || stage === "installing"
@@ -1517,22 +1524,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   });
 
   function renderUpdateCheckResult(res) {
+    // Keep the Settings "应用更新" row clean: never expand inline update notes below it.
+    // Detailed release/hot notes are shown strictly in the modal dialog when the user clicks "检查更新" / "立即更新".
     const banner = document.getElementById("appUpdateStatusBanner");
-    const txt = document.getElementById("appUpdateStatusText");
     const notes = document.getElementById("appUpdateStatusNotes");
-    if (!banner || !txt) return;
-    banner.style.display = "flex";
-    const hasUpdate = Boolean(res?.has_update);
-    banner.classList.toggle("has-update", hasUpdate);
-    txt.textContent = String(res?.message || (hasUpdate ? "发现新版本" : "当前已是最新版本"));
-    const noteStr = String(res?.notes || "").trim();
+    if (banner) {
+      banner.style.display = "none";
+      banner.classList.remove("has-update");
+    }
     if (notes) {
-      if (noteStr) {
-        notes.textContent = noteStr;
-        notes.style.display = "block";
-      } else {
-        notes.style.display = "none";
-      }
+      notes.textContent = "";
+      notes.style.display = "none";
     }
     const targetUrl = String(res?.download_url || res?.releases_url || "").trim();
     lastUpdateDownloadUrl = targetUrl;
@@ -1568,20 +1570,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const dlUrl = String(res?.download_url || res?.releases_url || lastUpdateDownloadUrl || "").trim();
       const sizeBytes = Number(res?.size_bytes || 0);
       const canInstallNative = Boolean(window.webkit?.messageHandlers?.installAppUpdate && dlUrl);
+      const includesHot = Boolean(res?.includes_hot_update);
+      const hotSuffix = includesHot ? "（已同步包含最新热更新）" : "";
       openUpdateResultDialog({
         preferWebDialog: true,
         badge: "发现新版本",
         badgeTone: "warn",
         title: cleanLatest ? ("发现新版本 v" + cleanLatest) : "发现新版本",
         message: cleanShell && cleanLatest
-          ? ("当前版本 v" + cleanShell + "，检测到新版本 v" + cleanLatest + "。是否允许下载并安装此次更新？")
-          : (cleanLatest ? ("检测到新版本 v" + cleanLatest + "。是否允许下载并安装此次更新？") : "检测到可用新版本。是否允许下载并安装此次更新？"),
+          ? ("当前版本 v" + cleanShell + "，检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？")
+          : (cleanLatest ? ("检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？") : ("检测到可用新版本" + hotSuffix + "。是否允许下载并安装此次更新？")),
         notes: String(res?.notes || "").trim(),
         showFallbackNotes: true,
         actionLabel: canInstallNative ? "允许并更新" : "前往下载 ↗",
         actionUrl: canInstallNative ? "" : dlUrl,
         primaryFn: canInstallNative
-          ? () => runShellAppUpdate({ version: cleanLatest, downloadUrl: dlUrl, sizeBytes })
+          ? () => {
+              if (res?.hot_sig) markHotNotesSeen(res.hot_sig);
+              return runShellAppUpdate({ version: cleanLatest, downloadUrl: dlUrl, sizeBytes });
+            }
           : null,
         closeLabel: "暂不更新",
       });
@@ -1604,7 +1611,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       return;
     }
 
-    const hotNotesStr = String(hotRes?.notes || "").trim();
+    const hotNotesStr = hotRes?.hot_active ? String(hotRes?.notes || "").trim() : "";
     if (hotNotesStr) {
       markHotNotesSeen(getHotSig(hotRes));
       if (availableUpdateState?.kind === "hot") updateAvailableIndicators(null);
@@ -1727,22 +1734,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     try {
       const hotRes = await api("/api/cooperation/updates/hot");
       if (!hotRes || hotRes.ok === false || hotRes.status === "offline") return null;
-      if (hotRes.needs_shell_upgrade) {
+      if (hotRes.needs_shell_upgrade || availableUpdateState?.kind === "shell") {
         checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
         return hotRes;
       }
       if (hotRes.has_hot_update) {
-        const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
-        if (autoApplyHot && canNativeHot) {
-          applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
-        } else if (!availableUpdateState || availableUpdateState.kind !== "shell") {
-          updateAvailableIndicators({
-            kind: "hot",
-            build: getHotSig(hotRes),
-            notes: String(hotRes.notes || "").trim(),
-            pending: true,
-          });
-        }
+        // Verify whether a shell version update also exists before applying hot update separately,
+        // so simultaneous shell + hot updates are always merged into a single reminder.
+        checkUnifiedUpdates({ silent: true, autoApplyHot }).catch(() => {});
+        return hotRes;
       }
       return hotRes;
     } catch {
@@ -1767,27 +1767,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
       const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
 
-      // 1. Hot updates are decoupled from shell version: auto-apply silently in background whenever available
-      //    and auto hot-update is enabled (unless a shell upgrade is strictly required by min_shell_version).
-      //    Full .app shell updates NEVER auto-install; they only light up indicators until the user clicks.
-      if (hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade) {
-        const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
-        const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
-        if (autoApplyHot && allowAutoHot && canNativeHot) {
-          // Run hot update silently; if a shell update ALSO exists, still light up the 3 blue dots below.
-          applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
-        }
-      }
-
-      // 2. Shell update detection strictly tracks remote release version vs native .app shell_version.
+      // 1. Evaluate shell update FIRST: when both a shell version update and a hot update exist,
+      //    merge both descriptions into ONE single shell-update reminder and skip separate hot apply
+      //    so the user is never prompted twice (before or after upgrading the shell version).
       const needsShell = Boolean(hotRes?.needs_shell_upgrade) || Boolean(appRes?.has_update);
       if (needsShell) {
         const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/, "");
         const dlUrl = String(appRes?.download_url || appRes?.releases_url || hotRes?.releases_url || "").trim();
+        const bothUpdating = Boolean(hotRes?.has_hot_update || hotRes?.needs_shell_upgrade);
+        const hotSig = getHotSig(hotRes);
+        if (hotSig) markHotNotesSeen(hotSig);
+        const combinedNotes = mergeShellAndHotNotes(appRes?.notes, bothUpdating ? hotRes?.notes : "");
         const merged = {
           ...(appRes || {}),
           ok: true,
           has_update: true,
+          includes_hot_update: bothUpdating,
+          hot_sig: hotSig,
           latest_version: cleanVer,
           current_version: appRes?.current_version || hotRes?.current_version || "",
           shell_version: appRes?.shell_version || hotRes?.shell_version || "",
@@ -1795,16 +1791,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           releases_url: appRes?.releases_url || hotRes?.releases_url || dlUrl,
           size_bytes: Number(appRes?.size_bytes || 0),
           message: hotRes?.needs_shell_upgrade ? (hotRes.message || appRes?.message) : (appRes?.message || ("发现新版本 v" + cleanVer)),
-          notes: appRes?.notes || hotRes?.notes || "",
+          notes: combinedNotes || appRes?.notes || hotRes?.notes || "",
         };
-        const bothUpdating = Boolean(hotRes?.has_hot_update || hotRes?.needs_shell_upgrade);
-        if (bothUpdating) markHotNotesSeen(getHotSig(hotRes));
         renderUpdateCheckResult(merged);
         updateAvailableIndicators({
           kind: "shell",
           version: cleanVer,
-          build: "",
-          suppressDots: bothUpdating,
+          build: hotSig,
+          includesHot: bothUpdating,
           message: merged.message,
           notes: merged.notes,
           downloadUrl: dlUrl,
@@ -1816,18 +1810,31 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         return merged;
       }
 
+      // 2. Pure hot update (no shell version update available): auto-apply silently when enabled.
+      if (hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade) {
+        const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
+        const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
+        if (autoApplyHot && allowAutoHot && canNativeHot) {
+          applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
+        }
+      }
+
       // 3. Up to date (or offline error)
       const appErr = !appRes || appRes.status === "offline" || appRes.ok === false;
       const hotErr = !hotRes || hotRes.status === "offline" || hotRes.status === "invalid_manifest" || hotRes.ok === false;
       if (!appErr || !hotErr) {
         const cleanShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
-        const hotNotesStr = String(hotRes?.notes || "").trim();
+        const hotSig = getHotSig(hotRes);
+        if (hotSig && !hotRes?.has_hot_update && !hotRes?.hot_active) {
+          markHotNotesSeen(hotSig);
+        }
+        const hotNotesStr = hotRes?.hot_active ? String(hotRes?.notes || "").trim() : "";
         const showHotDot = hasUnseenHotNotes(hotRes);
         if (showHotDot) {
           updateAvailableIndicators({
             kind: "hot",
-            build: getHotSig(hotRes),
-            notes: hotNotesStr,
+            build: hotSig,
+            notes: String(hotRes?.notes || "").trim(),
             pending: Boolean(hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade),
           });
         } else {
@@ -1848,8 +1855,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (!silent) {
           renderUpdateCheckResult(upToDateRes);
           showUpdateCheckFeedback(upToDateRes, { hotRes });
-        } else if (showHotDot && hotNotesStr) {
-          renderUpdateCheckResult(upToDateRes);
         }
         return upToDateRes;
       }
@@ -1893,6 +1898,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           ...(lastUpdateCheckPayload || {}),
           ok: true,
           has_update: true,
+          includes_hot_update: Boolean(availableUpdateState.includesHot || lastUpdateCheckPayload?.includes_hot_update),
+          hot_sig: availableUpdateState.build || lastUpdateCheckPayload?.hot_sig || "",
           shell_version: curShell,
           latest_version: availableUpdateState.version || "",
           download_url: availableUpdateState.downloadUrl || lastUpdateDownloadUrl || "",
@@ -2737,6 +2744,120 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       wakeupTickTimer = null;
     }
   }
+
+  window.__gcGetActiveWakeupState = (poolId) => getActiveWakeupState(poolId, latestQuotaData?.wakeup_states);
+  window.__gcTriggerPoolWakeup = async (poolId, poolTitle = "", triggerBtn = null) => {
+    const pid = String(poolId || "").trim();
+    if (!pid) return;
+    const labelTitle = String(poolTitle || (pid === "__gemini_app__" ? "Gemini App" : "Antigravity 额度"));
+    const existing = getActiveWakeupState(pid, latestQuotaData?.wakeup_states);
+    if (existing && (existing.status === "running" || existing.status === "done")) {
+      toast(existing.status === "running" ? (labelTitle + " 正在唤醒中，请勿重复点击") : (labelTitle + " 刚刚已唤醒"));
+      return;
+    }
+    const now = Date.now();
+    localWakingPools.set(pid, { status: "running", startedAt: now, finishedAt: 0, message: "" });
+    const syncButtons = (text, disabled, primary) => {
+      document.querySelectorAll('[data-wake-pool="' + CSS.escape(pid) + '"]').forEach((b) => {
+        b.disabled = Boolean(disabled);
+        b.classList.toggle("primary", Boolean(primary));
+        if (text) b.textContent = text;
+      });
+      if (triggerBtn) {
+        triggerBtn.disabled = Boolean(disabled);
+        triggerBtn.classList.toggle("primary", Boolean(primary));
+        if (text) triggerBtn.textContent = text;
+      }
+    };
+    syncButtons("唤醒中 0.1s…", true, false);
+    ensureWakeupTicker();
+
+    if (pid === "__gemini_app__") {
+      try {
+        const hasNativeBridge = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pasteToGemini);
+        const sendRes = hasNativeBridge
+          ? await callNativePasteGlobal({
+              text: "Hi",
+              autoSend: true,
+              createNewChat: true,
+              checkBusyAfterSwitch: false,
+            })
+          : await api("/api/cooperation/queue/send-to-gemini", {
+              method: "POST",
+              body: JSON.stringify({ text: "Hi", auto_send: true, create_new_chat: true }),
+            });
+        if (sendRes?.needs_accessibility || !sendRes?.pasted) {
+          localWakingPools.delete(pid);
+          ensureWakeupTicker();
+          toast(sendRes?.hint || sendRes?.error || "唤醒未完成，请确认 Gemini.app 已打开并已开启辅助功能权限");
+          syncButtons("一键唤醒", false, false);
+          return;
+        }
+        toast("已向 Gemini.app 新对话发送 Hi，约 4 秒后自动刷新额度…");
+        await new Promise((r) => setTimeout(r, 4500));
+        try {
+          await api("/api/cooperation/quota/gemini-app/sync", {
+            method: "POST",
+            body: JSON.stringify({
+              account_id: latestQuotaData?.account?.id || "",
+              allow_open_channel_b: true,
+            }),
+          });
+        } catch {}
+        localWakingPools.set(pid, {
+          status: "done",
+          startedAt: now,
+          finishedAt: Date.now(),
+          message: "Gemini App 已唤醒",
+        });
+        ensureWakeupTicker();
+        syncButtons("✓ 已唤醒", true, false);
+        await refreshQuotaPill(true);
+        toast("Gemini App 已唤醒，5 小时滚动窗口已同步");
+      } catch (err) {
+        localWakingPools.delete(pid);
+        ensureWakeupTicker();
+        toast("唤醒 Gemini App 失败：" + (err?.message || "请确认 Gemini.app 正在运行"));
+        syncButtons("一键唤醒", false, false);
+      }
+      return;
+    }
+
+    toast("已发送 " + labelTitle + " 唤醒探测（已加防重锁），激活后自动刷新…");
+    try {
+      const res = await api("/api/cooperation/quota/wakeup", {
+        method: "POST",
+        body: JSON.stringify({ pool: pid }),
+      });
+      if (res?.wakeup_states) {
+        syncWakeupStatesFromServer(res.wakeup_states);
+      }
+      if (res?.deduped && res?.message) {
+        toast(res.message);
+      }
+      if (res?.status === "done" || res?.status === "error") {
+        localWakingPools.set(pid, {
+          status: res.status,
+          startedAt: now,
+          finishedAt: Date.now(),
+          message: res.message || "",
+        });
+        ensureWakeupTicker();
+        toast(res?.message || (res?.ok ? ("已唤醒 " + labelTitle) : "唤醒未完成"));
+        if (res?.quota) {
+          latestQuotaData = res.quota;
+          renderQuotaDashboard(res.quota);
+        } else {
+          await refreshQuotaPill(true);
+        }
+      }
+    } catch (err) {
+      localWakingPools.delete(pid);
+      ensureWakeupTicker();
+      toast("唤醒失败：" + (err?.message || "请确认 agy 已登录"));
+      syncButtons("一键唤醒", false, true);
+    }
+  };
 
   const QUOTA_FOLD_KEY = "gemini_cooperation_quota_folds_v3";
   let commonFoldOpenState = false;
@@ -4812,6 +4933,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   }
 
   let lastQuotaPillRefreshAt = 0;
+  let quotaRevalidateFollowupTimer = null;
   function renderQuotaPill() {}
   async function refreshQuotaPill(force = false) {
     const pill = document.getElementById("quotaPill");
@@ -4819,7 +4941,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const pillBar = document.getElementById("quotaPillBar");
     try {
       const data = await api("/api/cooperation/quota" + (force ? "?force=1" : ""));
-      lastQuotaPillRefreshAt = Date.now();
+      if (!data?.refreshing) {
+        lastQuotaPillRefreshAt = Date.now();
+      } else if (!quotaRevalidateFollowupTimer) {
+        quotaRevalidateFollowupTimer = setTimeout(() => {
+          quotaRevalidateFollowupTimer = null;
+          refreshQuotaPill(false).catch(() => {});
+        }, 1600);
+      }
       latestQuotaData = data;
       saveQuotaLocalCache(data);
       renderQuotaDashboard(data);
@@ -4985,8 +5114,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (!queueOnly) syncMcpFeatureSetting();
       }, 120);
     });
-    es.addEventListener("quota_updated", () => {
+    es.addEventListener("quota_updated", (e) => {
       refreshQuotaPill(false);
+      try {
+        const p = JSON.parse(e?.data || "{}");
+        if (p?.providerId === "muse" && typeof window.__gcProvRefreshCachedFromServer === "function") {
+          window.__gcProvRefreshCachedFromServer("muse");
+        }
+      } catch {}
     });
     es.addEventListener("speech_event", (e) => {
       try {
@@ -5001,19 +5136,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         const payload = JSON.parse(e.data || "{}");
         const kind = String(payload?.kind || "");
         const hot = payload?.hot || null;
+        // Always route through checkUnifiedUpdates so simultaneous shell + hot updates
+        // merge into ONE reminder and never fire a separate hot-update prompt/reload.
         if (kind === "hot" && hot?.has_hot_update && !hot?.needs_shell_upgrade) {
-          const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
           const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
-          if (allowAutoHot && canNativeHot) {
-            applyHotUpdateNow(hot, { silent: true }).catch(() => {});
-          } else if (!availableUpdateState || availableUpdateState.kind !== "shell") {
-            updateAvailableIndicators({
-              kind: "hot",
-              build: getHotSig(hot),
-              notes: String(hot.notes || "").trim(),
-              pending: true,
-            });
-          }
+          checkUnifiedUpdates({ silent: true, autoApplyHot: allowAutoHot }).catch(() => {});
           return;
         }
         checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
@@ -5165,18 +5292,56 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     }
   }
-  const startupAutoRefreshOn = (() => {
+  const isQuotaAutoRefreshAllowed = () => {
+    if (state?.settings?.quota_refresh_enabled === false) return false;
     try { return localStorage.getItem("gc_quota_refresh_sec") !== "0"; } catch { return true; }
-  })();
+  };
+  function hasExpiredShortQuotaWindow(data) {
+    if (!data || typeof data !== "object") return false;
+    const now = Date.now();
+    const gemResetAt = data?.gemini_app?.current_reset_at ? Date.parse(String(data.gemini_app.current_reset_at)) : NaN;
+    if (Number.isFinite(gemResetAt) && now >= gemResetAt) return true;
+    const pools = Array.isArray(data.agy_pools) && data.agy_pools.length
+      ? data.agy_pools
+      : (Array.isArray(data.pools) ? data.pools : []);
+    for (const p of pools) {
+      for (const w of Array.isArray(p?.windows) ? p.windows : []) {
+        if (w?.kind !== "5h") continue;
+        const rIso = w.reset_iso || w.reset_time || "";
+        const rMs = rIso ? Date.parse(String(rIso)) : NaN;
+        if (Number.isFinite(rMs) && now >= rMs) return true;
+      }
+    }
+    return false;
+  }
+  const bootWakeFollowupTimers = [];
+  function scheduleBootWakeQuotaFollowups(reason = "startup") {
+    while (bootWakeFollowupTimers.length) clearTimeout(bootWakeFollowupTimers.pop());
+    if (!isQuotaAutoRefreshAllowed()) return;
+    // Antigravity LS / network may still be settling right after macOS boot or wake from sleep;
+    // follow up at +6s and +22s so 5h reset countdowns self-heal without manual refresh.
+    for (const delayMs of [6000, 22000]) {
+      const tid = setTimeout(() => {
+        if (!isQuotaAutoRefreshAllowed()) return;
+        refreshQuotaPill(true).then(() => {
+          maybeAutoSyncGeminiAppIfStale(reason);
+        }).catch(() => {});
+      }, delayMs);
+      bootWakeFollowupTimers.push(tid);
+    }
+  }
+  const startupAutoRefreshOn = isQuotaAutoRefreshAllowed();
   refreshQuotaPill(startupAutoRefreshOn).then(() => {
     if (startupAutoRefreshOn) maybeAutoSyncGeminiAppIfStale("startup");
   }).catch(() => {});
+  if (startupAutoRefreshOn) scheduleBootWakeQuotaFollowups("startup");
   setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 1200);
   document.querySelector('.tab-btn[data-tab="conversations"]')?.addEventListener("click", () => {
     getDispatchBusyState({ includeSidebar: true }).catch(() => {});
   });
   // Unified wake/reopen fast quota refresh (called by native shell on system wake/startup/panel show/focus and browser visibility/focus)
   let lastPanelWakeHandledAt = 0;
+  let lastForcedBootWakeAt = 0;
   window.__gcOnPanelWake = (reason = "wake") => {
     const isSystemOrBoot = reason === "system_wake" || reason === "startup";
     if (document.hidden && !isSystemOrBoot) return;
@@ -5186,20 +5351,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     try { window.__gcOnPageWakeCheckUpdates?.(); } catch {}
     const isQuotaActive = Boolean(document.getElementById("view-quota")?.classList.contains("active"));
     if (!isQuotaActive && !isSystemOrBoot && reason !== "tab_quota") return;
-    const refreshEnabled = state?.settings?.quota_refresh_enabled !== false;
+    const refreshEnabled = isQuotaAutoRefreshAllowed();
     const cfgSec = (() => {
       const n = Math.round(Number(state?.settings?.quota_refresh_interval_sec));
       return Number.isFinite(n) && n >= 30 && n <= 3600 ? n : 180;
     })();
     if (refreshEnabled) {
-      const staleMs = isSystemOrBoot ? Math.min(15000, cfgSec * 1000) : (cfgSec * 1000);
-      if (lastQuotaPillRefreshAt === 0 || (now - lastQuotaPillRefreshAt) >= staleMs) {
-        refreshQuotaPill(isSystemOrBoot).then(() => {
-          maybeAutoSyncGeminiAppIfStale(reason);
-        }).catch(() => {});
-        window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(false)?.catch?.(() => {});
+      const shortWindowExpired = hasExpiredShortQuotaWindow(latestQuotaData);
+      if (isSystemOrBoot) {
+        if ((now - lastForcedBootWakeAt) >= 3000) {
+          lastForcedBootWakeAt = now;
+          refreshQuotaPill(true).then(() => {
+            maybeAutoSyncGeminiAppIfStale(reason);
+          }).catch(() => {});
+          window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(false)?.catch?.(() => {});
+          scheduleBootWakeQuotaFollowups(reason);
+        }
       } else {
-        maybeAutoSyncGeminiAppIfStale(reason);
+        const staleMs = cfgSec * 1000;
+        if (shortWindowExpired || lastQuotaPillRefreshAt === 0 || (now - lastQuotaPillRefreshAt) >= staleMs) {
+          refreshQuotaPill(shortWindowExpired).then(() => {
+            maybeAutoSyncGeminiAppIfStale(reason);
+          }).catch(() => {});
+          window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(false)?.catch?.(() => {});
+        } else {
+          maybeAutoSyncGeminiAppIfStale(reason);
+        }
       }
       try { window.__gcProvOnWake?.(reason); } catch {}
     }

@@ -119,14 +119,17 @@ try {
   assert.ok(r2.message.includes("发现新版本 v1.5.20（当前壳 v1.5.18）"));
   assert.equal(r2.message.includes("1.5.19"), false);
 
-  // Case 4: Client dot visibility & dismiss logic
+  // Case 4: Client dot visibility, merged shell+hot single prompt & click-only modal details
   assert.ok(html1.includes('const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";'));
-  assert.ok(html1.includes('if (gearDot) gearDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
-  assert.ok(html1.includes('if (settingsDot) settingsDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
-  assert.ok(html1.includes('suppressDots: bothUpdating'), "Simultaneous hot + shell update must suppress redundant dots");
+  assert.ok(html1.includes('const dotDisplay = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
+  assert.ok(html1.includes('if (gearDot) gearDot.style.display = dotDisplay;'));
+  assert.ok(html1.includes('if (settingsDot) settingsDot.style.display = dotDisplay;'));
+  assert.ok(html1.includes("function mergeShellAndHotNotes("), "Simultaneous shell + hot updates must merge notes into one single prompt");
+  assert.ok(html1.includes("if (!hotRes.hot_active) return false;"), "Freshly upgraded shell without active hot bundle must never show trailing hot-update prompt");
+  assert.ok(html1.includes('banner.style.display = "none";'), "Settings update row must not render inline update details below it");
   assert.ok(html1.includes('if (target === "about" && availableUpdateState?.kind === "hot")'), "Clicking About & Updates tab once must clear hot-update dot");
   assert.ok(html1.includes('if (hasShell && !dismissed && !capsuleActive)'), "Home banner must ONLY appear for shell updates, never hot updates");
-  assert.ok(html1.includes("markHotNotesSeen(getHotSig(hotRes))"), "Viewing hot notes must mark them seen and clear indicator dots");
+  assert.ok(html1.includes("markHotNotesSeen(getHotSig(hotRes))") || html1.includes("markHotNotesSeen(hotSig)"), "Viewing/merging hot notes must mark them seen and clear indicator dots");
   assert.ok(html1.includes('title: "发现可用热更新"'), "Hot update dialog title must not include a version number");
 
   // Case 5: No redundant top-bar update pill in main header; fast hot-update SSE/focus sync, cached status, and menubar popover update button + blue dot
@@ -140,9 +143,11 @@ try {
     "Window focus must trigger fast hot-update check",
   );
 
-  // Verify getCachedUpdateStatus reflects latest check & clears hot update immediately once disk meta matches
+  // Verify getCachedUpdateStatus reflects latest check & suppresses redundant hot flag when shell update is available
   const cachedAfterShell = getCachedUpdateStatus({ hotMetaPath });
   assert.equal(cachedAfterShell.has_update, true);
+  assert.equal(cachedAfterShell.has_shell_update, true);
+  assert.equal(cachedAfterShell.has_hot_update, false, "Simultaneous shell + hot must surface as a single shell update");
   assert.equal(cachedAfterShell.kind, "shell");
   assert.equal(cachedAfterShell.latest_version, "1.5.20");
 

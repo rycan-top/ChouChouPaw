@@ -50,6 +50,311 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return parts.filter(Boolean).join("\\n\\n");
   }
 
+  const nativeCopyWaiters = new Map();
+  window.__onNativeCopyResult = (reqId, payload) => {
+    const fn = nativeCopyWaiters.get(reqId);
+    if (fn) {
+      nativeCopyWaiters.delete(reqId);
+      fn(payload || { ok: false });
+    }
+  };
+
+  function callNativeCopyToClipboard(payload) {
+    const handler = window.webkit?.messageHandlers?.copyToClipboard;
+    if (!handler) return Promise.resolve(null);
+    const reqId = "cpy_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        nativeCopyWaiters.delete(reqId);
+        resolve({ ok: false, timeout: true });
+      }, 6000);
+      nativeCopyWaiters.set(reqId, (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      });
+      handler.postMessage({ reqId, ...payload });
+    });
+  }
+
+  async function urlToPngDataUrlAndBlob(url) {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const pngBlob = blob.type === "image/png"
+      ? blob
+      : await new Promise((resolve) => {
+          const img = new Image();
+          const objUrl = URL.createObjectURL(blob);
+          img.onload = () => {
+            try {
+              const canvas = document.createElement("canvas");
+              canvas.width = img.naturalWidth || img.width || 1;
+              canvas.height = img.naturalHeight || img.height || 1;
+              canvas.getContext("2d")?.drawImage(img, 0, 0);
+              canvas.toBlob((b) => { URL.revokeObjectURL(objUrl); resolve(b || blob); }, "image/png");
+            } catch {
+              URL.revokeObjectURL(objUrl);
+              resolve(blob);
+            }
+          };
+          img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(blob); };
+          img.src = objUrl;
+        });
+    const dataUrl = await new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ""));
+      fr.onerror = () => resolve("");
+      fr.readAsDataURL(pngBlob);
+    });
+    return { blob: pngBlob, dataUrl };
+  }
+
+  async function copySingleImageToClipboard({ url = "", name = "图片" } = {}) {
+    if (!url) return;
+    try {
+      const { blob, dataUrl } = await urlToPngDataUrlAndBlob(url);
+      if (window.webkit?.messageHandlers?.copyToClipboard && dataUrl) {
+        const r = await callNativeCopyToClipboard({ mode: "images", imageBase64List: [dataUrl] });
+        if (r?.ok) {
+          toast("✓ 已复制图片（可直接 ⌘V 粘贴）");
+          return;
+        }
+      }
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined" && blob) {
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+        toast("✓ 已复制图片（可直接 ⌘V 粘贴）");
+        return;
+      }
+      toast("当前环境暂不支持复制图片");
+    } catch (err) {
+      toast("复制图片失败：" + (err?.message || err));
+    }
+  }
+
+  async function copyQueueItemToClipboard(itemId, requestedMode = "auto") {
+    if (!itemId) return;
+    try {
+      const res = await api("/api/cooperation/queue/" + encodeURIComponent(itemId) + "/copy-payload");
+      if (!res?.ok) throw new Error(res?.error || "获取队列内容失败");
+      const fullText = String(res.fullText || res.text || "");
+      const imgPaths = Array.isArray(res.imagePaths) ? res.imagePaths : [];
+      const imgList = Array.isArray(res.images) ? res.images : [];
+      const hasText = Boolean(fullText.trim());
+      const hasImgs = imgPaths.length > 0 || imgList.length > 0;
+      const mode = requestedMode === "auto"
+        ? (hasImgs && hasText ? "mixed" : (hasImgs ? "images" : "text"))
+        : requestedMode;
+
+      if (mode === "images" && !hasImgs) {
+        toast("该队列项没有可复制的图片");
+        return;
+      }
+      if (mode === "text" && !hasText) {
+        toast("该队列项没有可复制的文字");
+        return;
+      }
+
+      if (window.webkit?.messageHandlers?.copyToClipboard) {
+        const r = await callNativeCopyToClipboard({
+          mode,
+          text: fullText,
+          imagePaths: imgPaths,
+        });
+        if (r?.ok) {
+          if (mode === "images") {
+            toast(imgPaths.length > 1 ? ("✓ 已复制全部 " + imgPaths.length + " 张图片（⌘V 可一次粘贴）") : "✓ 已复制图片（可直接 ⌘V 粘贴）");
+          } else if (mode === "mixed") {
+            toast("✓ 已复制文字与 " + imgPaths.length + " 张图片（聊天框若仅支持单类型，可在 ⋯ 分别复制文字或全部图片）");
+          } else {
+            toast(res.attachmentCount > 0 ? ("✓ 已复制文字及 " + res.attachmentCount + " 个文本附件") : "✓ 已复制文字");
+          }
+          return;
+        }
+      }
+
+      // Windows native system clipboard via local server (supports multi-image FileDrop & mixed)
+      try {
+        const winRes = await api(
+          "/api/cooperation/queue/" + encodeURIComponent(itemId) + "/copy-clipboard",
+          { method: "POST", body: JSON.stringify({ mode }) },
+        );
+        if (winRes?.ok) {
+          const imgCount = Number(winRes.imageCount || imgPaths.length || 0);
+          if (mode === "images") {
+            toast(imgCount > 1 ? ("✓ 已复制全部 " + imgCount + " 张图片（Ctrl+V 可一次粘贴）") : "✓ 已复制图片（可直接 Ctrl+V 粘贴）");
+          } else if (mode === "mixed") {
+            toast("✓ 已复制文字与 " + imgCount + " 张图片（聊天框若仅支持单类型，可在 ⋯ 分别复制文字或全部图片）");
+          } else {
+            toast(res.attachmentCount > 0 ? ("✓ 已复制文字及 " + res.attachmentCount + " 个文本附件") : "✓ 已复制文字");
+          }
+          return;
+        }
+      } catch {
+        // Fall through to browser clipboard API when unsupported or unavailable
+      }
+
+      // Browser fallback when running outside native macOS app / Windows local server
+      if (mode === "images" && imgList.length) {
+        await copySingleImageToClipboard(imgList[0]);
+        return;
+      }
+      await copyText(fullText || "");
+      toast(hasImgs ? "✓ 已复制文字（浏览器环境图片请点开大图单独复制）" : "✓ 已复制文字");
+    } catch (err) {
+      toast("复制失败：" + (err?.message || err));
+    }
+  }
+
+  function closeQueueAttachmentPreview() {
+    const existing = document.getElementById("gcAttachmentPreviewModal");
+    if (existing) existing.remove();
+    if (window.__gcPreviewKeyHandler) {
+      document.removeEventListener("keydown", window.__gcPreviewKeyHandler);
+      window.__gcPreviewKeyHandler = null;
+    }
+  }
+
+  function openQueueImagePreview(images, startIndex = 0) {
+    const list = (Array.isArray(images) ? images : []).filter((im) => im && im.url);
+    if (!list.length) return;
+    closeQueueAttachmentPreview();
+    let idx = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
+    const backdrop = document.createElement("div");
+    backdrop.id = "gcAttachmentPreviewModal";
+    backdrop.className = "gc-preview-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+
+    const render = () => {
+      const cur = list[idx];
+      const countText = list.length > 1 ? ((idx + 1) + " / " + list.length) : "";
+      backdrop.innerHTML =
+        '<div class="gc-preview-topbar">' +
+          '<div class="gc-preview-title">' + esc(cur.name || "附带图片") + (countText ? '<span class="gc-preview-meta">' + esc(countText) + '</span>' : '') + '</div>' +
+          '<div class="gc-preview-actions">' +
+            '<button type="button" class="gc-preview-btn" data-preview-copy-img="1" aria-label="复制图片">复制图片</button>' +
+            '<button type="button" class="gc-preview-btn" data-preview-close="1" aria-label="关闭预览">关闭 (Esc)</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="gc-preview-stage">' +
+          '<img class="gc-preview-img" src="' + esc(cur.url) + '" alt="' + esc(cur.name || "附带图片") + '" />' +
+        '</div>' +
+        (list.length > 1
+          ? '<button type="button" class="gc-preview-nav is-prev" data-preview-prev="1" aria-label="上一张">‹</button>' +
+            '<button type="button" class="gc-preview-nav is-next" data-preview-next="1" aria-label="下一张">›</button>'
+          : '');
+      backdrop.querySelector("[data-preview-close]")?.addEventListener("click", closeQueueAttachmentPreview);
+      backdrop.querySelector("[data-preview-copy-img]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copySingleImageToClipboard(cur);
+      });
+      backdrop.querySelector("[data-preview-prev]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        idx = (idx - 1 + list.length) % list.length;
+        render();
+      });
+      backdrop.querySelector("[data-preview-next]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        idx = (idx + 1) % list.length;
+        render();
+      });
+    };
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop || e.target.classList.contains("gc-preview-stage")) {
+        closeQueueAttachmentPreview();
+      }
+    });
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeQueueAttachmentPreview();
+      } else if (list.length > 1 && e.key === "ArrowLeft") {
+        e.preventDefault();
+        idx = (idx - 1 + list.length) % list.length;
+        render();
+      } else if (list.length > 1 && e.key === "ArrowRight") {
+        e.preventDefault();
+        idx = (idx + 1) % list.length;
+        render();
+      }
+    };
+    window.__gcPreviewKeyHandler = onKey;
+    document.addEventListener("keydown", onKey);
+    render();
+    document.body.appendChild(backdrop);
+  }
+
+  async function openQueueFilePreview({ name = "附件", size = 0, text = null, url = "" } = {}) {
+    closeQueueAttachmentPreview();
+    const backdrop = document.createElement("div");
+    backdrop.id = "gcAttachmentPreviewModal";
+    backdrop.className = "gc-preview-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    let loadedText = typeof text === "string" ? text : null;
+
+    const render = (bodyText, isError = false) => {
+      backdrop.innerHTML =
+        '<div class="gc-preview-topbar">' +
+          '<div class="gc-preview-title">' + esc(name) + (size ? '<span class="gc-preview-meta">' + esc(formatFileSize(size)) + '</span>' : '') + '</div>' +
+          '<div class="gc-preview-actions">' +
+            (!isError && typeof loadedText === "string" ? '<button type="button" class="gc-preview-btn" data-preview-copy="1">复制内容</button>' : '') +
+            '<button type="button" class="gc-preview-btn" data-preview-close="1" aria-label="关闭预览">关闭 (Esc)</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="gc-preview-file-card">' +
+          '<pre class="gc-preview-file-pre">' + esc(bodyText) + '</pre>' +
+        '</div>';
+      backdrop.querySelector("[data-preview-close]")?.addEventListener("click", closeQueueAttachmentPreview);
+      backdrop.querySelector("[data-preview-copy-img]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copySingleImageToClipboard(cur);
+      });
+      backdrop.querySelector("[data-preview-copy]")?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(loadedText || "");
+          toast("✓ 已复制文件内容");
+        } catch {
+          toast("复制失败");
+        }
+      });
+    };
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeQueueAttachmentPreview();
+    });
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeQueueAttachmentPreview();
+      }
+    };
+    window.__gcPreviewKeyHandler = onKey;
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(backdrop);
+
+    if (typeof loadedText === "string") {
+      render(loadedText, false);
+      return;
+    }
+    if (!url) {
+      render("暂无可预览的文本内容", true);
+      return;
+    }
+    render("正在加载文件内容…", false);
+    try {
+      const res = await api(url);
+      if (res?.ok && typeof res.text === "string") {
+        loadedText = res.text;
+        render(loadedText, false);
+      } else {
+        render(res?.error || "附件不存在或已随发送自动清理", true);
+      }
+    } catch (err) {
+      render("加载失败：" + (err?.message || err), true);
+    }
+  }
+
   function renderQueueImagesBar() {
     const bar = document.getElementById("queueImagePreviewBar");
     const hint = document.getElementById("queueImageCountHint");
@@ -62,17 +367,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
     bar.style.display = "flex";
     bar.innerHTML = pendingImageAttachments.map((img, idx) => (
-      '<div class="unified-img-tile" title="' + esc(img.name) + '">' +
+      '<div class="unified-img-tile" data-preview-pending-img="' + idx + '" title="' + esc(img.name) + '（点击查看大图）">' +
         '<img src="' + img.dataUrl + '" alt="' + esc(img.name) + '" />' +
         '<button class="unified-img-rm" type="button" data-rm-img="' + idx + '" aria-label="移除此图">×</button>' +
       '</div>'
     )).join("") + pendingFileAttachments.map((f, idx) => (
-      '<span class="queue-file-chip" title="' + esc(f.name) + '（发送时将文件内容附在消息后）">' +
+      '<span class="queue-file-chip is-clickable" data-preview-pending-file="' + idx + '" title="' + esc(f.name) + '（点击查看内容）">' +
         '<span class="queue-file-chip-name">' + esc(f.name) + '</span>' +
         '<span class="card-meta">' + esc(formatFileSize(f.size)) + '</span>' +
         '<button class="queue-file-chip-rm" type="button" data-rm-file="' + idx + '" aria-label="移除此附件">×</button>' +
       '</span>'
     )).join("");
+    bar.querySelectorAll("[data-preview-pending-img]").forEach((tile) => {
+      tile.onclick = (e) => {
+        if (e.target.closest("button")) return;
+        const idx = Number(tile.dataset.previewPendingImg);
+        openQueueImagePreview(pendingImageAttachments.map((im) => ({ url: im.dataUrl, name: im.name })), idx);
+      };
+    });
+    bar.querySelectorAll("[data-preview-pending-file]").forEach((chip) => {
+      chip.onclick = (e) => {
+        if (e.target.closest("button")) return;
+        const idx = Number(chip.dataset.previewPendingFile);
+        const f = pendingFileAttachments[idx];
+        if (f) openQueueFilePreview({ name: f.name, size: f.size, text: f.text });
+      };
+    });
     bar.querySelectorAll("[data-rm-file]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -2295,8 +2615,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           : (item.has_image ? [{ url: "/api/cooperation/queue/" + encodeURIComponent(item.id) + "/image", name: "附带图片" }] : []);
         const thumbHtml = imgList.length
           ? '<div class="queue-thumbs-row">' +
-              imgList.slice(0, 4).map((im) => '<img class="queue-thumb" src="' + esc(im.url) + '" alt="' + esc(im.name || "附带图片") + '" />').join("") +
-              (imgList.length > 4 ? '<span class="tag-quiet">+' + (imgList.length - 4) + '</span>' : '') +
+              imgList.slice(0, 4).map((im, idx) => '<img class="queue-thumb" data-q-preview-img-item="' + esc(item.id) + '" data-q-preview-img-idx="' + idx + '" src="' + esc(im.url) + '" alt="' + esc(im.name || "附带图片") + '" title="' + esc(im.name || "附带图片") + '（点击查看大图）" />').join("") +
+              (imgList.length > 4 ? '<span class="tag-quiet" data-q-preview-img-item="' + esc(item.id) + '" data-q-preview-img-idx="4" style="cursor:pointer;" title="点击查看全部图片">+' + (imgList.length - 4) + '</span>' : '') +
             '</div>'
           : "";
 
@@ -2353,7 +2673,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" title="\${isEditable ? '点击展开/收起，双击编辑' : '点击展开/收起全文'}">\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
-              \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
+              \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a, idx) => '<span class="queue-file-chip' + (a.cleaned ? '' : ' is-clickable') + '" data-q-preview-file-item="' + esc(item.id) + '" data-q-preview-file-idx="' + (Number.isInteger(a.index) ? a.index : idx) + '" data-q-preview-file-cleaned="' + (a.cleaned ? '1' : '0') + '" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（点击查看文件内容）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
               \${isActivelySending ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
               \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
               \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ 上一条的自动检查没通过，已暂停本会话后面的发送；核对报错后点「继续发送」</div>' : ''}
@@ -2366,6 +2686,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             </div>
             <div class="queue-row-actions">
               \${itemChPill}
+              <button class="btn xs" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" title="\${imgList.length ? '一键复制文字与图片（可在 ⋯ 分别复制文字或全部图片）' : '一键复制消息与文本附件'}">复制</button>
               \${isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
               \${isPending ? (isPausedSelf
                 ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
@@ -2376,6 +2697,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <details class="more-menu" style="position:relative;">
                 <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
                 <div class="more-popover" style="right:0;min-width:130px;">
+                  \${imgList.length && parsed.displayText ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="text">仅复制文字</button>' : ''}
+                  \${imgList.length ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="images">复制全部图片 (' + imgList.length + ')</button>' : ''}
+                  \${imgList.length ? '<div class="more-sep"></div>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-switch-ch="' + esc(item.id) + '">' + (itemIsWeb ? '切到 Gemini.app' : '切到网页版') + '</button>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
@@ -2415,6 +2739,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 ctxTiny +
                 chBadge +
                 '<span class="card-meta" style="flex-shrink:0;">' + esc(stLabel) + (tStr ? ' · ' + esc(tStr) : '') + '</span>' +
+                '<button class="btn xs" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="auto" title="一键复制此条内容" style="flex-shrink:0;padding:2px 7px;font-size:11px;">复制</button>' +
                 '<button class="btn xs" type="button" data-q-requeue="' + esc(item.id) + '" title="重新放回待发队列" style="flex-shrink:0;padding:2px 7px;font-size:11px;">重回队列</button>' +
                 '<button class="queue-done-del" type="button" data-q-del="' + esc(item.id) + '" aria-label="删除" title="删除此条">×</button>' +
               '</div>'
@@ -2520,18 +2845,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       strip.style.display = "flex";
       const existingHtml = existing.map((im, idx) => (
-        '<div class="unified-img-tile" title="' + esc(im.name || "附带图片") + '">' +
+        '<div class="unified-img-tile" data-q-edit-preview-img="' + idx + '" title="' + esc(im.name || "附带图片") + '（点击查看大图）">' +
           '<img src="' + esc(im.url) + '" alt="' + esc(im.name || "附带图片") + '" />' +
           '<button class="unified-img-rm" type="button" data-q-edit-rm-existing="' + idx + '" aria-label="移除此图">×</button>' +
         '</div>'
       )).join("");
       const newHtml = added.map((im, idx) => (
-        '<div class="unified-img-tile" title="' + esc(im.name || "新增图片") + '">' +
+        '<div class="unified-img-tile" data-q-edit-preview-img="' + (existing.length + idx) + '" title="' + esc(im.name || "新增图片") + '（点击查看大图）">' +
           '<img src="' + im.dataUrl + '" alt="' + esc(im.name || "新增图片") + '" />' +
           '<button class="unified-img-rm" type="button" data-q-edit-rm-new="' + idx + '" aria-label="移除此图">×</button>' +
         '</div>'
       )).join("");
       strip.innerHTML = existingHtml + newHtml;
+      strip.querySelectorAll("[data-q-edit-preview-img]").forEach((tile) => {
+        tile.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          e.stopPropagation();
+          const allImgs = [
+            ...existing.map((im) => ({ url: im.url, name: im.name || "附带图片" })),
+            ...added.map((im) => ({ url: im.dataUrl, name: im.name || "新增图片" })),
+          ];
+          openQueueImagePreview(allImgs, Number(tile.dataset.qEditPreviewImg) || 0);
+        };
+      });
       strip.querySelectorAll("[data-q-edit-rm-existing]").forEach((btn) => {
         btn.onclick = (e) => {
           e.stopPropagation();
@@ -2597,19 +2933,40 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       strip.style.display = "flex";
       strip.innerHTML =
         existing.map((f, idx) => (
-          '<span class="queue-file-chip" title="' + esc(f.name) + '">' +
+          '<span class="queue-file-chip is-clickable" data-q-edit-preview-file-existing="' + idx + '" title="' + esc(f.name) + '（点击查看内容）">' +
             '<span class="queue-file-chip-name">' + esc(f.name) + '</span>' +
             '<span class="card-meta">' + esc(formatFileSize(f.size)) + '</span>' +
             '<button class="queue-file-chip-rm" type="button" data-q-edit-rm-file-existing="' + idx + '" aria-label="移除此附件">×</button>' +
           '</span>'
         )).join("") +
         added.map((f, idx) => (
-          '<span class="queue-file-chip" title="' + esc(f.name) + '">' +
+          '<span class="queue-file-chip is-clickable" data-q-edit-preview-file-new="' + idx + '" title="' + esc(f.name) + '（点击查看内容）">' +
             '<span class="queue-file-chip-name">' + esc(f.name) + '</span>' +
             '<span class="card-meta">' + esc(formatFileSize(f.size)) + '</span>' +
             '<button class="queue-file-chip-rm" type="button" data-q-edit-rm-file-new="' + idx + '" aria-label="移除此附件">×</button>' +
           '</span>'
         )).join("");
+      strip.querySelectorAll("[data-q-edit-preview-file-existing]").forEach((chip) => {
+        chip.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          e.stopPropagation();
+          const f = existing[Number(chip.dataset.qEditPreviewFileExisting)];
+          if (!f) return;
+          openQueueFilePreview({
+            name: f.name,
+            size: f.size,
+            url: "/api/cooperation/queue/" + encodeURIComponent(id) + "/attachments/" + encodeURIComponent(String(f.index)),
+          });
+        };
+      });
+      strip.querySelectorAll("[data-q-edit-preview-file-new]").forEach((chip) => {
+        chip.onclick = (e) => {
+          if (e.target.closest("button")) return;
+          e.stopPropagation();
+          const f = added[Number(chip.dataset.qEditPreviewFileNew)];
+          if (f) openQueueFilePreview({ name: f.name, size: f.size, text: f.text });
+        };
+      });
       strip.querySelectorAll("[data-q-edit-rm-file-existing]").forEach((btn) => {
         btn.onclick = (e) => {
           e.stopPropagation();
@@ -2710,9 +3067,47 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       renderInlineEditImages(editingQueueItemId);
       renderInlineEditFiles(editingQueueItemId);
     }
+    container.querySelectorAll("[data-q-copy]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        btn.closest("details.more-menu")?.removeAttribute("open");
+        copyQueueItemToClipboard(btn.dataset.qCopy, btn.dataset.qCopyMode || "auto");
+      };
+    });
+    container.querySelectorAll("[data-q-preview-img-item]").forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const itemId = el.dataset.qPreviewImgItem;
+        const idx = Number(el.dataset.qPreviewImgIdx) || 0;
+        const item = (state?.queue || []).find((x) => x.id === itemId);
+        if (!item) return;
+        const imgList = Array.isArray(item.images) && item.images.length
+          ? item.images
+          : (item.has_image ? [{ url: "/api/cooperation/queue/" + encodeURIComponent(item.id) + "/image", name: "附带图片" }] : []);
+        openQueueImagePreview(imgList, idx);
+      };
+    });
+    container.querySelectorAll("[data-q-preview-file-item]").forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        if (el.dataset.qPreviewFileCleaned === "1") {
+          toast("该附件已随发送自动清理");
+          return;
+        }
+        const itemId = el.dataset.qPreviewFileItem;
+        const attIdx = Number(el.dataset.qPreviewFileIdx);
+        const item = (state?.queue || []).find((x) => x.id === itemId);
+        const att = (item?.attachments || []).find((a, i) => (Number.isInteger(a.index) ? a.index : i) === attIdx);
+        openQueueFilePreview({
+          name: att?.name || "附件",
+          size: att?.size || 0,
+          url: "/api/cooperation/queue/" + encodeURIComponent(itemId) + "/attachments/" + encodeURIComponent(String(attIdx)),
+        });
+      };
+    });
     container.querySelectorAll("[data-q-dbl-edit]").forEach((el) => {
       el.ondblclick = (e) => {
-        if (e.target.closest("button, a, details, summary, input, textarea, .queue-num, .queue-edit-box, .queue-row-actions")) return;
+        if (e.target.closest("button, a, details, summary, input, textarea, .queue-num, .queue-edit-box, .queue-row-actions, .queue-thumb, .queue-file-chip")) return;
         clearTimeout(queueExpandTimer);
         window.getSelection?.()?.removeAllRanges?.();
         openInlineEditor(el.dataset.qDblEdit);
@@ -5376,10 +5771,34 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       ? "系统听写兜底：按 Win+H"
       : (isMacPlatform ? "系统听写兜底：连按两下 Fn" : "系统听写兜底：Mac 连按两下 Fn / Windows Win+H");
 
+    const VOICE_DRAFT_STORAGE_KEY = "gc_queue_draft_v1";
+    const VOICE_WAVE_BAR_COUNT = 28;
     let voiceListening = false;
     let voiceStarting = false;
     let voiceBackendMode = window.webkit?.messageHandlers?.speechBridge ? "mac_native" : "unknown";
-    let voiceSpan = null; // { prefix: string, suffix: string, activeText: string }
+    let voiceSpan = null; // { prefix: string, suffix: string, committedText: string, activeText: string }
+    let voiceElapsedSec = 0;
+    let voiceTimer = null;
+    let voiceWaveFallbackTimer = null;
+    let voiceLastLevelAt = 0;
+    let voiceWaveSamples = new Array(VOICE_WAVE_BAR_COUNT).fill(0.08);
+    let isApplyingVoiceText = false;
+
+    function saveQueueDraft(val) {
+      try {
+        const str = String(val || "");
+        if (str) localStorage.setItem(VOICE_DRAFT_STORAGE_KEY, str);
+        else localStorage.removeItem(VOICE_DRAFT_STORAGE_KEY);
+      } catch {}
+    }
+
+    // Restore unsent draft on page boot so reloads/tab switches never drop user edits
+    try {
+      const savedDraft = localStorage.getItem(VOICE_DRAFT_STORAGE_KEY);
+      if (savedDraft && !String(inputEl.value || "").trim()) {
+        inputEl.value = savedDraft;
+      }
+    } catch {}
 
     function hasMacNativeSpeech() {
       return Boolean(window.webkit?.messageHandlers?.speechBridge);
@@ -5391,30 +5810,134 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       micBtn.setAttribute("aria-pressed", voiceListening ? "true" : "false");
       if (micLbl) micLbl.textContent = voiceListening ? "停止" : "语音";
       micBtn.title = voiceListening
-        ? "点击结束本地语音识别（静音也会自动结束）"
+        ? "语音持续开启中（点击结束录音，不会因停顿自动关闭）"
         : ("本地语音转文字（不上传录音）· " + fallbackShortcutHint);
     }
 
     function hideVoiceNotice() {
+      stopVoiceWaveFallback();
       if (!noticeEl) return;
       noticeEl.style.display = "none";
       noticeEl.innerHTML = "";
       noticeEl.className = "queue-voice-banner";
     }
 
+    function formatVoiceDuration(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return m + ":" + String(r).padStart(2, "0");
+    }
+
+    function renderVoiceWaveBars() {
+      const waveEl = noticeEl?.querySelector("[data-voice-wave]");
+      if (!waveEl) return;
+      const bars = waveEl.children;
+      const n = Math.min(bars.length, voiceWaveSamples.length);
+      for (let i = 0; i < n; i++) {
+        const amp = Math.max(0, Math.min(1, Number(voiceWaveSamples[i]) || 0));
+        const px = Math.round(3 + amp * 20);
+        bars[i].style.height = px + "px";
+        bars[i].style.opacity = (0.42 + amp * 0.58).toFixed(2);
+      }
+    }
+
+    function pushVoiceWaveSample(rms) {
+      const clamped = Math.max(0, Math.min(1, Number(rms) || 0));
+      // Smooth slight ambient floor so the bar feels alive even in quiet pauses
+      const shaped = clamped > 0.02 ? Math.min(1, Math.pow(clamped, 0.72)) : (0.06 + Math.random() * 0.05);
+      voiceWaveSamples.shift();
+      voiceWaveSamples.push(shaped);
+      renderVoiceWaveBars();
+    }
+
+    function startVoiceWaveFallback() {
+      stopVoiceWaveFallback();
+      voiceWaveFallbackTimer = setInterval(() => {
+        if (!voiceListening) return;
+        if (Date.now() - voiceLastLevelAt > 260) {
+          pushVoiceWaveSample(0.01);
+        }
+      }, 140);
+    }
+
+    function stopVoiceWaveFallback() {
+      if (voiceWaveFallbackTimer) {
+        clearInterval(voiceWaveFallbackTimer);
+        voiceWaveFallbackTimer = null;
+      }
+    }
+
+    function startVoiceTimer() {
+      stopVoiceTimer();
+      voiceTimer = setInterval(() => {
+        voiceElapsedSec += 1;
+        const el = noticeEl?.querySelector("[data-voice-timer]");
+        if (el) el.textContent = formatVoiceDuration(voiceElapsedSec);
+      }, 1000);
+    }
+
+    function stopVoiceTimer() {
+      if (voiceTimer) {
+        clearInterval(voiceTimer);
+        voiceTimer = null;
+      }
+    }
+
     function showVoiceListeningBanner() {
       if (!noticeEl) return;
-      noticeEl.className = "queue-voice-banner is-listening";
+      // Avoid recreating the pill DOM if already rendered in listening mode
+      if (noticeEl.classList.contains("is-listening") && noticeEl.classList.contains("is-pill") && noticeEl.style.display === "flex") {
+        return;
+      }
+      voiceWaveSamples = new Array(VOICE_WAVE_BAR_COUNT).fill(0.08);
+      const barsHtml = Array.from({ length: VOICE_WAVE_BAR_COUNT }, () => "<span></span>").join("");
+      const trashSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+      const stopSvg = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
+      const sendSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+      noticeEl.className = "queue-voice-banner is-listening is-pill";
       noticeEl.innerHTML =
-        '<span class="voice-banner-main">' +
-          '<span class="voice-banner-dot" aria-hidden="true"></span>' +
-          '<span>正在本地识别（不上传录音）· 静音自动结束，说完可编辑后手动发送</span>' +
-        '</span>' +
-        '<span class="voice-banner-acts">' +
-          '<button type="button" class="btn xs danger" data-voice-stop="1">结束录音</button>' +
+        '<button type="button" class="voice-pill-btn voice-pill-trash" data-voice-discard="1" title="丢弃本次语音并恢复原文本" aria-label="丢弃本次语音">' + trashSvg + '</button>' +
+        '<span class="voice-pill-timer" data-voice-timer="1">' + esc(formatVoiceDuration(voiceElapsedSec)) + '</span>' +
+        '<span class="voice-pill-wave" data-voice-wave="1" aria-hidden="true">' + barsHtml + '</span>' +
+        '<span class="voice-pill-acts">' +
+          '<button type="button" class="voice-pill-btn voice-pill-stop" data-voice-stop="1" title="停止录音并保留文字" aria-label="停止录音">' + stopSvg + '</button>' +
+          '<button type="button" class="voice-pill-btn voice-pill-send" data-voice-send="1" title="停止并加入队列" aria-label="加入队列">' + sendSvg + '</button>' +
         '</span>';
       noticeEl.style.display = "flex";
-      noticeEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => stopVoiceInput());
+      renderVoiceWaveBars();
+      noticeEl.querySelector("[data-voice-discard]")?.addEventListener("click", () => {
+        const prefix = voiceSpan?.prefix ?? "";
+        const suffix = voiceSpan?.suffix ?? "";
+        voiceSpan = null;
+        voiceElapsedSec = 0;
+        stopVoiceTimer();
+        stopVoiceWaveFallback();
+        isApplyingVoiceText = true;
+        try {
+          inputEl.value = prefix + suffix;
+          saveQueueDraft(inputEl.value);
+          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        } finally {
+          isApplyingVoiceText = false;
+        }
+        stopVoiceInput({ force: true });
+        setMicVisualState(false);
+        hideVoiceNotice();
+      });
+      noticeEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => {
+        stopVoiceTimer();
+        stopVoiceWaveFallback();
+        stopVoiceInput();
+      });
+      noticeEl.querySelector("[data-voice-send]")?.addEventListener("click", async () => {
+        stopVoiceTimer();
+        stopVoiceWaveFallback();
+        await stopVoiceInput();
+        document.getElementById("btnAddQueueSingle")?.click();
+      });
+      startVoiceTimer();
+      startVoiceWaveFallback();
     }
 
     function showVoiceErrorBanner({ message = "", settingsPath = "", target = "", canOpenSettings = false } = {}) {
@@ -5461,36 +5984,89 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     function captureInsertSpan() {
       const val = String(inputEl.value || "");
       const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
-      const start = hasSel ? inputEl.selectionStart : val.length;
-      const end = hasSel ? inputEl.selectionEnd : val.length;
+      const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
+      const start = (hasSel && isQueueVisible) ? inputEl.selectionStart : val.length;
+      const end = (hasSel && isQueueVisible) ? inputEl.selectionEnd : val.length;
       voiceSpan = {
         prefix: val.slice(0, start),
         suffix: val.slice(end),
+        committedText: "",
         activeText: "",
       };
     }
 
-    function applyRecognizedText(text, { isFinal = false } = {}) {
+    function isLikelyVoiceSegmentReset(prevRaw, nextRaw) {
+      const prev = String(prevRaw || "").trim();
+      const next = String(nextRaw || "").trim();
+      if (prev.length < 4 || !next) return false;
+      if (next.startsWith(prev) || prev.startsWith(next)) return false;
+      let common = 0;
+      const lim = Math.min(prev.length, next.length);
+      while (common < lim && prev[common] === next[common]) common += 1;
+      if (next.length < prev.length * 0.55) return true;
+      if (next.length >= 2 && common < 2 && !prev.includes(next)) return true;
+      return false;
+    }
+
+    function applyRecognizedText(text, { isFinal = false, keepAlive = false } = {}) {
       if (!voiceSpan) captureInsertSpan();
       const nextText = String(text || "");
       if (isFinal && !nextText && !voiceSpan.activeText) {
-        voiceSpan = null;
+        if (!keepAlive) voiceSpan = null;
         return;
       }
-      const effective = isFinal ? (nextText || voiceSpan.activeText) : nextText;
-      voiceSpan.activeText = effective;
-      const combined = voiceSpan.prefix + effective + voiceSpan.suffix;
-      inputEl.value = combined;
-      const caret = voiceSpan.prefix.length + effective.length;
-      try {
-        inputEl.focus();
-        inputEl.setSelectionRange(caret, caret);
-      } catch {}
-      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
       if (isFinal) {
+        const segment = nextText || voiceSpan.activeText;
+        if (segment) {
+          voiceSpan.committedText = (voiceSpan.committedText || "") + segment;
+        }
+        voiceSpan.activeText = "";
+      } else {
+        // Defense in depth: if recognizer resets partial text after a pause without emitting final,
+        // lock previous activeText into committedText so earlier spoken text is never wiped.
+        if (voiceSpan.activeText && isLikelyVoiceSegmentReset(voiceSpan.activeText, nextText)) {
+          voiceSpan.committedText = (voiceSpan.committedText || "") + voiceSpan.activeText;
+        }
+        voiceSpan.activeText = nextText;
+      }
+      const spoken = (voiceSpan.committedText || "") + (voiceSpan.activeText || "");
+      const combined = voiceSpan.prefix + spoken + voiceSpan.suffix;
+      const caret = voiceSpan.prefix.length + spoken.length;
+      const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
+      isApplyingVoiceText = true;
+      try {
+        inputEl.value = combined;
+        saveQueueDraft(combined);
+        if (isQueueVisible) {
+          try {
+            inputEl.focus();
+            inputEl.setSelectionRange(caret, caret);
+          } catch {}
+        }
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } finally {
+        isApplyingVoiceText = false;
+      }
+      if (isFinal && !keepAlive) {
         voiceSpan = null;
       }
     }
+
+    // Keep draft persisted & re-anchor voiceSpan when the user manually edits the composer
+    inputEl.addEventListener("input", () => {
+      const curVal = String(inputEl.value || "");
+      saveQueueDraft(curVal);
+      if (!isApplyingVoiceText && voiceListening && voiceSpan) {
+        const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
+        const pos = hasSel ? inputEl.selectionEnd : curVal.length;
+        voiceSpan = {
+          prefix: curVal.slice(0, pos),
+          suffix: curVal.slice(pos),
+          committedText: "",
+          activeText: "",
+        };
+      }
+    });
 
     async function resolveBackendMode() {
       if (hasMacNativeSpeech()) {
@@ -5527,18 +6103,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           return;
         }
         hideVoiceNotice();
+        voiceElapsedSec = 0;
         captureInsertSpan();
         const locale = (document.documentElement.lang || "").toLowerCase().startsWith("en") ? "en-US" : "zh-CN";
         if (mode === "mac_native") {
           window.webkit.messageHandlers.speechBridge.postMessage({
             action: "start",
             locale,
-            silenceTimeoutMs: 3500,
+            silenceTimeoutMs: 0,
+            keepAlive: true,
           });
         } else {
           const r = await api("/api/cooperation/speech/start", {
             method: "POST",
-            body: JSON.stringify({ locale, silenceTimeoutMs: 3500 }),
+            body: JSON.stringify({ locale, silenceTimeoutMs: 0, keepAlive: true }),
           });
           if (!r?.ok) {
             voiceSpan = null;
@@ -5569,9 +6147,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     window.__gcStopVoiceInputIfActive = () => {
+      stopVoiceTimer();
+      stopVoiceWaveFallback();
       if (voiceListening || voiceStarting) {
         stopVoiceInput({ force: true });
         voiceSpan = null;
+        voiceElapsedSec = 0;
         setMicVisualState(false);
         hideVoiceNotice();
       }
@@ -5580,31 +6161,48 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     window.__gcSpeechBridgeEvent = (evt) => {
       if (!evt || typeof evt !== "object") return;
       const t = String(evt.type || "").toLowerCase();
+      if (t === "level") {
+        voiceLastLevelAt = Date.now();
+        pushVoiceWaveSample(evt.rms);
+        return;
+      }
       if (t === "state") {
         if (evt.state === "listening") {
           setMicVisualState(true);
           showVoiceListeningBanner();
         } else {
+          stopVoiceTimer();
+          stopVoiceWaveFallback();
+          voiceSpan = null;
           setMicVisualState(false);
           if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
         }
         return;
       }
       if (t === "partial") {
-        if (!voiceListening) setMicVisualState(true);
-        applyRecognizedText(evt.text || "", { isFinal: false });
+        if (!voiceListening) {
+          setMicVisualState(true);
+          showVoiceListeningBanner();
+        }
+        applyRecognizedText(evt.text || "", { isFinal: false, keepAlive: true });
         return;
       }
       if (t === "final") {
-        applyRecognizedText(evt.text || "", { isFinal: true });
+        const isKeepAliveCommit = Boolean(evt.keepAlive) || evt.reason === "segment_commit";
+        applyRecognizedText(evt.text || "", { isFinal: true, keepAlive: isKeepAliveCommit });
+        if (isKeepAliveCommit && voiceListening) {
+          return;
+        }
+        stopVoiceTimer();
+        stopVoiceWaveFallback();
+        voiceSpan = null;
         setMicVisualState(false);
         if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
-        if (evt.reason === "silence_timeout" && String(evt.text || "").trim()) {
-          toast("已识别完成（静音自动结束），可编辑后发送");
-        }
         return;
       }
       if (t === "error") {
+        stopVoiceTimer();
+        stopVoiceWaveFallback();
         voiceSpan = null;
         setMicVisualState(false);
         showVoiceErrorBanner({
@@ -5622,6 +6220,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     });
     document.getElementById("btnAddQueueSingle")?.addEventListener("click", () => {
       if (voiceListening) window.__gcStopVoiceInputIfActive?.();
+      setTimeout(() => saveQueueDraft(inputEl.value), 50);
     }, true);
     // Pre-probe Windows bridge availability silently so first click is instant
     if (!hasMacNativeSpeech()) {

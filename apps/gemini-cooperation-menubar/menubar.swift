@@ -272,6 +272,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "applyHotUpdate")
         config.userContentController.add(self, name: "installAppUpdate")
         config.userContentController.add(self, name: "speechBridge")
+        config.userContentController.add(self, name: "copyToClipboard")
         config.userContentController.add(self, name: "showNativeUpdateAlert")
         config.userContentController.add(self, name: "openExternalUrl")
         config.userContentController.add(self, name: "getNativeAppPrefs")

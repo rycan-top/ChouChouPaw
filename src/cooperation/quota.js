@@ -2534,6 +2534,7 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
                 label: String(w?.label || w?.kind || ""),
                 pct: w?.pct !== null && w?.pct !== undefined && Number.isFinite(Number(w.pct)) ? Number(w.pct) : null,
                 reset: String(w?.reset || ""),
+                reset_iso: String(w?.reset_iso || w?.reset_time || ""),
                 idle_unstarted: Boolean(w?.idle_unstarted),
               }))
             : [],
@@ -2684,9 +2685,9 @@ async function probeFreshRawTelemetry() {
   return { rawData: {}, source: "none", fetchedAt: new Date().toISOString() };
 }
 
-export async function getCooperationQuota({ force = false, accountId = "" } = {}) {
+export async function getCooperationQuota({ force = false, accountId = "", onBackgroundRefreshed = null } = {}) {
   const now = Date.now();
-  const isFresh = cachedLiveRaw && now - cachedAtMs < CACHE_TTL_MS;
+  const isFresh = cachedLiveRaw && cachedLiveRaw.source !== "none" && now - cachedAtMs < CACHE_TTL_MS;
 
   if (!force && isFresh) {
     const projected = formatQuotaSnapshot(cachedLiveRaw.rawData, cachedLiveRaw.source, {
@@ -2696,13 +2697,16 @@ export async function getCooperationQuota({ force = false, accountId = "" } = {}
     return { ...projected, cached: true };
   }
 
-  if (!force && cachedLiveRaw) {
+  if (!force && cachedLiveRaw && cachedLiveRaw.source !== "none") {
     if (!inflightPromise) {
       inflightPromise = probeFreshRawTelemetry()
         .then((res) => {
           if (res?.source !== "none" || !cachedLiveRaw || cachedLiveRaw.source === "none") {
             cachedLiveRaw = res;
-            cachedAtMs = Date.now();
+            cachedAtMs = res?.source === "none" ? 0 : Date.now();
+            if (typeof onBackgroundRefreshed === "function" && res?.source && res.source !== "none") {
+              try { onBackgroundRefreshed(res); } catch {}
+            }
           }
           return res;
         })
@@ -2721,7 +2725,7 @@ export async function getCooperationQuota({ force = false, accountId = "" } = {}
     inflightPromise = probeFreshRawTelemetry()
       .then((res) => {
         cachedLiveRaw = res;
-        cachedAtMs = Date.now();
+        cachedAtMs = res?.source === "none" ? 0 : Date.now();
         return res;
       })
       .finally(() => {

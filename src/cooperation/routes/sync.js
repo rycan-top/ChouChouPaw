@@ -108,7 +108,16 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
   if (pathname === "/api/cooperation/quota" && req.method === "GET") {
     const force = url?.searchParams?.get("force") === "1" || url?.searchParams?.get("force") === "true";
     const accountId = String(url?.searchParams?.get("account") || "").trim();
-    const result = await getCooperationQuota({ force, accountId });
+    const result = await getCooperationQuota({
+      force,
+      accountId,
+      onBackgroundRefreshed: (fresh) => {
+        ctx?.broadcastSse?.("quota_updated", {
+          source: fresh?.source || "background_refresh",
+          fetched_at: fresh?.fetchedAt || new Date().toISOString(),
+        });
+      },
+    });
     // Quota refresh path: run the low-quota alert engine on every poll.
     // Persisted fired-state makes repeat polls no-ops; only live-account
     // snapshots may push (historical snapshots must not alert).
