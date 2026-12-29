@@ -37,5 +37,5 @@ assert.equal(parsed.ok, true);
 assert.ok(!parsed.args.command.includes("payload123456"));
 assert.ok(parsed.args.command.includes("[REDACTED_TOKEN]"));
 
-fs.rmSync(tmpDir, { recursive: true, force: true });
+try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 console.log("ALL AUDIT TESTS PASSED!");

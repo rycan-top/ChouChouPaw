@@ -203,5 +203,5 @@ try {
 
   console.log("PASS: b4_existing_auto_providers.test.js (Claude Keychain/multidir, Kimi 5h-only, OpenRouter fallback, OpenCode Go inference, WorkBuddy packages)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

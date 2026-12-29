@@ -162,5 +162,5 @@ try {
 
   console.log("PASS: b9_networking_options.test.js (real Serve/Funnel, ngrok exhausted, OAuth revoke, AI prompts, compact 5-tab UI)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

@@ -103,5 +103,5 @@ try {
 
   console.log("PASS: b8_optin_zen.test.js (Zen default-OFF 0-req, opencode.db read-only, balanceMicroCents, 401, no 实验层, Trae unavailable)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

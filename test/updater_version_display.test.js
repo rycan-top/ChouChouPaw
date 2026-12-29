@@ -180,5 +180,5 @@ try {
   console.log("updater_version_display.test.js PASS (5/5 checks)");
 } finally {
   restoreEnv();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

@@ -76,7 +76,7 @@ describe("ZCode local log quota & official key integration", () => {
         defaultQuotaEngine.clearAccountChannelSwitch("zcode", "zc-fake-tok");
       }
     } finally {
-      fs.rmSync(home, { recursive: true, force: true });
+      try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
     }
   });
 
@@ -223,7 +223,7 @@ describe("ZCode local log quota & official key integration", () => {
         defaultQuotaEngine.setChannelEnabled("zcode", prevEnabled, "zc-log");
       }
     } finally {
-      fs.rmSync(home, { recursive: true, force: true });
+      try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
     }
   });
 });

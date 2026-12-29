@@ -242,5 +242,5 @@ try {
     `PASS: unofficial_channel_switch.test.js (${expectedUnofficialIds.length} unofficial models default-OFF/0-req, ${nonToggleableIds.length} official/CLI/AX excluded, multi-account isolation, close-preserves-last-good, delete-cleanup, clean v2 store without migration, UI invariants)`
   );
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

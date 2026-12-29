@@ -54,7 +54,7 @@ test("hot-bundle manifest Ed25519 signing and verification (valid & tampered)", 
     const tamperedPayload = Buffer.from(`${manifest.version}\n${manifest.build}\n${"0".repeat(64)}`, "utf8");
     assert.equal(crypto.verify(null, tamperedPayload, pubKeyObj, sigBuf), false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 });
 
@@ -231,7 +231,7 @@ test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot
     assert.equal(retryRes.has_hot_update, true, "broken hot-server (.boot-failed) should allow re-applying");
   } finally {
     server.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

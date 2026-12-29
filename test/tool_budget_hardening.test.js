@@ -146,7 +146,7 @@ try {
     assert.ok(swJson.quota_warning && swJson.quota_warning.includes("QUOTA WARNING"), "switching to 'all' must emit quota_warning");
   }
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }
 
 console.log("PASS: tool_budget_hardening.test.js");

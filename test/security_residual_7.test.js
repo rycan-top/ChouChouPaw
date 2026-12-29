@@ -500,5 +500,5 @@ try {
   console.log("PASS: security_residual_7.test.js (all 11 security & reliability fixes verified)");
 } finally {
   globalThis.fetch = origFetch;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

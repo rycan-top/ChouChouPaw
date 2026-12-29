@@ -294,7 +294,7 @@ import {
   } finally {
     if (prevRunDir === undefined) delete process.env.MAC_MCP_RUN_DIR;
     else process.env.MAC_MCP_RUN_DIR = prevRunDir;
-    fs.rmSync(tmpRun, { recursive: true, force: true });
+    try { fs.rmSync(tmpRun, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 

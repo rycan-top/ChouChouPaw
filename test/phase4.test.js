@@ -217,5 +217,5 @@ try {
 }
 
 // Best-effort cleanup: on Windows the open SQLite handle can block rm.
-try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+try { try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch {}
 console.log("phase4.test.js: all assertions passed");

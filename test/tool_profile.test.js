@@ -70,7 +70,7 @@ fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=bogus\n");
 assert.equal(readCurrentToolProfile(envPath), "coding");
 fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=full\n");
 assert.equal(readCurrentToolProfile(envPath), "all");
-fs.rmSync(dir, { recursive: true, force: true });
+try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 
 // dynamic runtime profile counts & frozen core facade count (no hardcoded tool_count drift)
 const { getMcpToolCatalog } = await import("../src/server.js");
@@ -207,7 +207,7 @@ assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
     else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;
     if (prevProfile === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
     else process.env.MAC_MCP_TOOL_PROFILE = prevProfile;
-    fs.rmSync(swDir, { recursive: true, force: true });
+    try { fs.rmSync(swDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 

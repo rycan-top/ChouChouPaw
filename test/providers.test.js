@@ -114,8 +114,8 @@ assert.equal(claudeProbe.windows[1].usedPercent, 15);
 assert.equal(claudeProbe.turns5h, 1);
 assert.ok(!JSON.stringify(claudeProbe).includes("sk-claude-secret-never-leak"));
 
-try { fs.rmSync(codexTmp, { recursive: true, force: true }); } catch {}
-try { fs.rmSync(claudeTmp, { recursive: true, force: true }); } catch {}
+try { try { fs.rmSync(codexTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch {}
+try { try { fs.rmSync(claudeTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch {}
 
 // Local installed software scanner (detects apps, dotdirs, ~/.opencode/bin & command-code cleanly)
 const scanHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-home-"));
@@ -140,8 +140,8 @@ assert.ok(scanned.find(x => x.id === "opencode")?.sources.includes("opencode CLI
 assert.equal(scanned.find(x => x.id === "command-code")?.detected, true);
 assert.ok(scanned.find(x => x.id === "command-code")?.sources.includes("command-code CLI"));
 assert.equal(scanned.find(x => x.id === "windsurf")?.detected, false);
-try { fs.rmSync(scanHome, { recursive: true, force: true }); } catch {}
-try { fs.rmSync(scanApps, { recursive: true, force: true }); } catch {}
+try { try { fs.rmSync(scanHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch {}
+try { try { fs.rmSync(scanApps, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch {}
 
 // OpenCode Go multi-window (5h / 7d / Month) + pace + quota history persistence
 const ocRes = await fetchOpenCodeGoQuota("oc-test-key", async () => ({
@@ -260,7 +260,7 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
       assert.equal(missClaude.plan, "");
       assert.ok(missClaude.reason.length > 0);
     } finally {
-      fs.rmSync(emptyHome, { recursive: true, force: true });
+      try { fs.rmSync(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
     }
 
     // 5. Existing manually-entered plan is preserved when file is missing (never cleared)
@@ -287,7 +287,7 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
     assert.ok(clientSrc.includes('root.querySelectorAll("[data-prov-open-url]")'), "card external URL buttons (去官网查看) must be bound on root");
     assert.ok(cssSrc.includes(".prov-acct-pill.is-active::selection"), "active account pill must override ::selection so text never disappears on click");
   } finally {
-    fs.rmSync(fakeHome, { recursive: true, force: true });
+    try { fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 
@@ -447,7 +447,7 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
     fs.writeFileSync(path.join(kimiDir, "credentials.json"), JSON.stringify({ access_token: "kimi-oauth-tok" }));
     assert.equal(readKimiCodeLocalToken({ homeOverride: liveHome, envOverride: {} }).token, "kimi-oauth-tok");
   } finally {
-    fs.rmSync(liveHome, { recursive: true, force: true });
+    try { fs.rmSync(liveHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 

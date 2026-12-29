@@ -277,7 +277,7 @@ try {
     assert.equal(wbIntlAuth.uidLast4, "9876");
     assert.equal(JSON.stringify(wbIntlAuth).includes(FAKE_ENC_ENVELOPE), false);
   } finally {
-    fs.rmSync(intlHome, { recursive: true, force: true });
+    try { fs.rmSync(intlHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 
   // 9. Client script syntax validation
@@ -287,5 +287,5 @@ try {
 } finally {
   if (prevDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDir;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

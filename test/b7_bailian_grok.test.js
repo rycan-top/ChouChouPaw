@@ -236,5 +236,5 @@ try {
 
   console.log("PASS: b7_bailian_grok.test.js (Bailian bl usage drift/empty/expired + SuperGrok/xAI split)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

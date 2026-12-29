@@ -142,7 +142,7 @@ try {
   const rDel = await removeExternalMcpServer("my-sse", uiHubPath);
   assert.equal(rDel.servers.length, 2);
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }
 
 console.log("schema_lock.test.js passed");

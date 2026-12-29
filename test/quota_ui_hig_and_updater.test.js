@@ -234,5 +234,5 @@ try {
     else process.env[k] = v;
   }
   globalThis.fetch = origFetch;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

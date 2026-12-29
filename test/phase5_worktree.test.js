@@ -236,5 +236,5 @@ if (process.platform !== "win32") {
   delete process.env.MAC_MCP_AGY_BIN;
 }
 
-try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* windows locks */ }
+try { try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} } catch { /* windows locks */ }
 console.log("phase5_worktree.test.js: all assertions passed");

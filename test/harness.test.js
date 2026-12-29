@@ -139,7 +139,7 @@ for (const probe of ["src/a.ts(1,2): error TS2304: Cannot find name", "FAIL test
     assert.ok(long.text.includes(long.logPath), "path appended to returned text");
     assert.equal(fs.readFileSync(long.logPath, "utf8"), longLog, "persisted log is the full original");
   } finally {
-    fs.rmSync(logDir, { recursive: true, force: true });
+    try { fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 
@@ -195,7 +195,7 @@ assert.ok(badRes.output.includes("Error: nope"));
   } finally {
     if (prevLogDir === undefined) delete process.env.GEMINI_COOPERATION_LOG_DIR;
     else process.env.GEMINI_COOPERATION_LOG_DIR = prevLogDir;
-    fs.rmSync(logDir, { recursive: true, force: true });
+    try { fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }
 

@@ -135,5 +135,5 @@ try {
 
   console.log("PASS: b6_official_cli_group.test.js (agy, muse usage, Qoder, Amp, Factory Droid, Ollama Cloud + 3-class degradation)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

@@ -331,7 +331,7 @@ try {
   else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
   if (prevTierEnv === undefined) delete process.env.MAC_MCP_BUDGET_TIER;
   else process.env.MAC_MCP_BUDGET_TIER = prevTierEnv;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }
 
 console.log("PASS: quota_saver_p012.test.js");

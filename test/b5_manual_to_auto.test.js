@@ -153,5 +153,5 @@ try {
 
   console.log("PASS: b5_manual_to_auto.test.js (Copilot, Cursor state.vscdb, Command Code, Windsurf cache, Kiro CLI)");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }
