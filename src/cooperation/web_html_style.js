@@ -2659,4 +2659,375 @@ export const COOPERATION_STYLE = `  :root {
     padding: 10px 16px 12px;
     border-top: 1px solid var(--border);
     background: var(--panel-2, #fafafa);
+  }
+
+  /* ===== STAGE 1: UNIFIED HANDOFF PICKER & STRUCTURED CAPSULE ===== */
+  .handoff-picker-dialog {
+    padding: 16px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--panel-solid, var(--panel));
+    color: var(--text);
+    width: min(540px, 94vw);
+    max-height: 82vh;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22);
+  }
+  .handoff-picker-dialog::backdrop { background: rgba(15, 23, 42, 0.38); }
+  .handoff-picker-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .handoff-picker-search-row { margin-bottom: 10px; }
+  .handoff-picker-search-row input { width: 100%; }
+  .handoff-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .handoff-picker-row {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 160ms ease, background-color 160ms ease;
+  }
+  .handoff-picker-row:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .handoff-picker-row-main { min-width: 0; flex: 1; }
+  .handoff-picker-row-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .handoff-picker-row-desc {
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .handoff-choice-banner {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    margin-bottom: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .handoff-choice-source-title { font-size: 13px; color: var(--text); }
+  .handoff-choice-reason {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .handoff-choice-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .handoff-choice-card {
+    width: 100%;
+    text-align: left;
+    padding: 11px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 160ms ease, background-color 160ms ease;
+  }
+  .handoff-choice-card.is-primary {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .handoff-choice-card:hover { border-color: var(--accent); }
+  .handoff-choice-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .handoff-choice-foot {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: 10px;
+  }
+  .handoff-meta-pill,
+  .handoff-status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .handoff-status-pill.is-ready {
+    color: var(--ok);
+    border-color: var(--ok-border);
+    background: var(--ok-soft);
+  }
+  .handoff-status-pill.is-warn,
+  .handoff-status-pill.is-summarizing {
+    color: var(--warn);
+    border-color: var(--warn-border);
+    background: var(--warn-soft);
+  }
+  .handoff-status-pill.is-failed {
+    color: var(--danger);
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .ctx-attached-pill.handoff.is-summarizing {
+    border-style: dashed;
+    border-color: var(--warn-border);
+  }
+  .ctx-attached-pill.handoff.is-failed {
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .handoff-preview-head { flex-wrap: wrap; }
+  .handoff-preview-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .handoff-fields-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px 10px;
+  }
+  @media (max-width: 600px) {
+    .handoff-fields-grid { grid-template-columns: 1fr; }
+  }
+  .handoff-field-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .handoff-field-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .handoff-field-input,
+  .handoff-raw-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+  .handoff-raw-textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .handoff-state-box {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .handoff-state-box.is-failed {
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .handoff-state-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .handoff-state-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
+  /* ===== STAGE 2: ONE-SHOT SCHEDULED QUEUE SEND ===== */
+  .queue-schedule-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 10px 4px;
+    border-top: 1px dashed var(--border);
+  }
+  .queue-schedule-mode-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .queue-schedule-seg {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    background: var(--panel-2);
+    gap: 2px;
+  }
+  .queue-sched-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-family: inherit;
+    padding: 2px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+  .queue-sched-btn.active {
+    background: var(--panel-solid, var(--panel));
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .queue-sched-limit-hint.is-warn { color: var(--warn); font-weight: 600; }
+  .queue-schedule-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .queue-schedule-dt-input {
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong, var(--border));
+    background: var(--panel);
+    color: var(--text);
+    font-family: inherit;
+  }
+  .q-sched-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 3px;
+    font-size: 11.5px;
+  }
+  .q-sched-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--muted);
+  }
+  .q-sched-badge.is-scheduled {
+    color: var(--accent);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .q-sched-badge.is-sending {
+    color: var(--warn);
+    border-color: var(--warn-border);
+    background: var(--warn-soft);
+  }
+  .q-sched-badge.is-sent {
+    color: var(--ok);
+    border-color: var(--ok-border);
+    background: var(--ok-soft);
+  }
+  .q-sched-badge.is-late {
+    color: var(--warn);
+    border-color: var(--warn-border);
+    background: var(--warn-soft);
+  }
+  .q-sched-badge.is-expired,
+  .q-sched-badge.is-failed {
+    color: var(--danger);
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .q-sched-badge.is-cancelled {
+    color: var(--muted);
+    border-color: var(--border);
+    background: var(--panel-2);
+  }
+  .q-sched-time {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .q-sched-countdown {
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .q-sched-master-off {
+    color: var(--warn);
+    font-size: 11px;
+  }
+  .queue-item.is-scheduled-card {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .queue-item.is-scheduled-card .queue-body {
+    flex: 1 1 200px;
+    min-width: 180px;
+  }
+  .queue-item.is-scheduled-card .queue-row-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+  .unified-composer-footer {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .unified-composer-footer-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }`;

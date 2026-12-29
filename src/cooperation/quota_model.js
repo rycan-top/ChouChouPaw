@@ -498,8 +498,31 @@ export function createQuotaEngine({
   unofficialMinIntervalMs = DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS,
 } = {}) {
   const adapters = new Map();
-  const throttleState = new Map(); // providerId -> { lastAttemptMs, backoffMs }
+  const throttleState = new Map(); // "providerId:accountId" -> { lastAttemptMs, backoffMs, rateLimited, authPaused }
   let memoryCache = null; // Map<key, record>
+
+  function throttleKey(providerId, accountId = "") {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || `${pid}-main`).trim();
+    return `${pid}:${aid}`;
+  }
+
+  function clearThrottleKeys(providerId = "", accountId = "") {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || "").trim();
+    if (!pid) {
+      throttleState.clear();
+      return;
+    }
+    if (aid) {
+      throttleState.delete(`${pid}:${aid}`);
+      return;
+    }
+    const prefix = `${pid}:`;
+    for (const k of [...throttleState.keys()]) {
+      if (k === pid || k.startsWith(prefix)) throttleState.delete(k);
+    }
+  }
 
   const resolveCachePath = () => cachePath || defaultCachePath();
   const resolveSwitchesPath = () => switchesPath || defaultSwitchesFilePath();
@@ -648,13 +671,16 @@ export function createQuotaEngine({
   function setChannelEnabled(providerId, enabled, accountId = "") {
     const pid = String(providerId || "").trim().toLowerCase();
     const aid = String(accountId || "").trim();
+    if (!pid || pid === "*" || pid === "all" || aid === "*" || aid.toLowerCase() === "all") {
+      return getChannelSwitchesView();
+    }
     const info = getProviderChannelMeta(pid);
     const store = loadSwitchStore();
     const key = normalizeAccountSwitchKey(pid, aid);
     store.accounts[key] = Boolean(enabled);
     saveSwitchStore(store);
     if (enabled) {
-      throttleState.delete(pid);
+      clearThrottleKeys(pid, aid);
     }
     if (!enabled && info.toggleable) {
       // Transition cached records for this provider/account to disabled while preserving last-good numbers & updatedAt
@@ -693,6 +719,7 @@ export function createQuotaEngine({
       map.delete(rk);
       persistCacheMap();
     }
+    clearThrottleKeys(pid, aid);
     return getChannelSwitchesView();
   }
 
@@ -881,9 +908,10 @@ export function createQuotaEngine({
       });
     }
 
-    // Throttle / rate-limit backoff check
+    // Throttle / rate-limit backoff check (scoped per providerId + accountId)
     const baseMin = info.source === "unofficial" ? unofficialMinIntervalMs : minIntervalMs;
-    const tState = throttleState.get(pid) || { lastAttemptMs: 0, backoffMs: baseMin, rateLimited: false };
+    const tKey = throttleKey(pid, aid);
+    const tState = throttleState.get(tKey) || { lastAttemptMs: 0, backoffMs: baseMin, rateLimited: false };
     const elapsed = nowMs - tState.lastAttemptMs;
     if (tState.lastAttemptMs > 0) {
       if (tState.rateLimited && elapsed < tState.backoffMs) {
@@ -901,7 +929,7 @@ export function createQuotaEngine({
     }
 
     tState.lastAttemptMs = nowMs;
-    throttleState.set(pid, tState);
+    throttleState.set(tKey, tState);
 
     const ctx = buildAdapterContext(overrideFetch);
     try {
@@ -922,13 +950,13 @@ export function createQuotaEngine({
         statusMessage: rawRes?.statusMessage || "",
       });
       // Reset rate-limit backoff on success
-      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false });
+      throttleState.set(tKey, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false });
       return putRecord(next);
     } catch (err) {
       const errCode = classifyAdapterError(err);
       if (errCode === "rate_limited") {
         const nextBackoff = Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.max(baseMin * 2, (tState.backoffMs || baseMin) * 2));
-        throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: nextBackoff, rateLimited: true });
+        throttleState.set(tKey, { lastAttemptMs: nowMs, backoffMs: nextBackoff, rateLimited: true });
       }
       ctx.log("warn", `${pid} usage failed (${errCode}): ${err?.message || err}`);
       const degraded = applyErrorTransition(prev, errCode, {
@@ -953,7 +981,8 @@ export function createQuotaEngine({
     const baseMin = info.source === "unofficial"
       ? (isWake ? Math.min(unofficialMinIntervalMs, UNOFFICIAL_WAKE_MIN_INTERVAL_MS) : unofficialMinIntervalMs)
       : (isWake ? Math.min(minIntervalMs, WAKE_MIN_REFRESH_INTERVAL_MS) : minIntervalMs);
-    const tState = throttleState.get(pid);
+    const tKey = throttleKey(pid, aid);
+    const tState = throttleState.get(tKey);
     if (!tState || !(tState.lastAttemptMs > 0)) return { allowed: true, cachedRecord: prev };
     const elapsed = Math.max(0, nowMs - tState.lastAttemptMs);
     if (tState.rateLimited && elapsed < tState.backoffMs) {
@@ -983,31 +1012,31 @@ export function createQuotaEngine({
     return { allowed: true, cachedRecord: prev };
   }
 
-  function recordThrottleOutcome(providerId, record, { nowMs = nowFn() } = {}) {
+  function recordThrottleOutcome(providerId, record, { nowMs = nowFn(), accountId = "" } = {}) {
     const pid = String(providerId || "").trim().toLowerCase();
+    const aid = String(accountId || record?.accountId || `${pid}-main`).trim();
+    const tKey = throttleKey(pid, aid);
     const info = getProviderChannelMeta(pid);
     const baseMin = info.source === "unofficial" ? unofficialMinIntervalMs : minIntervalMs;
-    const prevState = throttleState.get(pid) || { lastAttemptMs: 0, backoffMs: baseMin, rateLimited: false, authPaused: false };
+    const prevState = throttleState.get(tKey) || { lastAttemptMs: 0, backoffMs: baseMin, rateLimited: false, authPaused: false };
     if (record?.status === "ok") {
-      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: false });
+      throttleState.set(tKey, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: false });
       return;
     }
     if (record?.errorCode === "rate_limited") {
       const nextBackoff = Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.max(baseMin * 2, (prevState.backoffMs || baseMin) * 2));
-      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: nextBackoff, rateLimited: true, authPaused: false });
+      throttleState.set(tKey, { lastAttemptMs: nowMs, backoffMs: nextBackoff, rateLimited: true, authPaused: false });
       return;
     }
     if (record?.errorCode === "auth_expired" || record?.status === "login_expired") {
-      throttleState.set(pid, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: true });
+      throttleState.set(tKey, { lastAttemptMs: nowMs, backoffMs: baseMin, rateLimited: false, authPaused: true });
       return;
     }
-    throttleState.set(pid, { ...prevState, lastAttemptMs: nowMs });
+    throttleState.set(tKey, { ...prevState, lastAttemptMs: nowMs });
   }
 
-  function clearThrottle(providerId = "") {
-    const pid = String(providerId || "").trim().toLowerCase();
-    if (pid) throttleState.delete(pid);
-    else throttleState.clear();
+  function clearThrottle(providerId = "", accountId = "") {
+    clearThrottleKeys(providerId, accountId);
   }
 
   return {
@@ -1027,7 +1056,22 @@ export function createQuotaEngine({
     checkThrottle,
     recordThrottleOutcome,
     clearThrottle,
-    getThrottleState: (id) => throttleState.get(String(id || "").trim().toLowerCase()) || null,
+    getThrottleState: (id, accountId = "") => {
+      const pid = String(id || "").trim().toLowerCase();
+      const aid = String(accountId || "").trim();
+      if (!pid) return null;
+      if (aid) return throttleState.get(throttleKey(pid, aid)) || null;
+      const direct = throttleState.get(throttleKey(pid, "")) || throttleState.get(pid);
+      if (direct) return direct;
+      const prefix = `${pid}:`;
+      let latest = null;
+      for (const [k, v] of throttleState.entries()) {
+        if (k.startsWith(prefix) && (!latest || (v?.lastAttemptMs || 0) >= (latest?.lastAttemptMs || 0))) {
+          latest = v;
+        }
+      }
+      return latest;
+    },
   };
 }
 

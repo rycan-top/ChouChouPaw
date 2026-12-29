@@ -102,3 +102,36 @@ export function expandTilde(input) {
   if (!s) return "";
   return expandTildePlatform(s);
 }
+
+const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
+
+export function isValidChromeExtensionOrigin(origin) {
+  const raw = String(origin || "").trim();
+  return CHROME_EXTENSION_ORIGIN_RE.test(raw);
+}
+
+export function isLoopbackHttpOrigin(origin) {
+  const raw = String(origin || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" || parsed.origin !== raw) return false;
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBridgeAllowOrigin(origin, { allowLoopback = true, extraOrigins = [] } = {}) {
+  const raw = String(origin || "").trim();
+  if (!raw) return "http://127.0.0.1:3848";
+  if (
+    isValidChromeExtensionOrigin(raw) ||
+    raw === "https://gemini.google.com" ||
+    (allowLoopback && isLoopbackHttpOrigin(raw)) ||
+    extraOrigins.includes(raw)
+  ) {
+    return raw;
+  }
+  return "http://127.0.0.1:3848";
+}

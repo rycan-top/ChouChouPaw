@@ -40,6 +40,7 @@ import { parseTranscriptSummary, runGetDesktopTaskStatus, runStartDesktopTask } 
 import { getActiveWorkspaceInfo, getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed } from "../../utils.js";
 import {
+  isValidChromeExtensionOrigin,
   readFileIfExists,
   readJsonBody,
   sendJson,
@@ -173,9 +174,9 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     const body = await readJsonBody(req).catch(() => ({}));
     const pid = String(body?.providerId || "").trim().toLowerCase();
     const aid = String(body?.accountId || "").trim();
-    const isAll = body?.all === true || pid === "all" || pid === "*";
-    if (isAll || !pid || typeof body?.enabled !== "boolean") {
-      sendJson(res, 400, { ok: false, error: "仅支持按单个模型/账号切换非官方通道，需提供 providerId 与 enabled 布尔值" });
+    const isAll = body?.all === true || pid === "all" || pid === "*" || aid === "*" || aid.toLowerCase() === "all";
+    if (isAll || !pid || !aid || typeof body?.enabled !== "boolean") {
+      sendJson(res, 400, { ok: false, error: "仅支持按单个模型/账号切换非官方通道，需提供 providerId、accountId 与 enabled 布尔值" });
       return true;
     }
     const channelSwitches = defaultQuotaEngine.setChannelEnabled(pid, body.enabled, aid);
@@ -189,9 +190,9 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
   }
 
   if (pathname === "/api/cooperation/quota/web-sync" && req.method === "POST") {
-    const origin = String(req.headers.origin || "");
+    const origin = String(req.headers.origin || "").trim();
     const isAllowedExt =
-      origin.startsWith("chrome-extension://") ||
+      isValidChromeExtensionOrigin(origin) ||
       origin === "https://gemini.google.com" ||
       origin === "https://one.google.com" ||
       origin === "https://labs.google" ||
@@ -313,34 +314,6 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
       });
     });
     sendJson(res, 200, result);
-    return true;
-  }
-
-  if (pathname === "/api/cooperation/quota/web-sync" && req.method === "POST") {
-    const origin = String(req.headers.origin || "");
-    const isAllowedExt =
-      origin.startsWith("chrome-extension://") ||
-      origin === "https://gemini.google.com" ||
-      origin === "https://one.google.com" ||
-      origin === "https://labs.google" ||
-      origin === "https://colab.research.google.com" ||
-      origin === "https://jules.google.com";
-    if (!isAllowedExt && !ctx.verifyMutationAuth(req, res)) return true;
-
-    const body = await readJsonBody(req).catch(() => ({}));
-    const saved = saveWebQuotaTelemetry(body || {});
-    if (saved.updated) {
-      ctx.broadcastSse?.("quota_updated", { account_id: saved.account_id, source: "web_auto" });
-    }
-    const allowOrigin = isAllowedExt ? origin : "http://127.0.0.1:3848";
-    res.writeHead(200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": allowOrigin,
-      "Access-Control-Allow-Headers": "Content-Type, Accept, X-Cooperation-Token",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-    });
-    res.end(JSON.stringify(saved));
     return true;
   }
 

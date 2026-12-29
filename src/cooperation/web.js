@@ -57,6 +57,7 @@ import {
   listQueueItems,
   moveConversationToFolder,
   organizeConversation,
+  pauseAllScheduledQueueItems,
   popNextQueueItem,
   setQueueItemDeliveryState,
   settleQueueItemClaim,
@@ -76,6 +77,12 @@ import {
 } from "./db.js";
 import { buildConversationUrls, openExportedFile, openGeminiConversation, pasteToGeminiApp } from "./launcher.js";
 import { deliverQueueItemToGeminiApp, hasTargetedExistingSession } from "./gemini_auto_deliver.js";
+import {
+  DEFAULT_DAILY_SCHEDULE_LIMIT,
+  LATE_EXPIRE_WINDOW_MS,
+  getOrStartQueueScheduler,
+  getScheduleStatusSummary,
+} from "./queue_scheduler.js";
 import { isQueueAutoForwardOn, resolveQueueForwardChannel } from "./forward_channel.js";
 import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLocalSessions } from "./gemini_store.js";
 import { toolEvents, getRecentToolEvents } from "../audit.js";
@@ -331,6 +338,14 @@ function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
 
 export function broadcastCooperationEvent(eventName, data) {
   broadcastSse(eventName, data);
+}
+
+export function startCooperationQueueScheduler() {
+  return getOrStartQueueScheduler({
+    onEventFn: (type, payload) => {
+      broadcastSse("schedule_event", { type, ...payload, ts: new Date().toISOString() });
+    },
+  });
 }
 
 function broadcastSse(eventName, data) {
@@ -960,6 +975,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/queue/schedule/status" && req.method === "GET") {
+    sendJson(res, 200, { ok: true, ...getScheduleStatusSummary() });
+    return true;
+  }
+
   const queueMultiImgMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/images\/(\d+)$/);
   if (queueMultiImgMatch && req.method === "GET") {
     const imgFile = getQueueItemImageFile(decodeURIComponent(queueMultiImgMatch[1]), Number(queueMultiImgMatch[2]));
@@ -1145,6 +1165,45 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.verify_max_retries !== undefined) {
         setSetting("verify_max_retries", String(Math.max(0, Math.min(10, Math.round(Number(body.verify_max_retries) || 0)))));
       }
+      let pausedScheduledCount = 0;
+      if (body.scheduled_daily_limit !== undefined) {
+        const lim = Math.round(Number(body.scheduled_daily_limit));
+        const safeLim = Number.isFinite(lim) && lim >= 1 && lim <= 100 ? lim : DEFAULT_DAILY_SCHEDULE_LIMIT;
+        setSetting("scheduled_daily_limit", String(safeLim));
+      }
+      if (body.schedule_ack_confirm === true) {
+        if (!getSetting("schedule_ack_at", "")) {
+          setSetting("schedule_ack_at", new Date().toISOString());
+        }
+      }
+      if (body.scheduled_send_enabled !== undefined) {
+        const wantOn = Boolean(body.scheduled_send_enabled);
+        if (wantOn) {
+          const ackAt = getSetting("schedule_ack_at", "");
+          if (!ackAt && body.schedule_ack_confirm !== true) {
+            sendJson(res, 400, {
+              ok: false,
+              code: "SCHEDULE_ACK_REQUIRED",
+              error: "首次开启定时发送前必须先确认风险提示弹窗",
+              schedule: getScheduleStatusSummary(),
+            });
+            return true;
+          }
+          if (!ackAt && body.schedule_ack_confirm === true) {
+            setSetting("schedule_ack_at", new Date().toISOString());
+          }
+          setSetting("scheduled_send_enabled", "1");
+          startCooperationQueueScheduler();
+        } else {
+          setSetting("scheduled_send_enabled", "0");
+          pausedScheduledCount = pauseAllScheduledQueueItems();
+          broadcastSse("schedule_event", {
+            type: "master_disabled",
+            paused_count: pausedScheduledCount,
+            ts: new Date().toISOString(),
+          });
+        }
+      }
       if (body.quota_refresh_interval_min !== undefined) {
         const n = Number(body.quota_refresh_interval_min);
         const valid = [0, 1, 3, 5, 10].includes(n) ? n : 3;
@@ -1182,6 +1241,8 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         },
         ...(toolProfileResult ? { tool_profile: toolProfileResult.profile, reconnect_required: true } : {}),
         ...(mcpPortCheck ? { mcp_port_check: mcpPortCheck } : {}),
+        ...(pausedScheduledCount > 0 ? { paused_scheduled_count: pausedScheduledCount } : {}),
+        schedule: getScheduleStatusSummary(),
       });
       return true;
     }
@@ -1404,23 +1465,143 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     // Queue endpoints
     if (pathname === "/api/cooperation/queue" && req.method === "POST") {
       const body = await readJsonBody(req);
+      const rawScheduledAt = String(body.scheduled_at || "").trim();
+      const isScheduled = Boolean(rawScheduledAt);
+
+      if (isScheduled) {
+        const schedStatus = getScheduleStatusSummary();
+        if (!schedStatus.enabled) {
+          sendJson(res, 400, {
+            ok: false,
+            code: schedStatus.acknowledged ? "SCHEDULE_DISABLED" : "SCHEDULE_ACK_REQUIRED",
+            error: schedStatus.acknowledged ? "定时发送总开关已关闭，请先开启后再定时" : "首次使用定时发送前，请先确认风险提示弹窗",
+            schedule: schedStatus,
+          });
+          return true;
+        }
+        const targetMs = Date.parse(rawScheduledAt);
+        if (!Number.isFinite(targetMs)) {
+          sendJson(res, 400, { ok: false, error: "定时发送时间格式无效" });
+          return true;
+        }
+        if (schedStatus.today_count >= schedStatus.daily_limit && body.confirm_over_limit !== true) {
+          sendJson(res, 409, {
+            ok: false,
+            code: "DAILY_LIMIT_EXCEEDED",
+            error: `今日定时发送已达上限（${schedStatus.today_count}/${schedStatus.daily_limit}），确认后才可继续添加`,
+            schedule: schedStatus,
+          });
+          return true;
+        }
+        body.scheduled_at = new Date(targetMs).toISOString();
+        body.schedule_status = "scheduled";
+        body.status = "pending";
+        body.skip_auto_deliver = true;
+      }
+
       // Unified forward channel: queue tasks follow the same default channel
       // (research_default_target) as research delegation; explicit target wins.
-      const forwardOn = isQueueAutoForwardOn(getSetting)
+      const forwardOn = !isScheduled && isQueueAutoForwardOn(getSetting)
         && process.env.GC_DISABLE_AUTO_DELIVER !== "1"
         && !body.skip_auto_deliver && !body.is_paused;
       const resolved = resolveQueueForwardChannel({ explicit: body.target_channel || "", getSetting });
-      if (forwardOn && !body.target_channel) body.target_channel = resolved.channel;
+      if ((forwardOn || isScheduled) && !body.target_channel) body.target_channel = resolved.channel;
       if (forwardOn && resolved.fallback) body.target_channel = resolved.channel;
       const item = addQueueItem(body);
-      const autoDeliverOn = forwardOn && resolved.channel === "app" && !item.is_paused && !hasTargetedExistingSession(item);
+      const autoDeliverOn = !isScheduled && forwardOn && resolved.channel === "app" && !item.is_paused && !hasTargetedExistingSession(item);
       if (autoDeliverOn) {
         const t = setTimeout(() => {
           runGeminiAutoDelivery(item.id, { manualRetry: false, deferCount: 0 }).catch(() => {});
         }, 120);
         if (typeof t.unref === "function") t.unref();
       }
-      sendJson(res, 200, { ok: true, item, auto_delivery_scheduled: Boolean(autoDeliverOn), forward_channel: forwardOn ? resolved.channel : "", forward_fallback: resolved.fallback || "" });
+      sendJson(res, 200, {
+        ok: true,
+        item,
+        auto_delivery_scheduled: Boolean(autoDeliverOn),
+        forward_channel: forwardOn ? resolved.channel : "",
+        forward_fallback: resolved.fallback || "",
+        ...(isScheduled ? { schedule: getScheduleStatusSummary() } : {}),
+      });
+      return true;
+    }
+
+    const scheduleActionMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/schedule-action$/);
+    if (scheduleActionMatch && req.method === "POST") {
+      const qId = decodeURIComponent(scheduleActionMatch[1]);
+      const existing = getQueueItemById(qId);
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: "Queue item not found" });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const action = String(body.action || "").trim().toLowerCase();
+
+      if (action === "reschedule") {
+        const rawNext = String(body.scheduled_at || "").trim();
+        const nextMs = Date.parse(rawNext);
+        if (!Number.isFinite(nextMs)) {
+          sendJson(res, 400, { ok: false, error: "新的定时时间格式无效" });
+          return true;
+        }
+        const updated = updateQueueItem(qId, {
+          scheduled_at: new Date(nextMs).toISOString(),
+          schedule_status: "scheduled",
+          status: "pending",
+          is_paused: false,
+          failure_reason: "",
+          updated_by: "User",
+        });
+        sendJson(res, 200, { ok: true, action, item: updated, schedule: getScheduleStatusSummary() });
+        return true;
+      }
+
+      if (action === "pause") {
+        const updated = updateQueueItem(qId, { is_paused: true, updated_by: "User" });
+        sendJson(res, 200, { ok: true, action, item: updated });
+        return true;
+      }
+
+      if (action === "resume") {
+        const schedStatus = getScheduleStatusSummary();
+        if (!schedStatus.enabled) {
+          sendJson(res, 400, { ok: false, code: "SCHEDULE_DISABLED", error: "定时发送总开关已关闭，请先开启后再恢复" });
+          return true;
+        }
+        const targetMs = Date.parse(String(existing.scheduled_at || ""));
+        if (Number.isFinite(targetMs) && (Date.now() - targetMs > LATE_EXPIRE_WINDOW_MS)) {
+          sendJson(res, 400, { ok: false, code: "SCHEDULE_EXPIRED", error: "原定时间已超过 2 小时，请直接改期后再恢复" });
+          return true;
+        }
+        const updated = updateQueueItem(qId, {
+          is_paused: false,
+          status: "pending",
+          schedule_status: "scheduled",
+          updated_by: "User",
+        });
+        sendJson(res, 200, { ok: true, action, item: updated });
+        return true;
+      }
+
+      if (action === "cancel") {
+        const updated = updateQueueItem(qId, {
+          status: "done",
+          schedule_status: "cancelled",
+          is_paused: false,
+          updated_by: "User",
+        });
+        sendJson(res, 200, { ok: true, action, item: updated, schedule: getScheduleStatusSummary() });
+        return true;
+      }
+
+      if (action === "retry") {
+        const scheduler = startCooperationQueueScheduler();
+        const result = await scheduler.retryItemManually(qId);
+        sendJson(res, result.ok ? 200 : 200, { ...result, item: getQueueItemById(qId) });
+        return true;
+      }
+
+      sendJson(res, 400, { ok: false, error: `Unsupported schedule action: ${action}` });
       return true;
     }
 

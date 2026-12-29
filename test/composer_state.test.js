@@ -458,6 +458,23 @@ const KNOWN_MENTIONS = [
     assert.equal(h.value, "第二句新内容", "late final must never overwrite or append to new input");
     assert.equal(h.draft, "第二句新内容");
   }
+
+  // Timing D: Trash/Cancel during recording restores pre-recording text and rejects late events
+  {
+    const vc = createVoiceComposerController();
+    const { sessionId } = vc.beginSession({ currentValue: "已有草稿 ", selectionStart: 5, selectionEnd: 5 });
+    vc.onState("listening", { sessionId });
+    const p1 = vc.onPartial("临时口述内容", { sessionId, resultIndex: 0 });
+    assert.equal(p1.value, "已有草稿 临时口述内容");
+    const cancelled = vc.cancelSession();
+    assert.equal(cancelled.shouldStopNative, true);
+    assert.equal(cancelled.restored, true);
+    assert.equal(cancelled.value, "已有草稿 ");
+    assert.equal(cancelled.caret, 5);
+    assert.equal(vc.onPartial("取消后晚到词", { sessionId }).applied, false);
+    assert.equal(vc.onFinal("取消后晚到终态", { sessionId }).applied, false);
+    assert.equal(vc.onFinal("取消后无ID终态").applied, false);
+  }
 }
 
 // =========================================================================

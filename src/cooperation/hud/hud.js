@@ -1,5 +1,6 @@
 (() => {
   const DRAFT_LS_PREFIX = "gemini_cooperation_draft_v1_";
+  const HANDOFF_CAPSULE_LS_KEY = "gc_handoff_capsule_v1";
   const QUICK_CMDS_KEY = "gemini_cooperation_quick_cmds_v1";
 
   let activeWorkspace = { active_workspace: null, label: "", git_branch: null, is_git_repo: false, dirty_count: 0, recent_workspaces: [], project_folders: [] };
@@ -248,8 +249,209 @@
     }
   }
 
-  // ===== 2. CONTEXT CHIPS, @FILE AUTOCOMPLETE, DRAFT & HISTORY =====
+  // ===== 2. CONTEXT CHIPS, UNIFIED HANDOFF CAPSULE, @FILE AUTOCOMPLETE, DRAFT & HISTORY =====
   let previewingChipId = "";
+  let handoffRawEditMode = false;
+
+  function persistHandoffCapsule() {
+    try {
+      const cap = attachedChips.find((x) => x.kind === "session_handoff");
+      if (cap && cap.status === "ready") {
+        localStorage.setItem(HANDOFF_CAPSULE_LS_KEY, JSON.stringify(cap));
+      } else {
+        localStorage.removeItem(HANDOFF_CAPSULE_LS_KEY);
+      }
+    } catch {}
+  }
+
+  function restorePersistedHandoffCapsule() {
+    try {
+      const raw = localStorage.getItem(HANDOFF_CAPSULE_LS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.kind === "session_handoff" && parsed.text) {
+        attachedChips = attachedChips.filter((x) => x.kind !== "session_handoff");
+        attachedChips.unshift(parsed);
+      }
+    } catch {}
+  }
+  restorePersistedHandoffCapsule();
+
+  function getHandoffCapsule() {
+    return attachedChips.find((x) => x.kind === "session_handoff") || null;
+  }
+
+  function setHandoffCapsule(capsule, { autoExpand = false } = {}) {
+    if (!capsule) return null;
+    attachedChips = attachedChips.filter((x) => x.kind !== "session_handoff");
+    const id = capsule.id || ("handoff_" + Date.now().toString(36));
+    const entry = { ...capsule, id, kind: "session_handoff" };
+    attachedChips.unshift(entry);
+    if (autoExpand) {
+      previewingChipId = entry.id;
+      handoffRawEditMode = false;
+    }
+    persistHandoffCapsule();
+    renderAttachedChips();
+    scheduleDraftSave();
+    return entry;
+  }
+
+  function updateHandoffCapsule(patch = {}, { autoExpand = false } = {}) {
+    const cur = getHandoffCapsule();
+    if (!cur) return null;
+    const helper = window.__gcHandoffCapsule;
+    const updated = helper?.updateHandoffCapsuleContent
+      ? helper.updateHandoffCapsuleContent(cur, patch)
+      : { ...cur, ...patch };
+    return setHandoffCapsule(updated, { autoExpand });
+  }
+
+  function removeHandoffCapsule() {
+    const cur = getHandoffCapsule();
+    if (!cur) return;
+    if (previewingChipId === cur.id) previewingChipId = "";
+    attachedChips = attachedChips.filter((x) => x.kind !== "session_handoff");
+    persistHandoffCapsule();
+    renderAttachedChips();
+    scheduleDraftSave();
+  }
+
+  function renderHandoffCapsulePreview(box, chip) {
+    const helper = window.__gcHandoffCapsule;
+    const fields = helper?.STRUCTURED_FIELDS || [
+      { key: "goal", label: "目标", placeholder: "" },
+      { key: "completed", label: "已完成", placeholder: "" },
+      { key: "in_progress", label: "进行中", placeholder: "" },
+      { key: "key_files_decisions", label: "关键文件与决策", placeholder: "" },
+      { key: "errors", label: "报错", placeholder: "" },
+      { key: "next_steps", label: "下一步", placeholder: "" },
+    ];
+    const st = chip.status || "ready";
+    const statusLabel = st === "summarizing" ? "总结中…" : st === "failed" ? "总结失败" : "已回显 · 可编辑";
+    const statusCls = st === "summarizing" ? "is-summarizing" : st === "failed" ? "is-failed" : "is-ready";
+    const sourceBadge = chip.source_badge || (chip.source_type === "fresh_summary" ? "本地新鲜总结" : chip.source_type === "live_summary" ? "现总结" : "现有记录拼装");
+    const quotaHint = chip.source_quota_hint || (chip.source_type === "live_summary" ? "已花 1 轮" : "0 额度");
+
+    let bodyHtml = "";
+    if (st === "summarizing") {
+      bodyHtml =
+        '<div class="handoff-state-box is-summarizing">' +
+          '<div class="handoff-state-title">⏳ ' + esc(chip.progress_text || ("正在向「" + (chip.title || "旧会话") + "」发送结构化总结命令，等待回显…")) + '</div>' +
+          '<div class="card-meta">完成后将自动回显到此胶囊，可预览编辑再发送（你输入框里的内容已保留）。</div>' +
+          '<div class="handoff-state-actions">' +
+            '<button type="button" class="btn xs" data-hc-fallback-assemble>改用现有记录拼装（0 额度）</button>' +
+            '<button type="button" class="btn xs ghost" data-hc-cancel-summarize>取消</button>' +
+          '</div>' +
+        '</div>';
+    } else if (st === "failed") {
+      bodyHtml =
+        '<div class="handoff-state-box is-failed">' +
+          '<div class="handoff-state-title">⚠ ' + esc(chip.error || "现总结未成功，请重试或改用本地记录拼装") + '</div>' +
+          '<div class="card-meta">你在输入框中填写的内容未丢失，可重试现总结或一键改用现有记录拼装。</div>' +
+          '<div class="handoff-state-actions">' +
+            '<button type="button" class="btn xs primary" data-hc-retry-summarize>重试现总结</button>' +
+            '<button type="button" class="btn xs" data-hc-fallback-assemble>改用现有记录拼装（0 额度）</button>' +
+          '</div>' +
+        '</div>';
+    } else if (handoffRawEditMode) {
+      bodyHtml =
+        '<div class="handoff-raw-wrap">' +
+          '<textarea class="handoff-raw-textarea" data-hc-raw-text rows="8" aria-label="续接胶囊完整文本">' + esc(chip.text || "") + '</textarea>' +
+          '<div class="card-meta" style="margin-top:4px;">发送时将把上述完整内容附带在消息前（随目标会话切换一并携带）。</div>' +
+        '</div>';
+    } else {
+      const s = chip.structured || {};
+      bodyHtml =
+        '<div class="handoff-fields-grid">' +
+          fields.map((f) => (
+            '<label class="handoff-field-row">' +
+              '<span class="handoff-field-label">' + esc(f.label) + '</span>' +
+              '<textarea class="handoff-field-input" rows="2" data-hc-field="' + esc(f.key) + '" placeholder="' + esc(f.placeholder || "") + '">' + esc(s[f.key] || "") + '</textarea>' +
+            '</label>'
+          )).join("") +
+        '</div>' +
+        '<div class="card-meta" style="margin-top:6px;">发送时将附带完整结构化正文（而非仅标题标签）；切换新会话或其他会话时自动携带。</div>';
+    }
+
+    box.style.display = "block";
+    box.innerHTML =
+      '<div class="chip-preview-head handoff-preview-head">' +
+        '<div class="handoff-preview-title-wrap">' +
+          '<span class="chip-preview-title">续接：' + esc(chip.title || chip.label || "历史会话") + '</span>' +
+          '<span class="handoff-meta-pill">' + esc(sourceBadge + " · " + quotaHint) + '</span>' +
+          '<span class="handoff-status-pill ' + statusCls + '">' + esc(statusLabel) + '</span>' +
+        '</div>' +
+        '<div class="chip-preview-actions">' +
+          (st === "ready" ? '<button type="button" class="btn xs" data-hc-toggle-raw>' + (handoffRawEditMode ? "结构化视图" : "全文预览") + '</button>' : '') +
+          (st === "ready" ? '<button type="button" class="btn xs primary" data-hc-carry-new title="保持携带此续接胶囊并切换到新建独立会话">带去新会话</button>' : '') +
+          '<button type="button" class="btn xs" data-chip-preview-close>收起</button>' +
+          '<button type="button" class="btn xs danger" data-chip-preview-rm>移除</button>' +
+        '</div>' +
+      '</div>' +
+      bodyHtml;
+
+    box.querySelector("[data-chip-preview-close]")?.addEventListener("click", () => {
+      previewingChipId = "";
+      renderAttachedChips();
+    });
+    box.querySelector("[data-chip-preview-rm]")?.addEventListener("click", () => {
+      window.__cancelUnifiedHandoffSummarize?.();
+      removeHandoffCapsule();
+    });
+    box.querySelector("[data-hc-toggle-raw]")?.addEventListener("click", () => {
+      handoffRawEditMode = !handoffRawEditMode;
+      renderChipPreview();
+    });
+    box.querySelector("[data-hc-carry-new]")?.addEventListener("click", () => {
+      H().selectNewChatTarget?.({ toggle: false, focusInput: true, silent: true });
+      toast("✓ 已切到新会话并携带续接胶囊「" + (chip.title || "历史会话") + "」");
+    });
+    box.querySelector("[data-hc-retry-summarize]")?.addEventListener("click", () => {
+      window.__retryUnifiedHandoffSummarize?.(chip);
+    });
+    box.querySelector("[data-hc-fallback-assemble]")?.addEventListener("click", () => {
+      window.__fallbackUnifiedHandoffAssemble?.(chip);
+    });
+    box.querySelector("[data-hc-cancel-summarize]")?.addEventListener("click", () => {
+      window.__cancelUnifiedHandoffSummarize?.();
+      removeHandoffCapsule();
+    });
+
+    box.querySelectorAll("[data-hc-field]").forEach((ta) => {
+      ta.addEventListener("input", () => {
+        const key = ta.getAttribute("data-hc-field");
+        if (!key) return;
+        const cur = getHandoffCapsule();
+        if (!cur) return;
+        const helper2 = window.__gcHandoffCapsule;
+        const nextStructured = { ...(cur.structured || {}), [key]: ta.value };
+        const updated = helper2?.updateHandoffCapsuleContent
+          ? helper2.updateHandoffCapsuleContent(cur, { structured: nextStructured })
+          : { ...cur, structured: nextStructured };
+        const idx = attachedChips.findIndex((x) => x.id === cur.id);
+        if (idx >= 0) attachedChips[idx] = updated;
+        persistHandoffCapsule();
+        scheduleDraftSave();
+      });
+    });
+
+    const rawTa = box.querySelector("[data-hc-raw-text]");
+    if (rawTa) {
+      rawTa.addEventListener("input", () => {
+        const cur = getHandoffCapsule();
+        if (!cur) return;
+        const helper2 = window.__gcHandoffCapsule;
+        const updated = helper2?.updateHandoffCapsuleContent
+          ? helper2.updateHandoffCapsuleContent(cur, { text: rawTa.value })
+          : { ...cur, text: rawTa.value };
+        const idx = attachedChips.findIndex((x) => x.id === cur.id);
+        if (idx >= 0) attachedChips[idx] = updated;
+        persistHandoffCapsule();
+        scheduleDraftSave();
+      });
+    }
+  }
 
   function renderChipPreview() {
     const box = document.getElementById("chipPreviewBox");
@@ -259,6 +461,10 @@
       previewingChipId = "";
       box.style.display = "none";
       box.innerHTML = "";
+      return;
+    }
+    if (chip.kind === "session_handoff") {
+      renderHandoffCapsulePreview(box, chip);
       return;
     }
     box.style.display = "block";
@@ -288,23 +494,39 @@
     const bar = document.getElementById("composerChipsBar");
     if (!bar) return;
     bar.innerHTML = attachedChips
-      .map(
-        (c) =>
+      .map((c) => {
+        if (c.kind === "session_handoff") {
+          const st = c.status || "ready";
+          const stTag = st === "summarizing"
+            ? " · 总结中…"
+            : st === "failed"
+              ? " · 失败"
+              : (c.source_badge ? (" · " + c.source_badge) : "");
+          const stCls = st === "summarizing" ? " is-summarizing" : st === "failed" ? " is-failed" : "";
+          return (
+            '<span class="ctx-attached-pill handoff' + stCls + (previewingChipId === c.id ? " active" : "") + '" title="' +
+              esc("点击展开预览/编辑结构化续接内容\n" + (c.text || c.progress_text || c.error || "").slice(0, 260)) +
+            '"><span class="ctx-pill-label" role="button" tabindex="0" data-preview-chip="' + esc(c.id) + '">' +
+              esc(c.label + stTag) +
+            '</span><button type="button" data-rm-chip="' + esc(c.id) + '" aria-label="移除续接胶囊">×</button></span>'
+          );
+        }
+        return (
           '<span class="ctx-attached-pill' +
           (c.kind === "project" ? " project" : "") +
-          (c.kind === "session_handoff" ? " handoff" : "") +
           (c.auto ? " auto" : "") +
           (previewingChipId === c.id ? " active" : "") +
           '" title="' +
-          esc((c.auto ? "自动附带（点击可预览，点 × 移除）\n" : "点击预览完整上下文\n") + c.text.slice(0, 260)) +
+          esc((c.auto ? "自动附带（点击可预览，点 × 移除）\n" : "点击预览完整上下文\n") + (c.text || "").slice(0, 260)) +
           '"><span class="ctx-pill-label" role="button" tabindex="0" data-preview-chip="' +
           esc(c.id) +
           '">' +
           esc((c.auto ? "自动 · " : "") + c.label) +
           '</span><button type="button" data-rm-chip="' +
           esc(c.id) +
-          '" aria-label="移除上下文">×</button></span>',
-      )
+          '" aria-label="移除上下文">×</button></span>'
+        );
+      })
       .join("");
     bar.querySelectorAll("[data-preview-chip]").forEach((el) => {
       const toggle = () => {
@@ -324,6 +546,9 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         const removed = attachedChips.find((x) => x.id === btn.dataset.rmChip);
+        if (removed?.kind === "session_handoff") {
+          window.__cancelUnifiedHandoffSummarize?.();
+        }
         if (removed?.auto && removed.kind) {
           const sk = removed.auto_session_key || autoTargetInfo().session_key || "";
           if (sk) dismissedAutoChips.add(sk + "::" + removed.kind);
@@ -331,6 +556,7 @@
         }
         if (previewingChipId === btn.dataset.rmChip) previewingChipId = "";
         attachedChips = attachedChips.filter((x) => x.id !== btn.dataset.rmChip);
+        persistHandoffCapsule();
         renderAttachedChips();
         scheduleDraftSave();
       };
@@ -339,6 +565,9 @@
   }
 
   function addAttachedChip(chip) {
+    if (chip?.kind === "session_handoff") {
+      return setHandoffCapsule(chip);
+    }
     const id = chip.id || "chip_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
     // Avoid duplicates for same kind+label
     attachedChips = attachedChips.filter((x) => !(x.kind === chip.kind && x.label === chip.label));
@@ -1454,10 +1683,26 @@
 
   window.__COOPERATION_HUD__ = {
     addAttachedChip,
+    setHandoffCapsule,
+    updateHandoffCapsule,
+    getHandoffCapsule,
+    removeHandoffCapsule,
+    openHandoffCapsulePreview() {
+      const cap = getHandoffCapsule();
+      if (!cap) return;
+      previewingChipId = cap.id;
+      renderAttachedChips();
+    },
     composeFinalMessage(rawText) {
       const clean = String(rawText || "").trim();
-      if (!attachedChips.length) return clean;
-      const prefix = attachedChips.map((c) => c.text).filter(Boolean).join("\n\n");
+      const cap = getHandoffCapsule();
+      const others = attachedChips.filter((c) => c.kind !== "session_handoff").map((c) => c.text).filter(Boolean);
+      if (window.__gcHandoffCapsule?.composeMessageWithHandoffCapsule) {
+        return window.__gcHandoffCapsule.composeMessageWithHandoffCapsule(clean, cap, others);
+      }
+      const readyChips = attachedChips.filter((c) => c.kind !== "session_handoff" || (c.status || "ready") === "ready");
+      if (!readyChips.length) return clean;
+      const prefix = readyChips.map((c) => c.text).filter(Boolean).join("\n\n");
       return clean ? prefix + "\n\n" + clean : prefix;
     },
     async onPromptSubmitted(rawText, sessionKey) {
@@ -1471,6 +1716,8 @@
         } catch {}
       }
       attachedChips = [];
+      previewingChipId = "";
+      persistHandoffCapsule();
       renderAttachedChips();
       autoVerifyValue = "";
       newSessionAutoKey = "";

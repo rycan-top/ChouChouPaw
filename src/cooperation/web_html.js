@@ -4,6 +4,7 @@
 import { COOPERATION_STYLE } from "./web_html_style.js";
 import { renderCooperationBody } from "./web_html_body.js";
 import { COMPOSER_STATE_CLIENT_SCRIPT } from "./composer_state.js";
+import { HANDOFF_CAPSULE_CLIENT_SCRIPT } from "./handoff_capsule.js";
 import { CLIENT_SCRIPT_PART as CLIENT_CORE } from "./web_client_core.js";
 import { CLIENT_SCRIPT_PART as CLIENT_SEND } from "./web_client_send.js";
 import { CLIENT_SCRIPT_PART as CLIENT_SETTINGS } from "./web_client_settings.js";
@@ -45,6 +46,7 @@ ${renderCooperationBody()}
 <script src="/cooperation/vendor/html2canvas.min.js" onerror="window.__OFFLINE_CDN__=true"></script>
 <script>
 ${COMPOSER_STATE_CLIENT_SCRIPT}
+${HANDOFF_CAPSULE_CLIENT_SCRIPT}
 ${CLIENT_CORE}
 ${CLIENT_SEND}
 ${CLIENT_PROVIDERS}

@@ -352,7 +352,7 @@ try {
 
     const webSyncRes = await fetch(`http://127.0.0.1:${port}/api/cooperation/quota/web-sync`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "chrome-extension://demo-bridge-id" },
+      headers: { "Content-Type": "application/json", Origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" },
       body: JSON.stringify({
         gemini_app: {
           daily: { percent: 15, resetLabel: "03:00" },

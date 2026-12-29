@@ -607,6 +607,74 @@ const TOOL_CATEGORY_RULES = [
   },
 ];
 
+function unwrapZodType(schema) {
+  let cur = schema;
+  let required = true;
+  let desc = typeof cur?.description === "string" ? cur.description.trim() : "";
+  for (let depth = 0; depth < 8 && cur && typeof cur === "object"; depth += 1) {
+    const def = cur._def || {};
+    if (!desc && typeof def.description === "string") desc = def.description.trim();
+    const t = def.typeName;
+    if (t === "ZodOptional" || t === "ZodDefault") {
+      required = false;
+      cur = def.innerType;
+      continue;
+    }
+    if (t === "ZodNullable") {
+      cur = def.innerType;
+      continue;
+    }
+    if (t === "ZodEffects") {
+      cur = def.schema;
+      continue;
+    }
+    if (t === "ZodPipeline") {
+      cur = def.in;
+      continue;
+    }
+    break;
+  }
+  const def = cur?._def || {};
+  const t = def.typeName || "";
+  let typeLabel = "any";
+  if (t === "ZodString") typeLabel = "string";
+  else if (t === "ZodNumber") typeLabel = "number";
+  else if (t === "ZodBoolean") typeLabel = "boolean";
+  else if (t === "ZodArray") {
+    const inner = unwrapZodType(def.type);
+    typeLabel = `${inner.type}[]`;
+  } else if (t === "ZodObject") typeLabel = "object";
+  else if (t === "ZodRecord") typeLabel = "record";
+  else if (t === "ZodEnum" && Array.isArray(def.values)) {
+    typeLabel = def.values.slice(0, 6).map((v) => String(v)).join(" | ") + (def.values.length > 6 ? " | …" : "");
+  } else if (t === "ZodNativeEnum") typeLabel = "enum";
+  else if (t === "ZodLiteral") typeLabel = JSON.stringify(def.value);
+  else if (t === "ZodUnion" && Array.isArray(def.options)) {
+    typeLabel = [...new Set(def.options.map((o) => unwrapZodType(o).type))].slice(0, 4).join(" | ");
+  }
+  return { type: typeLabel, required, description: desc };
+}
+
+function extractToolParams(inputSchema) {
+  if (!inputSchema || typeof inputSchema !== "object") return [];
+  let shape = inputSchema.shape;
+  if (!shape && inputSchema._def) {
+    shape = typeof inputSchema._def.shape === "function" ? inputSchema._def.shape() : inputSchema._def.shape;
+  }
+  if (!shape || typeof shape !== "object") return [];
+  const params = [];
+  for (const [paramName, fieldSchema] of Object.entries(shape)) {
+    const meta = unwrapZodType(fieldSchema);
+    params.push({
+      name: paramName,
+      type: meta.type,
+      required: meta.required,
+      description: meta.description || "",
+    });
+  }
+  return params;
+}
+
 const toolCatalogCache = new Map();
 
 /**
@@ -632,6 +700,7 @@ export function getMcpToolCatalog(requestedProfile) {
       description: String(info?.description || "").trim(),
       groups: groups.length ? groups : ["all"],
       frozen_core: FROZEN_CODING_TOOLS.has(name),
+      params: extractToolParams(info?.inputSchema),
     });
   }
 

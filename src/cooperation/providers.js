@@ -4295,7 +4295,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     prevRecord: prevUnified,
     channelEnabled: defaultQuotaEngine.isChannelEnabled(pid, account?.id),
   });
-  defaultQuotaEngine.recordThrottleOutcome(pid, unifiedRecord);
+  defaultQuotaEngine.recordThrottleOutcome(pid, unifiedRecord, { accountId: account?.id });
   defaultQuotaEngine.putRecord(unifiedRecord);
   const hasFreshMetrics = (Array.isArray(safeResult.windows) && safeResult.windows.length > 0)
     || (safeResult.balance && safeResult.balance.amount !== null && safeResult.balance.amount !== undefined)
@@ -5061,6 +5061,23 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       // when ZCode itself is logged into the international (z.ai) region; never cross-pollinate CN data.
       const allowLocalZcode = pid !== "zai" || ((zcAuth.found || zcMeta?.installed) && resolvedRegion === "intl");
       if (allowLocalZcode) {
+      const zcodeUnofficialEnabled =
+        pid === "zai"
+          ? defaultQuotaEngine.isChannelEnabled("zcode", account?.id)
+          : defaultQuotaEngine.isChannelEnabled(pid, account?.id);
+      if (zcAuth.hasToken && !zcodeUnofficialEnabled) {
+        return finalize({
+          ...base,
+          plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+          accountLabel: resolvedLabel,
+          region: resolvedRegion,
+          source: "unofficial",
+          status: "disabled",
+          errorCode: "channel_disabled",
+          windows: [],
+          note: "非官方通道已关闭，未通过 ZCode 本机凭据发起网络请求；可开启非官方通道或配置官方 API Key。",
+        });
+      }
       if (zcAuth.hasToken) {
         const quotaUrl = `${zcAuth.baseUrl}/api/monitor/usage/quota/limit`;
         try {
@@ -5542,7 +5559,7 @@ export async function wakeupProvider5hWindow(provider, account, fetchImpl = fetc
             env: { ...process.env },
           });
           providerWakeupCooldown.set(lockKey, Date.now());
-          defaultQuotaEngine.clearThrottle(provider.id);
+          defaultQuotaEngine.clearThrottle(provider.id, account?.id);
           const snapshot = await fetchQuota(provider, account, fetchImpl, undefined, { force: true, reason: "wakeup" }).catch(() => null);
           const sec = ((Date.now() - startedMs) / 1000).toFixed(1);
           return {
@@ -5564,7 +5581,7 @@ export async function wakeupProvider5hWindow(provider, account, fetchImpl = fetc
       try {
         await sendMinimalApiWakeup(apiSpec, apiKey, provider?.baseUrl || "", fetchImpl);
         providerWakeupCooldown.set(lockKey, Date.now());
-        defaultQuotaEngine.clearThrottle(provider.id);
+        defaultQuotaEngine.clearThrottle(provider.id, account?.id);
         const snapshot = await fetchQuota(provider, account, fetchImpl, undefined, { force: true, reason: "wakeup" }).catch(() => null);
         const sec = ((Date.now() - startedMs) / 1000).toFixed(1);
         return {

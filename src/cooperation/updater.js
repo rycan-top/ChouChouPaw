@@ -186,10 +186,14 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
   const hot = _lastUpdateSnapshot.hot;
 
   const latestShellVer = String(app?.latest_version || "").replace(/^v/i, "").trim();
-  const shellFromApp = Boolean(app?.has_update) && Boolean(latestShellVer) && compareSemver(latestShellVer, runtime.shell_version) > 0;
+  const effectiveVer = runtime.effective_version || runtime.shell_version;
+  const shellBehind = Boolean(latestShellVer) && compareSemver(latestShellVer, runtime.shell_version) > 0;
+  const effectiveBehind = Boolean(latestShellVer) && compareSemver(latestShellVer, effectiveVer) > 0;
+  const shellFromApp = Boolean(app?.has_update || shellBehind) && effectiveBehind;
   const minShell = String(hot?.min_shell_version || "").replace(/^v/i, "").trim();
   const needsShellUpgrade = Boolean(hot?.needs_shell_upgrade) && Boolean(minShell) && compareSemver(minShell, runtime.shell_version) > 0;
   const hasShell = shellFromApp || needsShellUpgrade;
+  const hotAlreadyAtLatest = Boolean(!hasShell && (runtime.hot_active || runtime.hot_version) && shellBehind && !effectiveBehind);
 
   const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
   const hotBuild = String(hot?.latest_build || "").trim();
@@ -208,8 +212,10 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
     has_shell_update: hasShell,
     has_hot_update: hasHot,
     needs_shell_upgrade: needsShellUpgrade,
+    shell_behind: shellBehind,
+    hot_already_at_latest: hotAlreadyAtLatest,
     kind,
-    latest_version: hasShell
+    latest_version: (hasShell || hotAlreadyAtLatest)
       ? (latestShellVer || String(hot?.latest_version || "").replace(/^v/i, "").trim())
       : "",
     latest_build: hasHot ? hotBuild : "",
@@ -217,7 +223,9 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
       ? String(app?.message || hot?.message || "发现新版本")
       : hasHot
         ? String(hot?.message || "发现可用热更新")
-        : String(app?.message || hot?.message || ""),
+        : hotAlreadyAtLatest
+          ? `当前已通过热更新运行 v${effectiveVer}（原生安装包为 v${runtime.shell_version}，当前兼容）`
+          : String(app?.message || hot?.message || ""),
     checked_at: _lastUpdateSnapshot.updated_at || "",
   };
 }
@@ -328,27 +336,34 @@ export async function checkForUpdates({
       console.error("[updater] explicit appcast check failed:", lastError);
     }
   } else {
-    // Production default: race appcast.xml and GitHub Releases API in parallel so first check finishes in ~1-2s.
+    // Production default: prefer signed appcast.xml first so unsigned GitHub Releases API cannot win a race.
+    // Fall back to GitHub Releases API only when appcast.xml is unavailable, 404, or empty.
     try {
-      latest = await Promise.any([
-        fetchFromAppcast().then((r) => {
-          if (r.latest) return r.latest;
-          if (r.notPublished) notPublishedYet = true;
-          if (r.error && !lastError) lastError = r.error;
-          throw new Error(r.error || "no_appcast");
-        }),
-        fetchFromGitHubApi().then((r) => {
-          if (r.latest) return r.latest;
-          if (r.notPublished) notPublishedYet = true;
-          if (r.error && !lastError) lastError = r.error;
-          throw new Error(r.error || "no_github_release");
-        }),
-      ]);
-    } catch (aggErr) {
-      if (!lastError && !notPublishedYet) {
-        const first = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
-        lastError = formatFetchError(first);
+      const appcastRes = await fetchFromAppcast();
+      if (appcastRes.latest) {
+        latest = appcastRes.latest;
+      } else {
+        if (appcastRes.notPublished) notPublishedYet = true;
+        if (appcastRes.error) lastError = appcastRes.error;
       }
+    } catch (err) {
+      lastError = formatFetchError(err);
+    }
+    if (!latest) {
+      try {
+        const ghRes = await fetchFromGitHubApi();
+        if (ghRes.latest) {
+          latest = ghRes.latest;
+          notPublishedYet = false;
+        } else {
+          if (ghRes.notPublished) notPublishedYet = true;
+          if (ghRes.error && !lastError) lastError = ghRes.error;
+        }
+      } catch (err) {
+        if (!lastError) lastError = formatFetchError(err);
+      }
+    }
+    if (!latest && !notPublishedYet && lastError) {
       console.error("[updater] update check failed:", lastError);
     }
   }
@@ -371,11 +386,18 @@ export async function checkForUpdates({
   const runtime = getHotUpdateRuntimeInfo();
   const shellVersion = runtime.shell_version || currentVersion;
   const hotActive = runtime.hot_active;
-  // Shell update detection strictly compares remote release version against native .app shell_version.
-  // Even if a hot bundle already updated the JS/UI layer, a newer shell version MUST trigger has_update
-  // so the indicator dots and in-app replacement prompt stay strictly consistent with the shell version.
+  const hotVersion = runtime.hot_version || "";
+  const effectiveVersion = runtime.effective_version || shellVersion;
+  // Distinguish two channels cleanly:
+  // - shell_behind: native .app binary version < remote release version
+  // - effective_behind: active effective version (max(shell, active hot bundle)) < remote release version
+  // Only prompt (has_update=true) when the target release is genuinely newer than the active effective version.
+  // When hot bundle already delivers the target version (and min_shell_version is satisfied), suppress banner & dots
+  // so users never get stuck with a misleading "发现新版本" prompt after a hot update completes.
   const shellBehind = compareSemver(latest.version, shellVersion) > 0;
-  const hasUpdate = shellBehind;
+  const effectiveBehind = compareSemver(latest.version, effectiveVersion) > 0;
+  const hotAlreadyAtLatest = Boolean((hotActive || hotVersion) && shellBehind && !effectiveBehind);
+  const hasUpdate = effectiveBehind;
   const cleanedNotes = cleanReleaseNotes(latest.notes);
   // Release assets are macOS .dmg installers; on Windows/Linux the update
   // route is `git pull` + restart, so never hand out a .dmg download URL.
@@ -385,18 +407,26 @@ export async function checkForUpdates({
     platform: process.platform,
     current_version: shellVersion,
     shell_version: shellVersion,
+    effective_version: effectiveVersion,
+    hot_version: hotVersion,
     hot_active: hotActive,
     hot_build: runtime.hot_build,
     latest_version: latest.version,
     has_update: hasUpdate,
     shell_behind: shellBehind,
-    hot_already_at_latest: false,
-    status: hasUpdate ? "update_available" : "up_to_date",
+    hot_already_at_latest: hotAlreadyAtLatest,
+    status: hasUpdate
+      ? "update_available"
+      : hotAlreadyAtLatest
+        ? "up_to_date_via_hot"
+        : "up_to_date",
     message: hasUpdate
       ? dmgOnly
         ? `发现新版本 v${latest.version}（当前壳 v${shellVersion}）；Windows/Linux 请 git pull 后重启（.dmg 仅适用于 macOS）`
         : `发现新版本 v${latest.version}（当前壳 v${shellVersion}）`
-      : `当前已是最新版本（v${shellVersion}）`,
+      : hotAlreadyAtLatest
+        ? `当前已通过热更新运行 v${effectiveVersion}（原生安装包为 v${shellVersion}，当前兼容；可在设置按需升级安装包）`
+        : `当前已是最新版本（v${shellVersion}）`,
     ...(dmgOnly && hasUpdate
       ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "dmg-update" }
       : {}),
@@ -448,7 +478,7 @@ export function readDiskHotMeta(hotMetaPathOverride) {
 
 /**
  * @param {{ hotMetaPath?: string }} [options]
- * @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string, hot_sha256: string, bundled_build: string, effective_build: string }}
+ * @returns {{ current_version: string, shell_version: string, effective_version: string, hot_version: string, hot_active: boolean, hot_build: string, hot_sha256: string, bundled_build: string, effective_build: string }}
  */
 export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
   const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
@@ -457,6 +487,7 @@ export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
   const baseVersion = getCurrentAppVersion();
   const shellVersion = String(process.env.GEMINI_COOPERATION_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
   let currentVersion = baseVersion;
+  let hotVersion = "";
   let hotBuild = envHotBuild;
   let hotSha256 = "";
   let effectiveBuild = (hotActive && hotBuild) ? hotBuild : bundledBuild;
@@ -466,16 +497,27 @@ export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
   if (diskMeta) {
     const diskStaleVsBundled = Boolean(bundledBuild) && diskMeta.build < bundledBuild;
     if (!diskStaleVsBundled && (!effectiveBuild || diskMeta.build >= effectiveBuild)) {
-      if (diskMeta.version) currentVersion = diskMeta.version;
+      if (diskMeta.version) {
+        currentVersion = diskMeta.version;
+        hotVersion = diskMeta.version;
+      }
       hotBuild = diskMeta.build;
       hotSha256 = diskMeta.sha256 || "";
       effectiveBuild = diskMeta.build;
     }
   }
+  if (!hotVersion && hotActive && currentVersion) {
+    hotVersion = currentVersion;
+  }
+  const effectiveVersion = (hotVersion && compareSemver(hotVersion, shellVersion) > 0)
+    ? hotVersion
+    : shellVersion;
 
   return {
     current_version: currentVersion,
     shell_version: shellVersion,
+    effective_version: effectiveVersion,
+    hot_version: hotVersion,
     hot_active: hotActive,
     hot_build: hotBuild,
     hot_sha256: hotSha256,

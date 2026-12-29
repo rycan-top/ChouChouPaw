@@ -32,7 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var isPinnedOnTop = false
     var replyNotifyEnabled = true
     var replyNotifySkipFrontmost = true
-    var longSessionRemindEnabled = true
+    // Handoff is strictly manual-trigger only; automatic turn-based handoff reminders are disabled.
+    var longSessionRemindEnabled = false
     var longSessionTurnThreshold = 20
     var sessionTurnCounts: [String: Int] = [:]
     var sessionTurnUpdatedAt: [String: TimeInterval] = [:]
@@ -194,9 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if UserDefaults.standard.object(forKey: "replyNotifySkipFrontmost") != nil {
             replyNotifySkipFrontmost = UserDefaults.standard.bool(forKey: "replyNotifySkipFrontmost")
         }
-        if UserDefaults.standard.object(forKey: "longSessionRemindEnabled") != nil {
-            longSessionRemindEnabled = UserDefaults.standard.bool(forKey: "longSessionRemindEnabled")
-        }
+        // Automatic long-session handoff reminders are removed (handoff is manual-trigger only).
+        longSessionRemindEnabled = false
         let savedTurnThreshold = UserDefaults.standard.integer(forKey: "longSessionTurnThreshold")
         if savedTurnThreshold >= 5 && savedTurnThreshold <= 200 {
             longSessionTurnThreshold = savedTurnThreshold

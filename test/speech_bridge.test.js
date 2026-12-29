@@ -168,8 +168,12 @@ assert.ok(entitlementsSrc.includes("com.apple.security.device.audio-input"), "En
 assert.ok(BODY_HTML.includes('id="btnQueueVoice"'), "Composer renders microphone button");
 assert.ok(BODY_HTML.includes('id="queueVoiceInlineBar"'), "Composer renders inline footer voice bar replacing stop slot");
 assert.ok(BODY_HTML.includes('id="queueVoiceNotice"'), "Composer renders voice error notice banner");
-const footerBlock = BODY_HTML.match(/<div class="unified-composer-footer">([\s\S]*?)<\/div>\s*<\/div>/);
+const footerBlock = BODY_HTML.match(/<div class="unified-composer-footer">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/);
 assert.ok(footerBlock && footerBlock[1].includes('id="queueVoiceInlineBar"'), "Inline voice bar sits inside unified-composer-footer");
+assert.ok(
+  !/<div class="unified-composer-footer-left">[\s\S]*?id="queueVoiceInlineBar"[\s\S]*?<\/div>\s*<div class="unified-composer-footer-right">/.test(BODY_HTML),
+  "Inline voice bar must be a direct sibling inside unified-composer-footer so it replaces the entire toolbar row"
+);
 assert.ok(SEND_JS.includes("window.__gcSpeechBridgeEvent ="), "Unified native-to-web event handler exists");
 assert.ok(SEND_JS.includes("inputEl.setSelectionRange(caret, caret)"), "Caret moves to end of recognized text");
 assert.ok(SEND_JS.includes("连按两下 Fn") && SEND_JS.includes("Win+H"), "System dictation fallback shortcut hints exist");
@@ -199,10 +203,12 @@ assert.ok(SEND_JS.includes("isLikelyVoiceSegmentReset"), "Web voice handler guar
 assert.ok(SEND_JS.includes("gc_queue_draft_v1"), "Queue composer persists unsent draft across tab switches");
 assert.ok(SEND_JS.includes("pushVoiceWaveSample"), "Voice pill renders live audio waveform bars");
 assert.ok(SEND_JS.includes("syncVoiceWaveBarCount"), "Voice pill dynamically scales bar count to fill full width");
-assert.equal(SEND_JS.includes("data-voice-send"), false, "Voice UI must NOT include blue up-arrow send button");
-assert.equal(SEND_JS.includes("data-voice-discard"), false, "Voice UI only has Start and Stop (no trash/discard button)");
-assert.ok(SEND_JS.includes("data-voice-stop"), "Voice pill includes stop button");
+assert.equal(SEND_JS.includes("data-voice-send"), false, "Voice UI must NOT include up-arrow send button");
+assert.ok(SEND_JS.includes("data-voice-discard"), "Voice bar includes left trash/discard button");
+assert.ok(SEND_JS.includes("data-voice-stop"), "Voice bar includes right stop button");
+assert.ok(SEND_JS.includes("is-voice-recording"), "Voice recording toggles footer replacement state");
 const hudCssSrc = fs.readFileSync(path.join(rootDir, "src/cooperation/hud/hud.css"), "utf8");
+assert.ok(hudCssSrc.includes(".unified-composer-footer.is-voice-recording > .unified-composer-footer-left"), "hud.css hides footer left/right toolbars while recording");
 assert.ok(hudCssSrc.includes(':root[data-theme="light"] .queue-voice-inline-pill'), "hud.css styles dedicated light/white background voice pill");
 assert.ok(hudCssSrc.includes(':root[data-theme="dark"] .queue-voice-inline-pill'), "hud.css styles dedicated dark/black background voice pill");
 assert.ok(hudCssSrc.includes(".voice-pill-wave"), "hud.css styles live full-width waveform bars");

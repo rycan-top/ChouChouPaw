@@ -920,30 +920,340 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   let _selfHandoffPollTimer = null;
+  let _activeHandoffInspect = null; // { source, data }
 
-  async function attachSessionHandoffChip({ session_key = "", conv_id = "", title = "", silentToast = false } = {}) {
+  function cancelActiveHandoffSummarize() {
+    if (_selfHandoffPollTimer) {
+      clearInterval(_selfHandoffPollTimer);
+      _selfHandoffPollTimer = null;
+    }
+  }
+  window.__cancelUnifiedHandoffSummarize = cancelActiveHandoffSummarize;
+
+  async function fetchSessionHandoffData({ session_key = "", conv_id = "", title = "", mode = "auto" } = {}) {
     const qs = new URLSearchParams();
     if (session_key) qs.set("session_key", session_key);
     if (conv_id) qs.set("conv_id", conv_id);
     if (title) qs.set("title", title);
-    const res = await api("/api/cooperation/sessions/handoff?" + qs.toString());
-    if (!res?.ok || !res.text) {
-      if (!silentToast) toast("未能读取该会话的续接上下文");
-      return null;
-    }
-    window.__COOPERATION_HUD__?.addAttachedChip?.({
-      kind: "session_handoff",
-      label: res.label || ("续接：" + (title || "历史会话")),
-      text: res.text,
-    });
-    if (!silentToast) {
-      const modeHint = res.has_summary ? "Gemini 总结" : "本地记录";
-      toast("已挂载「" + (res.label || "续接上下文") + "」（" + modeHint + " · " + (res.elapsed_ms ?? 0) + "ms，点胶囊可预览）");
-    }
-    return res;
+    if (mode && mode !== "auto") qs.set("mode", mode);
+    return api("/api/cooperation/sessions/handoff?" + qs.toString());
   }
 
-  function collectHandoffCandidateSessions(qLow) {
+  function buildCapsuleFromServerData(res, overrideSourceType = "") {
+    const sourceType = overrideSourceType || res.source_type || "assembled_local";
+    const structured = sourceType === "assembled_local"
+      ? (res.assembled_structured || res.structured)
+      : res.structured;
+    const text = sourceType === "assembled_local"
+      ? (res.assembled_text || res.text)
+      : res.text;
+    if (window.__gcHandoffCapsule?.createHandoffCapsule) {
+      return window.__gcHandoffCapsule.createHandoffCapsule({
+        session_key: res.session_key || "",
+        conv_id: res.conv_id || "",
+        gemini_conv_id: res.gemini_conv_id || "",
+        title: res.title || "历史会话",
+        source_type: sourceType,
+        status: "ready",
+        freshness: res.freshness || "missing",
+        freshness_reason: res.freshness_reason || "",
+        freshness_label: res.freshness_label || "",
+        structured,
+        text,
+        summary_updated_at: res.summary_updated_at || "",
+      });
+    }
+    return {
+      kind: "session_handoff",
+      session_key: res.session_key || "",
+      conv_id: res.conv_id || "",
+      gemini_conv_id: res.gemini_conv_id || "",
+      title: res.title || "历史会话",
+      label: res.label || ("续接：" + (res.title || "历史会话")),
+      source_type: sourceType,
+      source_badge: res.source_badge || "现有记录拼装",
+      source_quota_hint: res.source_quota_hint || "0 额度",
+      status: "ready",
+      structured: structured || {},
+      text: text || "",
+    };
+  }
+
+  function closeHandoffPickerDialog() {
+    const dlg = document.getElementById("handoffPickerDialog");
+    if (dlg?.open) dlg.close();
+  }
+
+  function renderHandoffSourceChoiceStep(source, data) {
+    const dlg = document.getElementById("handoffPickerDialog");
+    const stepSel = document.getElementById("handoffPickerStepSelect");
+    const stepChoice = document.getElementById("handoffPickerStepChoice");
+    const body = document.getElementById("handoffChoiceBody");
+    if (!dlg || !stepSel || !stepChoice || !body) return;
+
+    stepSel.style.display = "none";
+    stepChoice.style.display = "block";
+
+    const freshnessTitle = data.freshness === "stale" ? "本地总结已过期" : "本地暂无总结";
+    const freshnessReason = data.freshness_label || (data.freshness === "stale" ? "该会话已有较新对话或总结时间较久" : "该会话尚未保存过结构化总结");
+    const previewBits = [];
+    if (data.has_summary) previewBits.push("已有旧总结");
+    if (data.prompt_count > 0) previewBits.push(data.prompt_count + " 条近期提问");
+    if (data.has_git) previewBits.push("当前工作区 Git 状态");
+
+    body.innerHTML =
+      '<div class="handoff-choice-banner">' +
+        '<div class="handoff-choice-source-title">来源会话：<strong>' + esc(data.title || source.title || "历史会话") + '</strong></div>' +
+        '<div class="handoff-choice-reason"><span class="handoff-status-pill is-warn">' + esc(freshnessTitle) + '</span> ' + esc(freshnessReason) + '</div>' +
+      '</div>' +
+      '<div class="handoff-choice-grid">' +
+        '<button type="button" class="handoff-choice-card is-primary" id="btnHandoffChooseLive">' +
+          '<div class="handoff-choice-card-head"><strong>现总结（推荐，结构化完整）</strong><span class="handoff-meta-pill">花 1 轮</span></div>' +
+          '<div class="card-meta">向旧会话发送结构化总结命令（目标 / 已完成 / 进行中 / 关键文件与决策 / 报错 / 下一步），完成后自动回显到队列胶囊，可预览编辑后再发新会话。</div>' +
+        '</button>' +
+        '<button type="button" class="handoff-choice-card" id="btnHandoffChooseAssemble">' +
+          '<div class="handoff-choice-card-head"><strong>用现有记录拼装（立即生成）</strong><span class="handoff-meta-pill">0 额度</span></div>' +
+          '<div class="card-meta">不向旧会话发消息，直接拼装本地记录' + (previewBits.length ? ('（' + esc(previewBits.join("、")) + '、HANDOFF.md）') : '（已有总结、备注、HANDOFF、近期提问与 Git 状态）') + '生成可编辑续接胶囊。</div>' +
+        '</button>' +
+      '</div>' +
+      '<div class="handoff-choice-foot">' +
+        '<button type="button" class="btn xs" id="btnHandoffBackToSelect">← 重选来源会话</button>' +
+      '</div>';
+
+    document.getElementById("btnHandoffBackToSelect")?.addEventListener("click", () => {
+      stepChoice.style.display = "none";
+      stepSel.style.display = "block";
+    });
+    document.getElementById("btnHandoffChooseAssemble")?.addEventListener("click", () => {
+      const cap = buildCapsuleFromServerData(data, "assembled_local");
+      closeHandoffPickerDialog();
+      window.__COOPERATION_HUD__?.setHandoffCapsule?.(cap, { autoExpand: true });
+      toast("✓ 已用现有记录拼装续接胶囊（0 额度，可展开编辑）");
+      document.getElementById("queueInput")?.focus();
+    });
+    document.getElementById("btnHandoffChooseLive")?.addEventListener("click", () => {
+      closeHandoffPickerDialog();
+      runStructuredLiveSummarize(source, data).catch((err) => {
+        toast("现总结启动失败：" + (err?.message || err));
+      });
+    });
+
+    if (!dlg.open) dlg.showModal();
+  }
+
+  async function inspectAndAttachHandoffSource(source = {}, { forceAssemble = false } = {}) {
+    try {
+      const data = await fetchSessionHandoffData({
+        session_key: source.session_key || "",
+        conv_id: source.conv_id || "",
+        title: source.title || "",
+        mode: forceAssemble ? "assemble" : "auto",
+      });
+      if (!data?.ok) {
+        toast("未能读取该会话的续接上下文");
+        return null;
+      }
+      _activeHandoffInspect = { source, data };
+
+      if (forceAssemble) {
+        const cap = buildCapsuleFromServerData(data, "assembled_local");
+        closeHandoffPickerDialog();
+        window.__COOPERATION_HUD__?.setHandoffCapsule?.(cap, { autoExpand: true });
+        toast("✓ 已改用现有记录拼装续接胶囊（0 额度）");
+        return cap;
+      }
+
+      if (data.freshness === "fresh") {
+        const cap = buildCapsuleFromServerData(data, "fresh_summary");
+        closeHandoffPickerDialog();
+        window.__COOPERATION_HUD__?.setHandoffCapsule?.(cap, { autoExpand: true });
+        toast("✓ 已复用「" + cap.title + "」本地新鲜总结（未发消息、不花额度）");
+        document.getElementById("queueInput")?.focus();
+        return cap;
+      }
+
+      // Missing or stale summary -> explicitly show freshness status and let user pick Live vs Assemble
+      renderHandoffSourceChoiceStep(source, data);
+      return data;
+    } catch (err) {
+      toast("加载会话续接信息失败：" + (err?.message || err));
+      return null;
+    }
+  }
+
+  async function runStructuredLiveSummarize(source = {}, handoffData = null) {
+    cancelActiveHandoffSummarize();
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+
+    const data = handoffData || await fetchSessionHandoffData({
+      session_key: source.session_key || "",
+      conv_id: source.conv_id || "",
+      title: source.title || "",
+    }).catch(() => null);
+
+    const srcKey = String(data?.session_key || source.session_key || "").trim();
+    const srcConvId = String(data?.conv_id || source.conv_id || "").trim();
+    const srcGeminiConvId = String(data?.gemini_conv_id || source.gemini_conv_id || "").trim();
+    const safeTitle = String(data?.title || source.title || srcKey || "历史会话").trim();
+    const prevSummary = String(data?.summary || "").trim();
+    const prevSummaryUpdatedAt = String(data?.summary_updated_at || "").trim();
+
+    const summarizePrompt = data?.summarize_prompt || (window.__gcHandoffCapsule?.buildStructuredSummarizePrompt
+      ? window.__gcHandoffCapsule.buildStructuredSummarizePrompt({ title: safeTitle, session_key: srcKey, gemini_conv_id: srcGeminiConvId })
+      : "请按目标、已完成、进行中、关键文件与决策、报错、下一步生成结构化总结。");
+
+    // Put visible "总结中" capsule above queue WITHOUT touching queueInput!
+    const summarizingCap = window.__gcHandoffCapsule?.createHandoffCapsule
+      ? window.__gcHandoffCapsule.createHandoffCapsule({
+          session_key: srcKey,
+          conv_id: srcConvId,
+          gemini_conv_id: srcGeminiConvId,
+          title: safeTitle,
+          source_type: "live_summary",
+          status: "summarizing",
+          freshness: data?.freshness || "missing",
+          freshness_label: data?.freshness_label || "",
+          progress_text: "正在向「" + safeTitle + "」发送结构化总结命令，等待回显…",
+        })
+      : { kind: "session_handoff", session_key: srcKey, conv_id: srcConvId, gemini_conv_id: srcGeminiConvId, title: safeTitle, label: "续接：" + safeTitle, source_type: "live_summary", status: "summarizing", text: "" };
+    window.__COOPERATION_HUD__?.setHandoffCapsule?.(summarizingCap, { autoExpand: true });
+
+    const markFailed = (reason) => {
+      cancelActiveHandoffSummarize();
+      window.__COOPERATION_HUD__?.updateHandoffCapsule?.({
+        status: "failed",
+        error: reason || "向旧会话发送结构化总结命令失败",
+      }, { autoExpand: true });
+      toast("⚠ 现总结失败（用户输入已保留），可重试或改用现有记录拼装");
+    };
+
+    // Send structured summarize command to the source session (Web or Gemini.app)
+    let sendOk = false;
+    try {
+      const isWebSource = srcKey.startsWith("web:");
+      if (isWebSource) {
+        const webTargetId = srcGeminiConvId || srcKey.slice(4);
+        const webRes = await api("/api/cooperation/research/jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            title: "结构化续接总结：" + safeTitle.slice(0, 32),
+            prompt: summarizePrompt,
+            target: "gemini_web",
+            target_url: webTargetId ? ("https://gemini.google.com/app/" + webTargetId) : "",
+            mode: "chat",
+            wait_for_claim: true,
+            claim_timeout_ms: 12000,
+          }),
+        });
+        sendOk = Boolean(webRes?.ok);
+        if (!sendOk) {
+          markFailed(webRes?.error || "网页版扩展未连接或发送总结命令失败");
+          return;
+        }
+      } else {
+        const sendRes = await sendPayloadToGemini({
+          text: summarizePrompt,
+          auto_send: true,
+          targetSessionKey: srcKey,
+          targetSessionTitle: safeTitle,
+          targetConvId: srcGeminiConvId,
+          checkBusyAfterSwitch: false,
+          silentBackground: true,
+        });
+        sendOk = Boolean(sendRes?.pasted);
+        if (!sendOk) {
+          markFailed(sendRes?.hint || "未能将总结命令发到旧会话（请确认 Gemini.app 已打开或改用现有记录拼装）");
+          return;
+        }
+      }
+    } catch (err) {
+      markFailed("发送总结命令异常：" + (err?.message || err));
+      return;
+    }
+
+    toast("⏳ 已向「" + safeTitle + "」发送结构化总结命令，完成后将自动回显到胶囊…");
+    const startedAt = Date.now();
+    let sawBusy = false;
+    let idleStreak = 0;
+
+    _selfHandoffPollTimer = setInterval(async () => {
+      try {
+        const hRes = await fetchSessionHandoffData({
+          session_key: srcKey,
+          conv_id: srcConvId || srcGeminiConvId,
+          title: safeTitle,
+        });
+        const newSummary = String(hRes?.summary || "").trim();
+        const newUpdatedAt = String(hRes?.summary_updated_at || "").trim();
+        const summaryUpdated = Boolean(newSummary) && (
+          newSummary !== prevSummary || (newUpdatedAt && newUpdatedAt !== prevSummaryUpdatedAt)
+        );
+        if (summaryUpdated) {
+          cancelActiveHandoffSummarize();
+          try { await loadState(); } catch {}
+          const parsedStruct = window.__gcHandoffCapsule?.parseStructuredSummary
+            ? window.__gcHandoffCapsule.parseStructuredSummary(newSummary)
+            : (hRes.structured || {});
+          const readyCap = window.__gcHandoffCapsule?.createHandoffCapsule
+            ? window.__gcHandoffCapsule.createHandoffCapsule({
+                session_key: srcKey,
+                conv_id: hRes.conv_id || srcConvId,
+                gemini_conv_id: hRes.gemini_conv_id || srcGeminiConvId,
+                title: safeTitle,
+                source_type: "live_summary",
+                status: "ready",
+                freshness: "fresh",
+                structured: parsedStruct,
+                summary_updated_at: newUpdatedAt,
+              })
+            : buildCapsuleFromServerData(hRes, "live_summary");
+          window.__COOPERATION_HUD__?.setHandoffCapsule?.(readyCap, { autoExpand: true });
+          toast("✓ 结构化总结已回显到续接胶囊！请预览确认后带去新会话发送");
+          return;
+        }
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= 4000) {
+          const busyInfo = await getDispatchBusyState({ includeSidebar: false }).catch(() => null);
+          if (busyInfo?.busy) {
+            sawBusy = true;
+            idleStreak = 0;
+          } else if (sawBusy || elapsed >= 18000) {
+            idleStreak += 1;
+            if (idleStreak >= 3 && elapsed >= 20000) {
+              markFailed("旧会话已完成回复，但未检测到 conv_organize 回写总结（可重试或改用现有记录拼装）");
+              return;
+            }
+          }
+        }
+        if (elapsed >= 55000) {
+          markFailed("等待结构化总结回显超时（可重试现总结或改用现有记录拼装）");
+        }
+      } catch {}
+    }, 1500);
+  }
+
+  window.__retryUnifiedHandoffSummarize = (chip) => {
+    if (!chip) return;
+    runStructuredLiveSummarize({
+      session_key: chip.session_key || "",
+      conv_id: chip.conv_id || "",
+      gemini_conv_id: chip.gemini_conv_id || "",
+      title: chip.title || "",
+    }).catch((err) => toast("重试失败：" + (err?.message || err)));
+  };
+
+  window.__fallbackUnifiedHandoffAssemble = (chip) => {
+    cancelActiveHandoffSummarize();
+    if (!chip) return;
+    inspectAndAttachHandoffSource({
+      session_key: chip.session_key || "",
+      conv_id: chip.conv_id || "",
+      gemini_conv_id: chip.gemini_conv_id || "",
+      title: chip.title || "",
+    }, { forceAssemble: true }).catch((err) => toast("本地拼装失败：" + (err?.message || err)));
+  };
+
+  function collectHandoffCandidateSessions(qLow = "") {
     const seenKeys = new Set();
     const seenTitles = new Set();
     const list = [];
@@ -953,170 +1263,133 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (c.session_key) convByKey.set(c.session_key, c);
     }
 
-    for (const s of [...openGeminiSessions.values()]) {
-      if (!s?.session_key || s.session_key === "sess_default") continue;
-      const t = String(s.session_title || "").trim();
-      if (!t || genericTitles.has(t)) continue;
-      const matchedConv = convByKey.get(s.session_key);
-      const summary = String(matchedConv?.summary || "").trim();
-      const hay = (t + " " + summary + " " + (matchedConv?.folder_name || "")).toLowerCase();
-      if (qLow && !hay.includes(qLow)) continue;
-      seenKeys.add(s.session_key);
+    const pushCandidate = ({ session_key, conv_id, gemini_conv_id, title, summary, summary_updated_at, latest_activity_at, folder_name, is_open, busy }) => {
+      const t = String(title || "").trim();
+      if (!t || genericTitles.has(t)) return;
+      if ((session_key && seenKeys.has(session_key)) || seenTitles.has(t.toLowerCase())) return;
+      const hay = (t + " " + (summary || "") + " " + (folder_name || "")).toLowerCase();
+      if (qLow && !hay.includes(qLow)) return;
+      if (session_key) seenKeys.add(session_key);
       seenTitles.add(t.toLowerCase());
+      const freshInfo = window.__gcHandoffCapsule?.evaluateHandoffSummaryFreshness
+        ? window.__gcHandoffCapsule.evaluateHandoffSummaryFreshness({
+            summary: summary || "",
+            summaryUpdatedAt: summary_updated_at || "",
+            latestActivityAt: latest_activity_at || "",
+          })
+        : { freshness: summary ? "fresh" : "missing" };
+      const kindLabel = freshInfo.freshness === "fresh"
+        ? "新鲜总结 · 0额度"
+        : freshInfo.freshness === "stale"
+          ? "总结已过期"
+          : (is_open ? (busy ? "已打开 · 回复中" : "已打开") : "历史会话");
       list.push({
         action: "session_handoff",
-        session_key: s.session_key,
-        conv_id: matchedConv?.id || s.gemini_conv_id || "",
+        session_key: session_key || "",
+        conv_id: conv_id || "",
+        gemini_conv_id: gemini_conv_id || "",
         title: t,
         label: "&" + t,
-        desc: summary ? summary.slice(0, 60) : (s.busy ? "当前打开 · 回复中" : "当前打开 · 本地 L1 秒出"),
-        kind: summary ? "⚡ 已有总结" : "已打开",
+        freshness: freshInfo.freshness,
+        desc: summary ? String(summary).replace(/\\s+/g, " ").slice(0, 68) : (folder_name ? ("目录：" + folder_name) : "点击选择「现总结」或「现有记录拼装」"),
+        kind: kindLabel,
+      });
+    };
+
+    for (const s of [...openGeminiSessions.values()]) {
+      if (!s?.session_key || s.session_key === "sess_default") continue;
+      const matchedConv = convByKey.get(s.session_key);
+      pushCandidate({
+        session_key: s.session_key,
+        conv_id: matchedConv?.id || "",
+        gemini_conv_id: matchedConv?.gemini_conv_id || s.gemini_conv_id || "",
+        title: s.session_title,
+        summary: matchedConv?.summary || "",
+        summary_updated_at: matchedConv?.summary_updated_at || (matchedConv?.summary ? matchedConv?.updated_at : ""),
+        latest_activity_at: matchedConv?.last_reply_at || matchedConv?.updated_at || "",
+        folder_name: matchedConv?.folder_name || "",
+        is_open: true,
+        busy: Boolean(s.busy),
       });
     }
 
     const convs = [...(state.conversations || [])].sort((a, b) =>
-      String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")),
+      String(b.last_reply_at || b.updated_at || b.created_at || "").localeCompare(String(a.last_reply_at || a.updated_at || a.created_at || "")),
     );
     for (const c of convs) {
-      const t = String(c.title || "").trim();
-      if (!t || genericTitles.has(t)) continue;
-      if ((c.session_key && seenKeys.has(c.session_key)) || seenTitles.has(t.toLowerCase())) continue;
-      const summary = String(c.summary || "").trim();
-      const hay = (t + " " + summary + " " + (c.folder_name || "") + " " + (c.tags || []).join(" ")).toLowerCase();
-      if (qLow && !hay.includes(qLow)) continue;
-      if (c.session_key) seenKeys.add(c.session_key);
-      seenTitles.add(t.toLowerCase());
-      list.push({
-        action: "session_handoff",
+      pushCandidate({
         session_key: c.session_key || "",
-        conv_id: c.id || c.gemini_conv_id || "",
-        title: t,
-        label: "&" + t,
-        desc: summary ? summary.slice(0, 60) : (c.folder_name ? ("目录：" + c.folder_name + " · 本地 L1 秒出") : "本地 L1 秒出（标题 + 提问 + git）"),
-        kind: summary ? "⚡ 已有总结" : "历史会话",
+        conv_id: c.id || "",
+        gemini_conv_id: c.gemini_conv_id || "",
+        title: c.title,
+        summary: c.summary || "",
+        summary_updated_at: c.summary_updated_at || (c.summary ? c.updated_at : ""),
+        latest_activity_at: c.last_reply_at || c.updated_at || "",
+        folder_name: c.folder_name || "",
+        is_open: false,
+        busy: false,
       });
-      if (list.length >= 16) break;
+      if (list.length >= 24) break;
     }
-    return list.slice(0, 16);
+    return list.slice(0, 24);
   }
 
-  window.__runGeminiSelfHandoffFlow = runGeminiSelfHandoffFlow;
-  async function runGeminiSelfHandoffFlow({ fallbackSessionKey = "", fallbackTitle = "" } = {}) {
-    if (_selfHandoffPollTimer) {
-      clearInterval(_selfHandoffPollTimer);
-      _selfHandoffPollTimer = null;
-    }
-    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-    // Determine source session: prefer explicit selected session, else active Gemini session, else banner fallback
-    let srcKey = "";
-    let srcTitle = "";
-    let srcConvId = "";
-    if (selectedQueueTarget.mode === "session" && selectedQueueTarget.session_key) {
-      srcKey = selectedQueueTarget.session_key;
-      srcTitle = selectedQueueTarget.session_title || "";
-      srcConvId = selectedQueueTarget.gemini_conv_id || "";
-    } else if (currentGeminiSession?.session_key && currentGeminiSession.session_key !== "sess_default") {
-      srcKey = currentGeminiSession.session_key;
-      srcTitle = currentGeminiSession.title || "";
-      srcConvId = currentGeminiSession.gemini_conv_id || "";
-    }
-    if (!srcKey && fallbackSessionKey && fallbackSessionKey !== "default" && fallbackSessionKey !== "sess_default") {
-      srcKey = fallbackSessionKey;
-    }
-    if (!srcTitle && fallbackTitle) {
-      srcTitle = fallbackTitle;
-    }
-    const meta = findConversationMetaForSession(srcKey, srcTitle);
-    if (meta) {
-      if (!srcKey && meta.session_key) srcKey = meta.session_key;
-      if (!srcTitle && meta.title) srcTitle = meta.title;
-      if (!srcConvId && meta.gemini_conv_id) srcConvId = meta.gemini_conv_id;
-    }
-    const genericTitles = new Set(["", "默认会话", "当前会话", "新会话", "Gemini", "Google Gemini"]);
-    if (!srcKey && genericTitles.has(srcTitle)) {
-      toast("请先切到要总结的旧会话，再执行 /handoff");
+  function renderHandoffPickerList(query = "") {
+    const listEl = document.getElementById("handoffPickerList");
+    if (!listEl) return;
+    const candidates = collectHandoffCandidateSessions(String(query || "").trim().toLowerCase());
+    if (!candidates.length) {
+      listEl.innerHTML = '<div class="empty" style="padding:18px;">未找到可续接的历史会话 · 请先在 Gemini 打开会话或点「同步会话」</div>';
       return;
     }
-
-    const prevSummary = String(meta?.summary || "").trim();
-    const safeTitle = srcTitle || srcKey;
-    const summarizePrompt = [
-      "请用不超过 200 字精炼总结我们当前会话，供新会话无缝续接（包含：目标、已完成、关键文件与决策、下一步待办）。",
-      "如果可用，请调用 conv_organize 工具把该总结写入本会话的 summary 字段（title: " + JSON.stringify(safeTitle) + (srcKey ? (", session_key: " + JSON.stringify(srcKey)) : "") + (srcConvId ? (", gemini_conv_id: " + JSON.stringify(srcConvId)) : "") + "）；完成后只需简短回复「已保存会话总结」。",
-    ].join("");
-
-    toast("⚡ 正在让当前 Gemini 总结本会话，完成后自动切到新会话并挂载…");
-    const sendRes = await sendPayloadToGemini({
-      text: summarizePrompt,
-      auto_send: true,
-      targetSessionKey: srcKey,
-      targetSessionTitle: safeTitle,
-      targetConvId: srcConvId,
-      checkBusyAfterSwitch: false,
-      silentBackground: true,
+    listEl.innerHTML = candidates.map((c, idx) => {
+      const fCls = c.freshness === "fresh" ? "is-ready" : c.freshness === "stale" ? "is-warn" : "";
+      return (
+        '<button type="button" class="handoff-picker-row" data-hp-idx="' + idx + '" role="option">' +
+          '<div class="handoff-picker-row-main">' +
+            '<div class="handoff-picker-row-title">' + esc(c.title) + '</div>' +
+            '<div class="card-meta handoff-picker-row-desc">' + esc(c.desc) + '</div>' +
+          '</div>' +
+          '<span class="handoff-status-pill ' + fCls + '">' + esc(c.kind) + '</span>' +
+        '</button>'
+      );
+    }).join("");
+    listEl.querySelectorAll("[data-hp-idx]").forEach((btn) => {
+      btn.onclick = () => {
+        const chosen = candidates[Number(btn.dataset.hpIdx)];
+        if (chosen) inspectAndAttachHandoffSource(chosen);
+      };
     });
-    if (!sendRes?.pasted) {
-      toast("发送总结指令未成功，已改用本地 L1 直接切新会话续接");
-      selectNewChatTarget({ toggle: false, focusInput: true, silent: true });
-      await attachSessionHandoffChip({ session_key: srcKey, conv_id: meta?.id || srcConvId, title: safeTitle });
-      return;
-    }
-
-    const startedAt = Date.now();
-    let sawBusy = false;
-    let idleStreak = 0;
-    const finishHandoff = async (usedGeminiSummary) => {
-      if (_selfHandoffPollTimer) {
-        clearInterval(_selfHandoffPollTimer);
-        _selfHandoffPollTimer = null;
-      }
-      try { await loadState(); } catch {}
-      selectNewChatTarget({ toggle: false, focusInput: true, silent: true });
-      const res = await attachSessionHandoffChip({
-        session_key: srcKey,
-        conv_id: meta?.id || srcConvId,
-        title: safeTitle,
-        silentToast: true,
-      });
-      if (res) {
-        toast(usedGeminiSummary
-          ? ("✓ Gemini 总结已保存！已自动切到新会话并挂载「" + res.label + "」")
-          : ("✓ 已自动切到新会话并挂载「" + res.label + "」（本地 L1 上下文）"));
-      }
-    };
-
-    _selfHandoffPollTimer = setInterval(async () => {
-      try {
-        const qs = new URLSearchParams();
-        if (srcKey) qs.set("session_key", srcKey);
-        if (meta?.id || srcConvId) qs.set("conv_id", meta?.id || srcConvId);
-        if (safeTitle) qs.set("title", safeTitle);
-        const hRes = await api("/api/cooperation/sessions/handoff?" + qs.toString());
-        const newSummary = String(hRes?.summary || "").trim();
-        if (newSummary && newSummary !== prevSummary) {
-          await finishHandoff(true);
-          return;
-        }
-        const elapsed = Date.now() - startedAt;
-        if (elapsed >= 4000) {
-          const busyInfo = await getDispatchBusyState({ includeSidebar: false });
-          if (busyInfo?.busy) {
-            sawBusy = true;
-            idleStreak = 0;
-          } else if (sawBusy || elapsed >= 14000) {
-            idleStreak += 1;
-            if (idleStreak >= 2) {
-              await finishHandoff(Boolean(newSummary));
-              return;
-            }
-          }
-        }
-        if (elapsed >= 45000) {
-          await finishHandoff(Boolean(newSummary));
-        }
-      } catch {}
-    }, 1500);
   }
+
+  function openUnifiedHandoffPicker({ preselectQuery = "" } = {}) {
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+    const dlg = document.getElementById("handoffPickerDialog");
+    const stepSel = document.getElementById("handoffPickerStepSelect");
+    const stepChoice = document.getElementById("handoffPickerStepChoice");
+    const searchEl = document.getElementById("handoffPickerSearch");
+    if (!dlg || !stepSel || !stepChoice) return;
+    stepChoice.style.display = "none";
+    stepSel.style.display = "block";
+    if (searchEl) {
+      searchEl.value = String(preselectQuery || "");
+    }
+    renderHandoffPickerList(preselectQuery);
+    if (!dlg.open) dlg.showModal();
+    setTimeout(() => searchEl?.focus(), 0);
+  }
+  window.__openUnifiedHandoffPicker = openUnifiedHandoffPicker;
+  window.__runGeminiSelfHandoffFlow = () => openUnifiedHandoffPicker();
+
+  document.getElementById("btnQueueHandoff")?.addEventListener("click", () => {
+    openUnifiedHandoffPicker();
+  });
+  document.getElementById("btnCloseHandoffPicker")?.addEventListener("click", () => {
+    closeHandoffPickerDialog();
+  });
+  document.getElementById("handoffPickerSearch")?.addEventListener("input", (e) => {
+    renderHandoffPickerList(e.currentTarget.value || "");
+  });
 
   function applyComposerCmdItem(item) {
     if (!item || !queueInputEl) return;
@@ -1135,9 +1408,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (item.action === "handoff_summarize") {
       queueInputEl.value = (before + after).trimStart();
       window.__gcSaveQueueDraft?.(queueInputEl.value);
-      runGeminiSelfHandoffFlow().catch((err) => {
-        toast("自动总结交接失败：" + (err?.message || err));
-      });
+      openUnifiedHandoffPicker();
       return;
     }
     if (item.action === "session_handoff") {
@@ -1147,9 +1418,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const pos = Math.min(before.length, cleaned.length);
       queueInputEl.setSelectionRange(pos, pos);
       queueInputEl.focus();
-      attachSessionHandoffChip({
+      inspectAndAttachHandoffSource({
         session_key: item.session_key || "",
         conv_id: item.conv_id || "",
+        gemini_conv_id: item.gemini_conv_id || "",
         title: item.title || "",
       }).catch((err) => {
         toast("加载历史会话上下文失败：" + (err?.message || err));
@@ -1371,7 +1643,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       for (const c of candidates) rawItems.push(c);
     } else if (trigger === "/") {
       const builtins = [
-        { action: "handoff_summarize", label: "/handoff", desc: "让当前 Gemini 总结本会话并自动切新会话挂载续接", kind: "交接" },
+        { action: "handoff_summarize", label: "/handoff", desc: "续接历史会话（统一入口：选来源会话生成可编辑续接胶囊）", kind: "续接" },
         { action: "new_chat", label: "/new", desc: "新建独立 Gemini 会话", kind: "指令" },
         { action: "clear_input", label: "/clear", desc: "清空当前输入框与附件", kind: "指令" },
       ];
@@ -1836,6 +2108,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   function updateSendButtonLabel() {
     const labelEl = document.getElementById("btnAddQueueLabel");
     if (!labelEl) return;
+    if (queueSendTimingMode === "scheduled") {
+      labelEl.textContent = "加入定时队列 · ↵";
+      return;
+    }
     if (queueSendChannel === "web") {
       labelEl.textContent = selectedQueueTarget.mode === "new" ? "新建网页会话并发送 · ↵" : "发到网页版 · ↵";
       return;
@@ -2320,8 +2596,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (/### PLAN\\.md/.test(text)) badges.push("PLAN");
     if (/### RESEARCH_NOTE\\.md/.test(text)) badges.push("调研笔记");
     if (/\\[项目上下文/.test(text)) badges.push("项目规则");
+    const handoffMatch = text.match(/\\[续接历史会话：([^\\]]+)\\]/);
+    if (handoffMatch) {
+      const hTitle = String(handoffMatch[1] || "").trim();
+      badges.push("续接：" + (hTitle.length > 14 ? hTitle.slice(0, 14) + "…" : hTitle));
+    }
 
     let cleaned = text
+      .replace(/^\\[续接历史会话：[^\\]]+\\][\\s\\S]*?(?:\\n\\n(?![-•])|$)/, "")
       .replace(/### File: \`[^\`]+\`[^\\n]*\\n(\`{3,})[^\\n]*\\n[\\s\\S]*?\\1\\n*/g, "")
       .replace(/参考文件(?:\\/目录)?：\`[^\`]+\`[^\\n]*\\n*/g, "")
       .replace(/\`\`\`diff\\n[\\s\\S]*?\`\`\`\\n*/g, "")
@@ -2364,12 +2646,269 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     } catch {}
   }
   function isQueueDoneItem(x) {
+    if (x.scheduled_at && x.schedule_status) {
+      if (x.schedule_status === "sent" || x.schedule_status === "late_sent" || x.schedule_status === "cancelled") {
+        return true;
+      }
+      // scheduled, due, sending, failed, expired stay in 待发送 so countdown / failure reason / retry / reschedule are visible
+      return false;
+    }
     if (x.status === "done" || x.status === "sent") return true;
     // Historical / retried / dismissed Verify Gate failures belong in 已完成,
     // never cluttering 待发送; only an actively-blocked gate stays in 待发送 until unblocked.
     if (x.status === "failed" && x.verify_status !== "blocked") return true;
     return false;
   }
+
+  // ===== STAGE 2: ONE-SHOT SCHEDULED SEND HELPERS & DIALOGS =====
+  const SCHEDULE_STATUS_META = {
+    scheduled: { label: "待定时", cls: "is-scheduled" },
+    due: { label: "待定时", cls: "is-scheduled" },
+    sending: { label: "发送中", cls: "is-sending" },
+    sent: { label: "已发送", cls: "is-sent" },
+    late_sent: { label: "迟发", cls: "is-late" },
+    expired: { label: "已作废", cls: "is-expired" },
+    cancelled: { label: "已取消", cls: "is-cancelled" },
+    failed: { label: "失败", cls: "is-failed" },
+  };
+  let queueSendTimingMode = "now"; // "now" | "scheduled"
+  let latestScheduleSummary = { enabled: false, acknowledged: false, daily_limit: 10, today_count: 0 };
+
+  function toLocalDatetimeInputValue(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    if (!Number.isFinite(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return (
+      d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes())
+    );
+  }
+
+  function computeQuickScheduleDate(preset) {
+    const now = new Date();
+    if (preset === "1h") {
+      return new Date(now.getTime() + 60 * 60 * 1000);
+    }
+    if (preset === "tomorrow_8am") {
+      const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 0, 0, 0);
+      return tom;
+    }
+    return new Date(now.getTime() + 60 * 60 * 1000);
+  }
+
+  function formatScheduledLocalDisplay(isoStr) {
+    const ms = Date.parse(String(isoStr || ""));
+    if (!Number.isFinite(ms)) return "";
+    const d = new Date(ms);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return "今天 " + hm;
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (d.getFullYear() === tom.getFullYear() && d.getMonth() === tom.getMonth() && d.getDate() === tom.getDate()) {
+      return "明天 " + hm;
+    }
+    return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+  }
+
+  function formatCountdownDisplay(isoStr, nowMs = Date.now()) {
+    const ms = Date.parse(String(isoStr || ""));
+    if (!Number.isFinite(ms)) return "";
+    const diff = ms - nowMs;
+    if (diff <= 0) {
+      const lateMin = Math.floor((-diff) / 60000);
+      if (lateMin < 1) return "即将发送";
+      if (lateMin < 60) return "已到点 " + lateMin + " 分钟";
+      return "已到点 " + (lateMin / 60).toFixed(1) + " 小时";
+    }
+    const totalSec = Math.ceil(diff / 1000);
+    if (totalSec < 60) return totalSec + " 秒后";
+    const totalMin = Math.ceil(diff / 60000);
+    if (totalMin < 60) return totalMin + " 分钟后";
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h < 24) return m > 0 ? (h + " 小时 " + m + " 分后") : (h + " 小时后");
+    const days = Math.floor(h / 24);
+    const remH = h % 24;
+    return remH > 0 ? (days + " 天 " + remH + " 小时后") : (days + " 天后");
+  }
+
+  function openScheduleWarningDialog() {
+    return new Promise((resolve) => {
+      const dlg = document.getElementById("scheduleWarningDialog");
+      const btnOk = document.getElementById("btnScheduleWarnConfirm");
+      const btnCancel = document.getElementById("btnScheduleWarnCancel");
+      if (!dlg || !btnOk || !btnCancel) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        if (dlg.open) dlg.close();
+        btnOk.onclick = null;
+        btnCancel.onclick = null;
+        dlg.oncancel = null;
+        resolve(Boolean(val));
+      };
+      btnOk.onclick = () => done(true);
+      btnCancel.onclick = () => done(false);
+      dlg.oncancel = (e) => {
+        e.preventDefault();
+        done(false);
+      };
+      if (!dlg.open) dlg.showModal();
+    });
+  }
+  window.__openScheduleWarningDialog = openScheduleWarningDialog;
+
+  async function refreshScheduleStatusSummary() {
+    try {
+      const res = await api("/api/cooperation/queue/schedule/status");
+      if (res?.ok) {
+        latestScheduleSummary = res;
+        updateQueueScheduleBarUi();
+      }
+    } catch {}
+  }
+  window.__refreshScheduleStatusSummary = refreshScheduleStatusSummary;
+
+  function updateQueueScheduleBarUi() {
+    const pickerRow = document.getElementById("queueSchedulePickerRow");
+    const limitHint = document.getElementById("queueScheduleLimitHint");
+    const btnNow = document.getElementById("btnScheduleModeNow");
+    const btnLater = document.getElementById("btnScheduleModeLater");
+    const input = document.getElementById("queueScheduleInput");
+    const isSched = queueSendTimingMode === "scheduled";
+    if (btnNow) {
+      btnNow.classList.toggle("active", !isSched);
+      btnNow.setAttribute("aria-checked", !isSched ? "true" : "false");
+    }
+    if (btnLater) {
+      btnLater.classList.toggle("active", isSched);
+      btnLater.setAttribute("aria-checked", isSched ? "true" : "false");
+    }
+    if (pickerRow) pickerRow.style.display = isSched ? "flex" : "none";
+    if (isSched && input && !input.value) {
+      input.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+    }
+    if (limitHint) {
+      if (isSched) {
+        const cnt = Number(latestScheduleSummary?.today_count || 0);
+        const lim = Number(latestScheduleSummary?.daily_limit || state?.settings?.scheduled_daily_limit || 10);
+        limitHint.textContent = "今日定时 " + cnt + "/" + lim;
+        limitHint.style.display = "inline";
+        limitHint.classList.toggle("is-warn", cnt >= lim);
+      } else {
+        limitHint.style.display = "none";
+      }
+    }
+    if (typeof applyQueueChannelUi === "function") applyQueueChannelUi();
+    if (typeof updateSendButtonLabel === "function") updateSendButtonLabel();
+  }
+
+  async function enableScheduledSendWithWarningIfNeeded() {
+    const settings = state?.settings || {};
+    if (settings.scheduled_send_enabled) return true;
+    const acked = Boolean(settings.schedule_ack_at || latestScheduleSummary?.acknowledged);
+    if (!acked) {
+      const confirmed = await openScheduleWarningDialog();
+      if (!confirmed) return false;
+    }
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ scheduled_send_enabled: true, schedule_ack_confirm: true }),
+      });
+      if (res?.settings) {
+        state.settings = res.settings;
+        if (typeof applyQueueAutomationSettingsUi === "function") {
+          applyQueueAutomationSettingsUi(res.settings);
+        }
+      }
+      if (res?.schedule) latestScheduleSummary = res.schedule;
+      toast("✓ 已开启队列单次定时发送");
+      return true;
+    } catch (err) {
+      toast("开启定时发送失败：" + (err?.message || err));
+      return false;
+    }
+  }
+  window.__enableScheduledSendWithWarningIfNeeded = enableScheduledSendWithWarningIfNeeded;
+
+  function openRescheduleDialog(item) {
+    const dlg = document.getElementById("scheduleRescheduleDialog");
+    const idEl = document.getElementById("rescheduleItemId");
+    const dtEl = document.getElementById("rescheduleDatetimeInput");
+    if (!dlg || !idEl || !dtEl || !item) return;
+    idEl.value = item.id;
+    const baseMs = Date.parse(String(item.scheduled_at || ""));
+    const defaultDate = Number.isFinite(baseMs) && baseMs > Date.now()
+      ? new Date(baseMs)
+      : computeQuickScheduleDate("1h");
+    dtEl.value = toLocalDatetimeInputValue(defaultDate);
+    if (!dlg.open) dlg.showModal();
+  }
+
+  document.getElementById("btnScheduleModeNow")?.addEventListener("click", () => {
+    queueSendTimingMode = "now";
+    updateQueueScheduleBarUi();
+  });
+  document.getElementById("btnScheduleModeLater")?.addEventListener("click", async () => {
+    const ok = await enableScheduledSendWithWarningIfNeeded();
+    if (!ok) {
+      queueSendTimingMode = "now";
+      updateQueueScheduleBarUi();
+      return;
+    }
+    queueSendTimingMode = "scheduled";
+    await refreshScheduleStatusSummary();
+    updateQueueScheduleBarUi();
+  });
+  document.getElementById("btnSchedQuick1h")?.addEventListener("click", () => {
+    const inp = document.getElementById("queueScheduleInput");
+    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+  });
+  document.getElementById("btnSchedQuickTom8")?.addEventListener("click", () => {
+    const inp = document.getElementById("queueScheduleInput");
+    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("tomorrow_8am"));
+  });
+  document.getElementById("btnReschedQuick1h")?.addEventListener("click", () => {
+    const inp = document.getElementById("rescheduleDatetimeInput");
+    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+  });
+  document.getElementById("btnReschedQuickTom8")?.addEventListener("click", () => {
+    const inp = document.getElementById("rescheduleDatetimeInput");
+    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("tomorrow_8am"));
+  });
+  document.getElementById("btnRescheduleCancel")?.addEventListener("click", () => {
+    const dlg = document.getElementById("scheduleRescheduleDialog");
+    if (dlg?.open) dlg.close();
+  });
+  document.getElementById("btnRescheduleSave")?.addEventListener("click", async () => {
+    const dlg = document.getElementById("scheduleRescheduleDialog");
+    const qId = document.getElementById("rescheduleItemId")?.value || "";
+    const rawVal = document.getElementById("rescheduleDatetimeInput")?.value || "";
+    const d = new Date(rawVal);
+    if (!qId || !rawVal || !Number.isFinite(d.getTime())) {
+      toast("请选择有效的日期和时间");
+      return;
+    }
+    try {
+      await api("/api/cooperation/queue/" + encodeURIComponent(qId) + "/schedule-action", {
+        method: "POST",
+        body: JSON.stringify({ action: "reschedule", scheduled_at: d.toISOString() }),
+      });
+      if (dlg?.open) dlg.close();
+      toast("✓ 已改期至 " + formatScheduledLocalDisplay(d.toISOString()));
+      await loadState();
+      refreshScheduleStatusSummary();
+    } catch (err) {
+      toast("改期失败：" + (err?.message || err));
+    }
+  });
 
   let lastWebSentAt = 0;
   function isWebQueueItem(item) {
@@ -2774,7 +3313,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       queueSubTab,
       collapseSig,
       waitSig,
-      items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.target_channel || "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.session_title || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
+      items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.target_channel || "") + "|" + (x.scheduled_at || "") + "|" + (x.schedule_status || "") + "|" + (x.failure_reason || "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.session_title || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
     const renderSig = [
       structSig,
@@ -2881,10 +3420,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     container.innerHTML = groups.map((g) => {
       const isCurrent = Boolean(currentGeminiSession.key && g.key === currentGeminiSession.key);
       const activeItems = g.items
-        .filter((x) => x.status !== "done" && x.status !== "sent")
+        .filter((x) => !isQueueDoneItem(x))
         .slice()
         .sort((a, b) => ((Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)) || (itemTimeMs(a) - itemTimeMs(b)) || String(a.id || "").localeCompare(String(b.id || "")));
-      const doneItems = g.items.filter((x) => x.status === "done" || x.status === "sent");
+      const doneItems = g.items.filter((x) => isQueueDoneItem(x));
       const pendingInGroup = activeItems.filter((x) => x.status === "pending").length;
       let pendingIdx = 0;
       let pausedBarrierHit = false;
@@ -2892,9 +3431,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const activeRowsHtml = activeItems.map((item) => {
         const st = item.status || "pending";
         const isPending = st === "pending";
+        const isScheduledItem = Boolean(item.scheduled_at && item.schedule_status);
+        const schedMeta = isScheduledItem ? (SCHEDULE_STATUS_META[item.schedule_status] || { label: item.schedule_status, cls: "" }) : null;
+        const schedMasterOff = isScheduledItem && !state?.settings?.scheduled_send_enabled;
         const isPausedSelf = isPending && Boolean(item.is_paused);
-        const isBlockedByPause = isPending && !isPausedSelf && pausedBarrierHit;
-        if (isPausedSelf) pausedBarrierHit = true;
+        const isBlockedByPause = !isScheduledItem && isPending && !isPausedSelf && pausedBarrierHit;
+        if (!isScheduledItem && isPausedSelf) pausedBarrierHit = true;
         const isEditable = st === "pending" || st === "failed";
         const isEditing = editingQueueItemId === item.id;
         if (isPending) pendingIdx += 1;
@@ -2958,29 +3500,56 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               (itemIsWeb ? '网页版' : 'Gemini.app') +
             '</button>'
           : '';
+        const schedStripHtml = isScheduledItem
+          ? '<div class="q-sched-strip">' +
+              '<span class="q-sched-badge ' + esc(schedMeta.cls) + '">' + esc(isPausedSelf && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? "待定时 · 已暂停" : schedMeta.label) + '</span>' +
+              '<span class="q-sched-time">定时：' + esc(formatScheduledLocalDisplay(item.scheduled_at)) + '</span>' +
+              ((item.schedule_status === "scheduled" || item.schedule_status === "due") && !isPausedSelf
+                ? '<span class="q-sched-countdown" data-sched-countdown="' + esc(item.scheduled_at) + '">' + esc(formatCountdownDisplay(item.scheduled_at)) + '</span>'
+                : '') +
+              (schedMasterOff && (item.schedule_status === "scheduled" || item.schedule_status === "due")
+                ? '<span class="q-sched-master-off">总开关已关闭，已暂停</span>'
+                : '') +
+            '</div>'
+          : '';
         return \`
-          <div class="queue-item \${esc(st)}\${pauseCls}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击直接编辑"' : ''}>
-            <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isPausedSelf ? "⏸" : badgeNum}</span>
+          <div class="queue-item \${esc(st)}\${pauseCls}\${isScheduledItem ? ' is-scheduled-card' : ''}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击直接编辑"' : ''}>
+            <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isScheduledItem ? "⏰" : (isPausedSelf ? "⏸" : badgeNum)}</span>
             <div class="queue-body">
+              \${schedStripHtml}
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" title="\${isEditable ? '点击展开/收起，双击编辑' : '点击展开/收起全文'}">\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a, idx) => '<span class="queue-file-chip' + (a.cleaned ? '' : ' is-clickable') + '" data-q-preview-file-item="' + esc(item.id) + '" data-q-preview-file-idx="' + (Number.isInteger(a.index) ? a.index : idx) + '" data-q-preview-file-cleaned="' + (a.cleaned ? '1' : '0') + '" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（点击查看文件内容）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
-              \${isActivelySending ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
-              \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
+              \${isScheduledItem && item.schedule_status === "sending" ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 定时任务正在发送到 Gemini…</div>' : ''}
+              \${isScheduledItem && (item.schedule_status === "failed" || item.schedule_status === "expired") && item.failure_reason ? '<div class="card-meta" style="color:var(--danger,#c53030);margin-top:3px;">⚠ ' + esc(item.failure_reason) + '</div>' : ''}
+              \${isActivelySending && !isScheduledItem ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
+              \${isStuckInProgress && !isScheduledItem ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
               \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ 上一条的自动检查没通过，已暂停本会话后面的发送；核对报错后点「继续发送」</div>' : ''}
-              \${isPausedSelf ? '<div class="card-meta queue-pause-hint">⏸ 已暂停（本条及后续消息均暂不发送，取消暂停后恢复）</div>' : ''}
+              \${isPausedSelf && !isScheduledItem ? '<div class="card-meta queue-pause-hint">⏸ 已暂停（本条及后续消息均暂不发送，取消暂停后恢复）</div>' : ''}
+              \${isPausedSelf && isScheduledItem ? '<div class="card-meta queue-pause-hint">⏸ 该定时任务已暂停，不会自动发送，请手动恢复或改期</div>' : ''}
               \${isBlockedByPause ? '<div class="card-meta queue-pause-hint muted">⏸ 前面有已暂停项，暂不发送</div>' : ''}
-              \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
-              \${isPending && item.delivery_status === "delayed" && item.delivery_error ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(item.delivery_error) + '</div>' : ''}
-              \${isPending && item.delivery_status === "failed" && item.delivery_error ? '<div class="card-meta" style="color:var(--danger,#c53030);margin-top:3px;">⚠ ' + esc(item.delivery_error) + '</div>' : ''}
+              \${waitReasonHint && !isScheduledItem ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
+              \${isPending && !isScheduledItem && item.delivery_status === "delayed" && item.delivery_error ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(item.delivery_error) + '</div>' : ''}
+              \${isPending && !isScheduledItem && item.delivery_status === "failed" && item.delivery_error ? '<div class="card-meta" style="color:var(--danger,#c53030);margin-top:3px;">⚠ ' + esc(item.delivery_error) + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
               \${itemChPill}
               <button class="btn xs" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" title="\${imgList.length ? '一键复制文字与图片（可在 ⋯ 分别复制文字或全部图片）' : '一键复制消息与文本附件'}">复制</button>
-              \${isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
-              \${isPending ? (isPausedSelf
+              \${isScheduledItem && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? (
+                '<button class="btn xs" type="button" data-q-sched-resched="' + esc(item.id) + '" title="修改定时发送时间">改期</button>' +
+                (isPausedSelf
+                  ? '<button class="btn xs primary" type="button" data-q-sched-resume="' + esc(item.id) + '" title="恢复定时发送">恢复</button>'
+                  : '<button class="btn xs" type="button" data-q-sched-pause="' + esc(item.id) + '" title="暂停此定时任务">暂停</button>') +
+                '<button class="btn xs danger" type="button" data-q-sched-cancel="' + esc(item.id) + '" title="取消此定时任务">取消</button>'
+              ) : ''}
+              \${isScheduledItem && (item.schedule_status === "failed" || item.schedule_status === "expired") ? (
+                '<button class="btn xs primary" type="button" data-q-sched-retry="' + esc(item.id) + '" title="手动单次重试发送">手动重试</button>' +
+                '<button class="btn xs" type="button" data-q-sched-resched="' + esc(item.id) + '" title="重新选择定时时间">改期</button>'
+              ) : ''}
+              \${!isScheduledItem && isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
+              \${!isScheduledItem && isPending ? (isPausedSelf
                 ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
                 : '<button class="btn xs" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" title="暂停此条及后续消息发送">暂停</button>' + (!isBlockedByPause ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : '')
               ) : ''}
@@ -3016,7 +3585,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             .map((item) => {
             const parsed = parseQueueItemDisplay(item.content);
             const tStr = item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-            const stLabel = item.status === "done" ? "已回复" : "已发";
+            const stLabel = item.schedule_status && SCHEDULE_STATUS_META[item.schedule_status]
+              ? SCHEDULE_STATUS_META[item.schedule_status].label
+              : (item.status === "done" ? "已回复" : "已发");
+            const schedDoneBadge = item.scheduled_at && item.schedule_status
+              ? '<span class="q-sched-badge ' + esc((SCHEDULE_STATUS_META[item.schedule_status] || {}).cls || "") + '" style="flex-shrink:0;">' + esc(stLabel) + '</span>'
+              : '';
             const chBadge = '<span class="tag-quiet" style="flex-shrink:0;">' + (isWebQueueItem(item) ? "网页版" : "App") + '</span>';
             const ctxTiny = parsed.badges.slice(0, 2).map((b) => '<span class="tag-quiet">' + esc(b) + '</span>').join("");
             const imgBadge = item.image_count > 0 ? '<span class="tag-quiet">图×' + item.image_count + '</span>' : '';
@@ -3025,6 +3599,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               : '';
             return (
               '<div class="queue-done-row">' +
+                schedDoneBadge +
                 '<span class="queue-done-text" title="' + esc(parsed.displayText) + '">' + esc(parsed.firstLine || (item.image_count > 0 ? "[图片消息]" : "")) + '</span>' +
                 imgBadge +
                 fileBadge +
@@ -3877,6 +4452,85 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
       };
     });
+    container.querySelectorAll("[data-q-sched-resched]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const item = items.find((x) => x.id === btn.dataset.qSchedResched);
+        if (item) openRescheduleDialog(item);
+      };
+    });
+    container.querySelectorAll("[data-q-sched-pause]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qSchedPause) + "/schedule-action", {
+            method: "POST",
+            body: JSON.stringify({ action: "pause" }),
+          });
+          toast("⏸ 已暂停定时任务");
+          await loadState();
+        } catch (err) {
+          toast("暂停失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
+    });
+    container.querySelectorAll("[data-q-sched-resume]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qSchedResume) + "/schedule-action", {
+            method: "POST",
+            body: JSON.stringify({ action: "resume" }),
+          });
+          toast("✓ 已恢复定时任务");
+          await loadState();
+        } catch (err) {
+          toast("恢复失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
+    });
+    container.querySelectorAll("[data-q-sched-cancel]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qSchedCancel) + "/schedule-action", {
+            method: "POST",
+            body: JSON.stringify({ action: "cancel" }),
+          });
+          toast("已取消该定时任务");
+          await loadState();
+          refreshScheduleStatusSummary();
+        } catch (err) {
+          toast("取消失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
+    });
+    container.querySelectorAll("[data-q-sched-retry]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        btn.disabled = true;
+        try {
+          const r = await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qSchedRetry) + "/schedule-action", {
+            method: "POST",
+            body: JSON.stringify({ action: "retry" }),
+          });
+          if (r?.ok) toast("✓ 手动重试已发送");
+          else toast("⚠ 手动重试失败：" + (r?.error || "请检查 Gemini 状态"));
+          await loadState();
+        } catch (err) {
+          toast("手动重试失败：" + (err?.message || err));
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+
     container.querySelectorAll("[data-q-del]").forEach((btn) => {
       btn.onclick = async () => {
         if (editingQueueItemId === btn.dataset.qDel) {
@@ -3899,10 +4553,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         toast("⚠ 队列中有上次遗留的待确认消息，请点「重发」或「已发放行」恢复该会话发送");
       }
     }
-    if (items.some((x) => x.status === "pending") && !autoDrainEnabled) {
+    if (items.some((x) => x.status === "pending" && !x.scheduled_at) && !autoDrainEnabled) {
       startAutoDrainLoop();
     }
   }
+
+  // Keep scheduled countdown labels fresh every 15s when queue tab is visible
+  setInterval(() => {
+    if (document.hidden || !document.getElementById("view-queue")?.classList.contains("active")) return;
+    document.querySelectorAll("[data-sched-countdown]").forEach((el) => {
+      const iso = el.getAttribute("data-sched-countdown");
+      if (iso) el.textContent = formatCountdownDisplay(iso);
+    });
+  }, 15000);
 
   let autoDrainTimer = null;
   let autoDrainRunning = false;
@@ -3918,7 +4581,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     autoDrainRunning = true;
     autoDrainTurboMode = false;
     try {
-      const pendingItems = (state.queue || []).filter((x) => x.status === "pending");
+      const pendingItems = (state.queue || []).filter((x) => x.status === "pending" && !x.scheduled_at);
       const autoVerifyOn = window.__QUEUE_AUTOMATION_SETTINGS__?.auto_verify_gate === true;
       const verifyPendingItems = autoVerifyOn
         ? (state.queue || []).filter((x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending")
@@ -4592,6 +5255,92 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     clearQueueImages();
     inputEl.focus();
 
+    // Stage 2: One-shot scheduled send path (does NOT dispatch immediately)
+    if (queueSendTimingMode === "scheduled") {
+      const schedInputEl = document.getElementById("queueScheduleInput");
+      const rawDt = String(schedInputEl?.value || "").trim();
+      const targetDate = new Date(rawDt);
+      if (!rawDt || !Number.isFinite(targetDate.getTime())) {
+        restoreComposer();
+        toast("请先选择有效的单次定时发送时间");
+        return;
+      }
+      if (targetDate.getTime() <= Date.now() + 5000) {
+        restoreComposer();
+        toast("定时发送时间需晚于当前时间");
+        return;
+      }
+      const okEnabled = await enableScheduledSendWithWarningIfNeeded();
+      if (!okEnabled) {
+        restoreComposer();
+        return;
+      }
+      const schedTarget = targetModeSnap.mode === "new"
+        ? { session_key: queueSendChannel === "web" ? "web_new" : "sess_new", session_title: "新会话", gemini_conv_id: "" }
+        : resolveQueueTargetSession();
+      const buildSchedBody = (confirmOverLimit = false) => ({
+        content: val,
+        session_key: schedTarget.session_key || "sess_default",
+        session_title: schedTarget.session_title || "默认会话",
+        gemini_conv_id: schedTarget.gemini_conv_id || "",
+        target_channel: queueSendChannel === "web" ? "web" : "app",
+        images: imgsPayload,
+        attachments: filesPayload,
+        scheduled_at: targetDate.toISOString(),
+        confirm_over_limit: confirmOverLimit,
+      });
+      try {
+        let resp = await fetch("/api/cooperation/queue", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Cooperation-Token": window.__COOPERATION_TOKEN__ || "",
+          },
+          body: JSON.stringify(buildSchedBody(false)),
+        });
+        let data = await resp.json().catch(() => ({}));
+        if (resp.status === 409 && data?.code === "DAILY_LIMIT_EXCEEDED") {
+          const limMsg = data.error || "今日定时发送已达上限，确定要继续添加吗？";
+          const confirmed = typeof showThemeConfirmDialog === "function"
+            ? await showThemeConfirmDialog({
+                title: "今日定时发送已达上限",
+                message: limMsg,
+                confirmLabel: "继续添加",
+                cancelLabel: "取消",
+              })
+            : window.confirm(limMsg);
+          if (!confirmed) {
+            restoreComposer();
+            return;
+          }
+          resp = await fetch("/api/cooperation/queue", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Cooperation-Token": window.__COOPERATION_TOKEN__ || "",
+            },
+            body: JSON.stringify(buildSchedBody(true)),
+          });
+          data = await resp.json().catch(() => ({}));
+        }
+        if (!resp.ok || !data?.ok) {
+          restoreComposer();
+          toast("安排定时发送失败：" + (data?.error || ("HTTP " + resp.status)));
+          return;
+        }
+        window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, schedTarget.session_key || "sess_default").catch?.(() => {});
+        if (data.schedule) latestScheduleSummary = data.schedule;
+        queueSendTimingMode = "now";
+        updateQueueScheduleBarUi();
+        toast("✓ 已安排单次定时发送（" + formatScheduledLocalDisplay(targetDate.toISOString()) + "）");
+        await loadState();
+      } catch (err) {
+        restoreComposer();
+        toast("安排定时发送失败：" + (err?.message || err));
+      }
+      return;
+    }
+
     const verifyCmdVal = (window.__COOPERATION_HUD__?.getAutoVerifyCommand?.() || "").trim();
     const verifyMaxRetriesVal = Number(state?.settings?.verify_max_retries ?? window.__QUEUE_AUTOMATION_SETTINGS__?.verify_max_retries ?? 3);
     // Change-aware Verify Gate: snapshot git state before send so the
@@ -5100,7 +5849,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
     const lbl = document.getElementById("btnAddQueueLabel");
-    if (lbl) lbl.textContent = queueSendChannel === "web" ? "发到网页版 · ↵" : "发送到 Gemini · ↵";
+    if (lbl) {
+      if (queueSendTimingMode === "scheduled") {
+        lbl.textContent = "加入定时队列 · ↵";
+      } else {
+        lbl.textContent = queueSendChannel === "web" ? "发到网页版 · ↵" : "发送到 Gemini · ↵";
+      }
+    }
   }
   document.querySelectorAll("#queueChannelSwitch [data-queue-channel]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -6058,6 +6813,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const micBtn = document.getElementById("btnQueueVoice");
     const micLbl = document.getElementById("btnQueueVoiceLabel");
     const inlineVoiceBarEl = document.getElementById("queueVoiceInlineBar");
+    const composerFooterEl = inlineVoiceBarEl?.closest?.(".unified-composer-footer") || document.querySelector(".unified-composer-footer");
     const noticeEl = document.getElementById("queueVoiceNotice");
     const inputEl = document.getElementById("queueInput");
     if (!micBtn || !inputEl) return;
@@ -6069,7 +6825,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       : (isMacPlatform ? "系统听写兜底：连按两下 Fn" : "系统听写兜底：Mac 连按两下 Fn / Windows Win+H");
 
     const VOICE_DRAFT_STORAGE_KEY = "gc_queue_draft_v1";
-    const VOICE_WAVE_DEFAULT_BARS = 48;
+    const VOICE_WAVE_DEFAULT_BARS = 96;
     const voiceCtrl = __gcComposerState.createVoiceComposerController();
     const isLikelyVoiceSegmentReset = __gcComposerState.isLikelyVoiceSegmentReset;
     let voiceListening = false;
@@ -6080,7 +6836,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     let voiceWaveFallbackTimer = null;
     let voiceWaveResizeObserver = null;
     let voiceLastLevelAt = 0;
-    let voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0.1);
+    let voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0);
     let isApplyingVoiceText = false;
 
     function saveQueueDraft(val) {
@@ -6111,7 +6867,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       voiceListening = Boolean(listening);
       micBtn.classList.toggle("is-recording", voiceListening);
       micBtn.setAttribute("aria-pressed", voiceListening ? "true" : "false");
-      micBtn.style.display = voiceListening ? "none" : "";
+      if (composerFooterEl) {
+        composerFooterEl.classList.toggle("is-voice-recording", voiceListening);
+      }
       if (micLbl) micLbl.textContent = "语音";
       micBtn.title = "本地语音转文字（不上传录音）· " + fallbackShortcutHint;
     }
@@ -6134,6 +6892,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       stopVoiceTimer();
       stopVoiceWaveFallback();
       disconnectVoiceWaveObserver();
+      if (composerFooterEl) {
+        composerFooterEl.classList.remove("is-voice-recording");
+      }
       if (!inlineVoiceBarEl) return;
       inlineVoiceBarEl.style.display = "none";
       inlineVoiceBarEl.innerHTML = "";
@@ -6151,8 +6912,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const w = waveEl ? Math.floor(waveEl.clientWidth || waveEl.getBoundingClientRect().width || 0) : 0;
       if (w <= 0) return VOICE_WAVE_DEFAULT_BARS;
       const innerW = Math.max(0, w - 4);
-      // 2.5px bar + >=2px gap (~5px pitch) fits edge-to-edge without ever overflowing at narrow widths
-      return Math.max(5, Math.min(180, Math.floor((innerW + 2) / 5)));
+      // 2px bar + 2px gap (4px pitch) fills 100% of available width densely without sparse dots
+      return Math.max(16, Math.min(280, Math.floor((innerW + 2) / 4)));
     }
 
     function renderVoiceWaveBars() {
@@ -6162,9 +6923,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const n = Math.min(bars.length, voiceWaveSamples.length);
       for (let i = 0; i < n; i++) {
         const amp = Math.max(0, Math.min(1, Number(voiceWaveSamples[i]) || 0));
-        const px = Math.round(3 + amp * 17);
-        bars[i].style.height = px + "px";
-        bars[i].style.opacity = (0.48 + amp * 0.52).toFixed(2);
+        if (amp <= 0.01) {
+          bars[i].style.height = "2px";
+          bars[i].style.opacity = "0.45";
+        } else {
+          const px = Math.round(3 + amp * 19);
+          bars[i].style.height = px + "px";
+          bars[i].style.opacity = (0.62 + amp * 0.38).toFixed(2);
+        }
       }
     }
 
@@ -6174,9 +6940,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const targetCount = computeWaveBarCount(waveEl);
       if (waveEl.children.length === targetCount && voiceWaveSamples.length === targetCount) return;
       if (voiceWaveSamples.length < targetCount) {
-        const pad = Array.from({ length: targetCount - voiceWaveSamples.length }, (_, idx) => (
-          0.09 + 0.06 * Math.abs(Math.sin(idx * 0.7))
-        ));
+        const pad = new Array(targetCount - voiceWaveSamples.length).fill(0);
         voiceWaveSamples = pad.concat(voiceWaveSamples);
       } else if (voiceWaveSamples.length > targetCount) {
         voiceWaveSamples = voiceWaveSamples.slice(voiceWaveSamples.length - targetCount);
@@ -6187,9 +6951,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
     function pushVoiceWaveSample(rms) {
       const clamped = Math.max(0, Math.min(1, Number(rms) || 0));
-      // Smooth slight ambient floor so the full-width bar feels alive even in quiet pauses
-      const shaped = clamped > 0.02 ? Math.min(1, Math.pow(clamped, 0.72)) : (0.08 + Math.random() * 0.1);
-      if (!voiceWaveSamples.length) voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0.1);
+      // Silence settles cleanly into a flat dense baseline (0); speech rises dynamically with volume
+      const shaped = clamped > 0.02 ? Math.min(1, Math.pow(clamped, 0.68)) : 0;
+      if (!voiceWaveSamples.length) voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0);
       voiceWaveSamples.shift();
       voiceWaveSamples.push(shaped);
       renderVoiceWaveBars();
@@ -6199,10 +6963,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       stopVoiceWaveFallback();
       voiceWaveFallbackTimer = setInterval(() => {
         if (!voiceListening) return;
-        if (Date.now() - voiceLastLevelAt > 260) {
-          pushVoiceWaveSample(0.01);
+        if (Date.now() - voiceLastLevelAt > 240) {
+          pushVoiceWaveSample(0);
         }
-      }, 140);
+      }, 120);
     }
 
     function stopVoiceWaveFallback() {
@@ -6228,23 +6992,61 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
+    async function cancelVoiceInput() {
+      stopVoiceTimer();
+      stopVoiceWaveFallback();
+      const res = voiceCtrl.cancelSession();
+      if (res.restored) {
+        const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
+        isApplyingVoiceText = true;
+        try {
+          inputEl.value = res.value;
+          saveQueueDraft(res.value);
+          if (isQueueVisible) {
+            try {
+              inputEl.focus();
+              inputEl.setSelectionRange(res.caret, res.caret);
+            } catch {}
+          }
+          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        } finally {
+          isApplyingVoiceText = false;
+        }
+      }
+      if (res.shouldStopNative || voiceListening || voiceStarting) {
+        if (hasMacNativeSpeech()) {
+          window.webkit.messageHandlers.speechBridge.postMessage({ action: "stop" });
+        } else if (voiceBackendMode === "win_http") {
+          try {
+            await api("/api/cooperation/speech/stop", { method: "POST", body: JSON.stringify({}) });
+          } catch {}
+        }
+      }
+      voiceElapsedSec = 0;
+      setMicVisualState(false);
+      hideVoiceListeningBar();
+      hideVoiceNotice();
+    }
+
     function showVoiceListeningBanner() {
       if (!inlineVoiceBarEl) return;
       hideVoiceNotice();
-      // Avoid recreating the inline pill DOM if already rendered in listening mode
+      if (composerFooterEl) {
+        composerFooterEl.classList.add("is-voice-recording");
+      }
+      // Avoid recreating the inline bar DOM if already rendered in listening mode
       if (inlineVoiceBarEl.classList.contains("is-listening") && inlineVoiceBarEl.style.display === "flex") {
         syncVoiceWaveBarCount();
         return;
       }
-      voiceWaveSamples = Array.from({ length: VOICE_WAVE_DEFAULT_BARS }, (_, idx) => (
-        0.09 + 0.07 * Math.abs(Math.sin(idx * 0.65))
-      ));
+      voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0);
       const barsHtml = Array.from({ length: VOICE_WAVE_DEFAULT_BARS }, () => "<span></span>").join("");
-      const stopSvg = '<svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
+      const trashSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+      const stopSvg = '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
       inlineVoiceBarEl.className = "queue-voice-inline-pill is-listening";
       inlineVoiceBarEl.innerHTML =
         '<span class="voice-pill-meta">' +
-          '<span class="voice-pill-dot" aria-hidden="true"></span>' +
+          '<button type="button" class="voice-pill-btn voice-pill-discard" data-voice-discard="1" title="取消并丢弃本次录音" aria-label="取消并丢弃本次录音">' + trashSvg + '</button>' +
           '<span class="voice-pill-timer" data-voice-timer="1">' + esc(formatVoiceDuration(voiceElapsedSec)) + '</span>' +
         '</span>' +
         '<span class="voice-pill-wave" data-voice-wave="1" aria-hidden="true">' + barsHtml + '</span>' +
@@ -6262,6 +7064,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           voiceWaveResizeObserver.observe(waveEl);
         }
       }
+      inlineVoiceBarEl.querySelector("[data-voice-discard]")?.addEventListener("click", () => {
+        cancelVoiceInput();
+      });
       inlineVoiceBarEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => {
         stopVoiceTimer();
         stopVoiceWaveFallback();

@@ -155,6 +155,7 @@
       tunnelTsMode = "";
       tunnelCfMode = "";
       tunnelUrlEditing = false;
+      tunnelAddrDirtyForApply = false;
       tunnelSwitching = false;
       renderTunnelSelector();
       renderMcpStatusPill();
@@ -190,6 +191,7 @@
   }
 
   let tunnelUrlEditing = false;
+  let tunnelAddrDirtyForApply = false;
   let tunnelLocalSavedAddrs = {};
   function getLocalSavedNetAddr(targetKey) {
     if (!targetKey) return "";
@@ -300,23 +302,37 @@
     }
 
     const oauthDrawerHtml = oauthClientsOpen
-      ? '<div class="ops-net-oauth-drawer" style="position:fixed;top:0;right:0;bottom:0;width:min(340px,88vw);background:var(--surface,#fff);border-left:1px solid var(--border);box-shadow:-8px 0 24px rgba(0,0,0,.12);z-index:60;padding:56px 14px 14px;overflow:auto;box-sizing:border-box;">'
-        + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;"><strong>已授权客户端</strong>'
-        + '<button id="btnCloseOAuthDrawer" class="btn xs ghost" type="button">关闭</button></div>'
+      ? '<div class="ops-net-oauth-backdrop" id="opsNetOauthBackdrop"></div>'
+        + '<div class="ops-net-oauth-drawer" role="dialog" aria-label="已授权的远程客户端">'
+        + '<div class="ops-net-oauth-head">'
+          + '<div>'
+            + '<strong>已授权的远程客户端（' + clientCount + '）</strong>'
+            + '<div class="card-meta" style="margin-top:2px;">已通过 OAuth 获准调用本机 MCP 的外部客户端，可随时停止授权。</div>'
+          + '</div>'
+          + '<button id="btnCloseOAuthDrawer" class="btn xs ghost" type="button">关闭</button>'
+        + '</div>'
         + (oauthListHtml || '<div class="card-meta">当前暂无已授权客户端。</div>')
         + '</div>'
       : '';
     const topSummaryHtml =
-      '<div class="ops-net-top-summary" style="margin-bottom:8px;">' +
-        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">' +
-          '<strong style="font-size:14px;">网络连接</strong>' +
-          '<span class="ink-dot ' + curDotCls + '"></span>' +
-          '<strong>' + esc(active === "off" ? "仅本机" : activeOptionTitle) + '</strong>' +
-          '<span class="tag-quiet">' + esc(curStateWord) + '</span>' +
-          (verifiedHm ? '<span class="card-meta" style="font-size:11px;">上次验证 ' + esc(verifiedHm) + '</span>' : '') +
-          '<span style="flex:1;"></span>' +
-          '<button id="btnToggleOAuthClients" class="btn xs ghost" type="button">已授权 ' + clientCount + '</button>' +
+      '<div class="ops-net-top-summary">' +
+        '<div class="ops-net-head-left">' +
+          '<div class="ops-net-title-line">' +
+            '<strong class="ops-net-title">网络连接</strong>' +
+            '<span class="ops-net-live-summary" aria-live="polite">' +
+              '<span class="ink-dot ' + curDotCls + '"></span>' +
+              '<span>当前生效：' + esc(active === "off" ? "仅本机（未开启远程）" : activeOptionTitle) + '</span>' +
+              '<span class="ops-net-state-word is-' + (curDotCls || 'off') + '">' + esc(curStateWord) + '</span>' +
+            '</span>' +
+            (verifiedHm ? '<span class="card-meta ops-net-verified">上次验证 ' + esc(verifiedHm) + '</span>' : '') +
+          '</div>' +
+          '<div class="ops-net-subtitle">选择让云端 AI 或其他设备访问本机 MCP 的通道；切换上方标签仅预览配置，点击「应用更改」才会切换</div>' +
         '</div>' +
+        '<button id="btnToggleOAuthClients" class="ops-net-oauth-btn" type="button" title="查看并管理已获得本机 MCP 访问授权的远程客户端（可随时撤销授权）">' +
+          '<span>已授权客户端</span>' +
+          '<span class="ops-net-oauth-count">' + clientCount + '</span>' +
+          '<span class="mcp-tool-entry-chevron" aria-hidden="true">›</span>' +
+        '</button>' +
       '</div>' + oauthDrawerHtml;
 
     // 2. Five compact tabs with status dots (click only switches panel below; never mutates active connection)
@@ -345,34 +361,27 @@
       { key: "off", label: "关闭连接" },
     ];
     const tabsBarHtml =
-      '<div class="style-seg ops-net-tabs" role="tablist" aria-label="这台电脑的远程连接方式" style="margin-bottom:8px;display:flex;width:100%;">' +
+      '<div class="ops-net-section-label">连接方式</div>' +
+      '<div class="style-seg ops-net-tabs" role="tablist" aria-label="这台电脑的远程连接方式">' +
         fiveTabs.map((t) =>
-          '<button type="button" class="style-seg-btn' + (selectedTab === t.key ? ' active' : '') + '" role="tab" aria-selected="' + (selectedTab === t.key ? 'true' : 'false') + '" data-net-tab="' + esc(t.key) + '" style="display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:1 1 0;">' +
+          '<button type="button" class="style-seg-btn' + (selectedTab === t.key ? ' active' : '') + '" role="tab" aria-selected="' + (selectedTab === t.key ? 'true' : 'false') + '" data-net-tab="' + esc(t.key) + '">' +
             '<span class="ink-dot ' + tabDotCls(t.key) + '"></span>' +
             '<span>' + esc(t.label) + '</span>' +
           '</button>'
         ).join("") +
       '</div>';
 
-    // 3. Compact single-panel body for the selected tab ONLY (status line + address/config line + unified AI install prompt line)
-    const unifiedAiPrompt = [
-      "请帮我把「这台电脑」的 Gemini Cooperation 远程连接配置好并验证连通：",
-      "- 当前状态：" + (active === "off" ? "未开启远程连接" : (activeOptionTitle + "（" + curStateWord + "）")),
-      ...(tunnelState.mcp_url ? ["- 当前地址：" + tunnelState.mcp_url] : []),
-      "- 当前查看方式：" + selectedTitle,
-      "请先判断我要连什么（云端 AI 还是自己的设备），选出最适合这台电脑的连接方式，帮我完成安装配置并验证 /health 与 /mcp 可连通。",
-    ].join("\n");
-
+    // 3. Compact single-panel body for the selected tab ONLY (layered: status -> address -> links & apply action)
     let subModeSegHtml = "";
     if (selectedTab === "tailscale" && tsServeOpt && tsFunnelOpt) {
       subModeSegHtml =
-        '<div class="ops-net-subseg" role="group" aria-label="Tailscale 模式" style="margin-bottom:6px;">' +
+        '<div class="ops-net-subseg" role="group" aria-label="Tailscale 模式">' +
           '<button type="button" class="ops-net-subseg-btn' + (activeTsMode === "funnel" ? ' active' : '') + '" data-net-ts-mode="funnel">公网直连（推荐）' + (tsFunnelOpt.active ? ' · 当前' : '') + '</button>' +
           '<button type="button" class="ops-net-subseg-btn' + (activeTsMode === "serve" ? ' active' : '') + '" data-net-ts-mode="serve">私有组网' + (tsServeOpt.active ? ' · 当前' : '') + '</button>' +
         '</div>';
     } else if (selectedTab === "cloudflare" && cfNamedOpt && cfQuickOpt) {
       subModeSegHtml =
-        '<div class="ops-net-subseg" role="group" aria-label="Cloudflare 模式" style="margin-bottom:6px;">' +
+        '<div class="ops-net-subseg" role="group" aria-label="Cloudflare 模式">' +
           '<button type="button" class="ops-net-subseg-btn' + (activeCfMode === "named" ? ' active' : '') + '" data-net-cf-mode="named">自有域名' + (cfNamedOpt.active ? ' · 当前' : '') + '</button>' +
           '<button type="button" class="ops-net-subseg-btn' + (activeCfMode === "quick" ? ' active' : '') + '" data-net-cf-mode="quick">临时地址' + (cfQuickOpt.active ? ' · 当前' : '') + '</button>' +
         '</div>';
@@ -476,42 +485,66 @@
 
     const copyIconSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
     const emptyAddrText = effectiveTargetId === "cloudflare_quick"
-      ? "应用后自动生成（双击可自定义地址）"
-      : "双击填写连接地址";
-    const panelAddrInline = selectedTab === "off"
-      ? '<span class="card-meta">关闭后仅在这台电脑本机可用</span>'
+      ? "应用后自动生成（也可点右侧编辑自定义）"
+      : "尚未填写连接地址，点击右侧编辑填写";
+    const canEditAddr = selectedTab !== "off";
+    const hasPendingNetChange = Boolean(isPendingChange || window.__gcNetAddrDirty || tunnelAddrDirtyForApply);
+    const applyDisabled = Boolean(tunnelSwitching || selectedOpt?.quota_exhausted || !hasPendingNetChange);
+    const applyBtnClass = !hasPendingNetChange
+      ? "btn xs ghost ops-net-apply-idle"
+      : (effectiveTargetId === "off" ? "btn xs danger" : "btn xs primary");
+    const applyBtnText = tunnelSwitching
+      ? "应用中…"
+      : (selectedOpt?.quota_exhausted
+          ? "本月额度已用完"
+          : (!hasPendingNetChange
+              ? "当前已生效"
+              : (effectiveTargetId === "off" ? "应用（断开连接）" : "应用更改")));
+
+    const panelAddrBlock = selectedTab === "off"
+      ? '<div class="ops-net-addr-block"><span class="ops-net-field-label">说明</span><span class="card-meta">关闭远程连接后，云端 AI 将无法访问这台电脑；仅本机本地服务可用。</span></div>'
       : (tunnelUrlEditing
-          ? '<span class="ops-net-addr-edit-wrap">'
-              + '<input id="tunnelFullUrlInput" type="url" value="' + esc(currentInputDefault) + '" placeholder="' + esc(inputPlaceholder) + '" class="ops-net-addr-edit-input"' + (tunnelSwitching ? ' disabled' : '') + ' />'
-              + '<button type="button" class="btn xs primary" id="btnNetSaveAddr">保存</button>'
-              + '<button type="button" class="btn xs ghost" id="btnNetCancelAddr">取消</button>'
-            + '</span>'
-          : '<span class="ops-net-addr-inline">'
-              + '<code class="ops-net-addr-code ops-net-addr-inline-code' + (currentInputDefault ? '' : ' is-placeholder') + '" data-net-addr-text="1" title="双击编辑地址">' + esc(currentInputDefault || emptyAddrText) + '</code>'
-              + (currentInputDefault
-                  ? '<button type="button" class="btn xs ghost ops-net-copy-btn" data-net-copy-addr="' + esc(currentInputDefault) + '" aria-label="复制地址" title="复制地址">' + copyIconSvg + '</button>'
-                  : '')
-              + (currentInputDefault && effectiveTargetId === "cloudflare_quick" ? '<span class="card-meta" style="font-size:11px;">自动生成</span>' : '')
-            + '</span>');
+          ? '<div class="ops-net-addr-block">'
+              + '<span class="ops-net-field-label">对外地址</span>'
+              + '<span class="ops-net-addr-edit-wrap">'
+                + '<input id="tunnelFullUrlInput" type="url" value="' + esc(currentInputDefault) + '" placeholder="' + esc(inputPlaceholder) + '" class="ops-net-addr-edit-input"' + (tunnelSwitching ? ' disabled' : '') + ' />'
+                + '<button type="button" class="btn xs primary" id="btnNetSaveAddr">保存地址</button>'
+                + '<button type="button" class="btn xs ghost" id="btnNetCancelAddr">取消</button>'
+              + '</span>'
+            + '</div>'
+          : '<div class="ops-net-addr-block">'
+              + '<span class="ops-net-field-label">对外地址</span>'
+              + '<span class="ops-net-addr-inline">'
+                + '<code class="ops-net-addr-code ops-net-addr-inline-code' + (currentInputDefault ? '' : ' is-placeholder') + '" data-net-addr-text="1" title="双击或点击编辑修改地址">' + esc(currentInputDefault || emptyAddrText) + '</code>'
+                + (currentInputDefault
+                    ? '<button type="button" class="btn xs ghost ops-net-copy-btn" data-net-copy-addr="' + esc(currentInputDefault) + '" aria-label="复制地址" title="复制地址">' + copyIconSvg + '<span>复制</span></button>'
+                    : '')
+                + (canEditAddr
+                    ? '<button type="button" class="btn xs ghost" data-net-edit-addr="1" title="编辑连接地址">编辑</button>'
+                    : '')
+                + (currentInputDefault && effectiveTargetId === "cloudflare_quick" ? '<span class="card-meta" style="font-size:11px;">自动生成</span>' : '')
+              + '</span>'
+            + '</div>');
+
     const panelHtml =
-      '<div class="ops-net-card" style="padding:10px 12px;margin-bottom:8px;">' +
+      '<div class="ops-net-card ops-net-detail-panel">' +
         subModeSegHtml +
-        '<div class="ops-net-status-row" style="margin-bottom:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;">' +
+        '<div class="ops-net-status-row">' +
           '<span class="ink-dot ' + panelStatusDot + '"></span>' +
-          '<strong style="font-size:12.5px;">' + esc(selectedTitle) + '</strong>' +
-          (modeDesc ? '<span style="font-size:12.5px;">' + esc(modeDesc) + '</span>' : '') +
-          '<span class="card-meta" style="font-size:12.5px;">' + esc(panelStatusLabel) + '</span>' +
+          '<strong class="ops-net-panel-name">' + esc(selectedTitle) + '</strong>' +
+          '<span class="ops-net-panel-state">' + esc(panelStatusLabel) + '</span>' +
           ngrokUsageHtml +
-          '<span style="margin-left:auto;display:inline-flex;gap:6px;">' +
-            (isPendingChange ? '<button id="btnCancelTunnelChoice" class="btn xs ghost" type="button"' + (tunnelSwitching ? ' disabled' : '') + '>取消</button>' : '') +
-            '<button id="btnApplyTunnelChoice" class="btn xs ' + (effectiveTargetId === "off" ? 'danger' : 'primary') + '" type="button" title="' + esc(isPendingChange ? ('已选「' + selectedTitle + '」，点击应用生效') : '应用当前选择') + '"' + (tunnelSwitching || selectedOpt?.quota_exhausted ? ' disabled' : '') + '>' +
-              (tunnelSwitching ? '应用中…' : (effectiveTargetId === "off" ? '应用（断开连接）' : '应用')) +
+        '</div>' +
+        (modeDesc ? '<div class="ops-net-mode-desc">' + esc(modeDesc) + '</div>' : '') +
+        panelAddrBlock +
+        '<div class="ops-net-footer-bar">' +
+          aiPromptBtnsHtml +
+          '<span class="ops-net-apply-actions">' +
+            (isPendingChange ? '<button id="btnCancelTunnelChoice" class="btn xs ghost" type="button"' + (tunnelSwitching ? ' disabled' : '') + '>取消更改</button>' : '') +
+            '<button id="btnApplyTunnelChoice" class="' + applyBtnClass + '" type="button" title="' + esc(hasPendingNetChange ? ('已选择「' + selectedTitle + '」，点击应用生效') : '当前方式正在运行，无需重复应用') + '"' + (applyDisabled ? ' disabled' : '') + '>' +
+              esc(applyBtnText) +
             '</button>' +
           '</span>' +
-        '</div>' +
-        '<div class="ops-net-inline-bar">' +
-          panelAddrInline +
-          aiPromptBtnsHtml +
         '</div>' +
       '</div>';
 
@@ -522,6 +555,7 @@
 
     // Tab switch: ONLY changes selected panel view, NEVER changes active connection!
     document.getElementById("btnCloseOAuthDrawer")?.addEventListener("click", () => { oauthClientsOpen = false; renderTunnelSelector(); });
+    document.getElementById("opsNetOauthBackdrop")?.addEventListener("click", () => { oauthClientsOpen = false; renderTunnelSelector(); });
     root.querySelectorAll("[data-net-tab]").forEach((btn) => {
       btn.onclick = async () => {
         if (tunnelSwitching) return;
@@ -607,7 +641,8 @@
       if (selectedOpt && finalAddr) selectedOpt.address = finalAddr;
       window.__gcNetAddrDirty = false;
       tunnelUrlEditing = false;
-      toast(finalAddr ? "✓ 地址已保存" : "✓ 已清空保存的地址");
+      tunnelAddrDirtyForApply = true;
+      toast(finalAddr ? "✓ 地址已保存，点击「应用更改」生效" : "✓ 已清空保存的地址");
       renderTunnelSelector();
     };
     if (netAddrInput) {
@@ -656,6 +691,7 @@
         tunnelTsMode = "";
         tunnelCfMode = "";
         tunnelUrlEditing = false;
+        tunnelAddrDirtyForApply = false;
         renderTunnelSelector();
       };
     }
@@ -854,16 +890,33 @@
     if (!layersEl) return;
     const m = computeMcpStatusModel();
     const plainEl = document.getElementById("mcpPlainStatus");
+    const subEl = document.getElementById("mcpHeroSubtitle");
+    const indEl = document.getElementById("mcpHeroIndicator");
+    const heroCard = document.getElementById("mcpHeroSummary");
+    const connected = m.panelOk && m.local.ok === true;
+    const fullyReady = connected && m.tunnel.state === "connected";
+    const heroStateCls = !m.panelOk || m.local.ok === false
+      ? "is-err"
+      : (fullyReady ? "is-ok" : (connected ? "is-warn" : "is-off"));
+
+    if (indEl) indEl.className = "mcp-hero-indicator " + heroStateCls;
+    if (heroCard) {
+      heroCard.classList.remove("is-ok", "is-warn", "is-err", "is-off");
+      heroCard.classList.add(heroStateCls);
+    }
     if (plainEl) {
-      const connected = m.panelOk && m.local.ok === true;
       plainEl.textContent = !m.panelOk
-        ? "○ 未连接（面板重连中）"
-        : connected
-          ? "● 已连接，AI 可操作本机"
-          : m.local.ok === false
-            ? "○ 未连接，AI 还不能操作本机（点下方启动）"
-            : "○ 检测中…";
-      plainEl.style.color = connected ? "var(--ok, #1f7a53)" : "var(--muted)";
+        ? "未连接 · 面板重连中"
+        : fullyReady
+          ? "已连接 · AI 可操作本机"
+          : connected
+            ? (m.tunnel.state === "off" ? "本机已就绪 · 未开启远程通道" : "本机已就绪 · 远程通道待连通")
+            : m.local.ok === false
+              ? "未连接 · 本地 MCP 服务未启动"
+              : "正在检测本机 MCP 服务…";
+    }
+    if (subEl) {
+      subEl.textContent = m.hint || "";
     }
     const tunnelSummaryEl = document.getElementById("mcpTunnelSummaryMeta");
     if (tunnelSummaryEl) {
@@ -880,18 +933,18 @@
 
     if (!m.panelOk) {
       layersEl.innerHTML =
-        '<span class="mcp-layer-chip is-err" title="本机协作面板 (:3848) 连接中断，正在重连">' +
-          '<span class="mcp-layer-dot"></span><span>面板重连中</span>' +
+        '<span class="mcp-layer-item is-err" title="本机协作面板 (:3848) 连接中断，正在重连">' +
+          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">协作面板</span><span class="mcp-layer-v">重连中</span>' +
         '</span>';
       return;
     }
 
     const localChip = m.local.ok === false
-      ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-chip is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动并查看接入说明"' + (mcpStartingLocal ? " disabled" : "") + '>' +
-          '<span class="mcp-layer-dot"></span><span>本地 MCP 服务</span><span class="mcp-layer-val">' + (mcpStartingLocal ? "启动中…" : "点击启动") + '</span>' +
+      ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-item is-action is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动并查看接入说明"' + (mcpStartingLocal ? " disabled" : "") + '>' +
+          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">本地服务</span><span class="mcp-layer-v">' + (mcpStartingLocal ? "启动中…" : "未启动 · 点击启动") + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
         '</button>'
-      : '<button id="btnInlineLocalMcpGuide" type="button" class="mcp-layer-chip ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '（点击查看接入说明）">' +
-          '<span class="mcp-layer-dot"></span><span>本地 MCP 服务' + (m.local.ok === null ? " · 检测中" : "") + '</span>' +
+      : '<button id="btnInlineLocalMcpGuide" type="button" class="mcp-layer-item is-action ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '（点击查看接入说明）">' +
+          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">本地服务</span><span class="mcp-layer-v">' + esc(m.local.ok === null ? "检测中" : (":" + m.local.port + " 正常")) + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
         '</button>';
 
     const tunnelLayerState = m.tunnel.state;
@@ -900,41 +953,41 @@
     const pubLayer = healthLayers?.public_endpoint || null;
 
     const procChip = (procLayer && procLayer.state !== "off")
-      ? '<span class="mcp-layer-chip ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程：" + (procLayer.detail || "")) + '">' +
-          '<span class="mcp-layer-dot"></span><span>隧道进程' + (procLayer.ok === true ? " · 在线" : (procLayer.ok === false ? " · 未运行" : (procLayer.state === "external" ? " · 外部托管" : " · 启动中"))) + '</span>' +
+      ? '<span class="mcp-layer-item is-readonly ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程状态（只读）：" + (procLayer.detail || "")) + '">' +
+          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">隧道进程</span><span class="mcp-layer-v">' + (procLayer.ok === true ? "在线" : (procLayer.ok === false ? "未运行" : (procLayer.state === "external" ? "外部托管" : "启动中"))) + '</span>' +
         '</span>'
       : "";
 
-    const tunnelText = tunnelLayerState === "off"
-      ? "对外地址 · 未开"
+    const tunnelVal = tunnelLayerState === "off"
+      ? "未开启"
       : (pubLayer?.state === "quota_exhausted"
-          ? "对外地址 · 额度已用完"
+          ? "额度已用完"
           : (tunnelLayerState === "connected"
-              ? ("对外地址 · " + m.tunnel.providerLabel)
-              : ("对外地址 · " + m.tunnel.providerLabel + " " + (tunnelLayerState === "connecting" ? "连接中" : (tunnelLayerState === "unknown" || tunnelLayerState === "checking" ? "检测中" : "未连通")))));
+              ? (m.tunnel.providerLabel + " · 已连通")
+              : (m.tunnel.providerLabel + " · " + (tunnelLayerState === "connecting" ? "连接中" : (tunnelLayerState === "unknown" || tunnelLayerState === "checking" ? "检测中" : "未连通")))));
     const tunnelTitle = pubLayer?.state === "quota_exhausted"
       ? "ngrok 本月额度已用完，下月 1 日恢复 · 点击切换其他连接方式"
       : (tunnelLayerState === "connected" && m.mcpUrl
-          ? ("对外地址（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n" + (pubLayer?.detail || "") + "\n点击查看或配置隧道")
-          : ("对外地址：" + (pubLayer?.detail || m.tunnel.label) + " · 点击立即应用并重连公网隧道"));
+          ? ("对外地址（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击复制地址")
+          : ("对外地址：" + (pubLayer?.detail || m.tunnel.label) + " · 点击立即配置或重连"));
     const tunnelChip =
-      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
-        '<span class="mcp-layer-dot"></span><span>' + esc(tunnelText) + '</span>' +
+      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-item is-action ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
+        '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">远程通道</span><span class="mcp-layer-v">' + esc(tunnelVal) + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
       '</button>';
 
     const wbTop = researchState?.web_bridge || {};
     const webExtOnline = Boolean(wbTop.online);
     const webHasTab = Boolean(wbTop.online && wbTop.tab_url);
     const webExtCls = webHasTab ? "is-ok" : (webExtOnline ? "is-warn" : "is-off");
-    const webExtLabel = webHasTab
-      ? "Web 浏览器扩展 · 在线"
-      : (webExtOnline ? "Web 浏览器扩展 · 待开网页" : "Web 浏览器扩展 · 未连接");
+    const webExtVal = webHasTab
+      ? "在线"
+      : (webExtOnline ? "待开网页" : "未连接");
     const webExtTitle = webHasTab
       ? "Gemini 网页版浏览器扩展已连接 gemini.google.com（点击查看说明）"
       : (webExtOnline ? "浏览器扩展已连接，但尚未打开 gemini.google.com 标签页（点击查看说明）" : "Gemini 网页版浏览器扩展未连接（点击查看安装引导）");
     const webExtChip =
-      '<button id="btnInlineWebExtChip" type="button" class="mcp-layer-chip ' + webExtCls + '" title="' + esc(webExtTitle) + '">' +
-        '<span class="mcp-layer-dot"></span><span>' + webExtLabel + '</span>' +
+      '<button id="btnInlineWebExtChip" type="button" class="mcp-layer-item is-action ' + webExtCls + '" title="' + esc(webExtTitle) + '">' +
+        '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">浏览器扩展</span><span class="mcp-layer-v">' + webExtVal + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
       '</button>';
 
     layersEl.innerHTML = localChip + procChip + tunnelChip + webExtChip;
@@ -982,9 +1035,11 @@
       const customUrl = String(st.custom_public_url || "").trim();
       const hasAddress = Boolean(ngrokDom || customUrl || st.mcp_url);
 
-      // 1. Already filled & connected: do NOT pop open config fold
+      // 1. Already filled & connected: scroll to networking panel & confirm address
       if (hasAddress && m.tunnel.state === "connected") {
-        toast("✓ 公网隧道已连通：" + (m.mcpUrl || st.mcp_url || activeProv));
+        const netCard = document.getElementById("mcpTunnelInlineCard");
+        netCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        toast("✓ 公网通道已连通：" + (m.mcpUrl || st.mcp_url || activeProv));
         return;
       }
 
@@ -1651,158 +1706,14 @@
     }
   }
 
-  let longSessionConfig = {
-    enabled: true,
-    turnThreshold: 20,
-    charThreshold: 70_000,
-  };
-  const longSessionState = {
-    sessionKey: "default",
-    sessionTitle: "当前会话",
-    turns: 0,
-    mcpChars: 0,
-    snoozeExtraTurns: {},
-    snoozeExtraChars: {},
-    mutedSessions: new Set(),
-  };
-
+  // Automatic long-session handoff reminders are removed: handoff is strictly manual-trigger only.
   function renderLongSessionBanner() {
     const banner = document.getElementById("longSessionBanner");
-    const textEl = document.getElementById("longSessionBannerText");
-    if (!banner || !textEl) return;
-    if (!longSessionConfig.enabled) {
-      banner.style.display = "none";
-      return;
-    }
-    const key = longSessionState.sessionKey || "default";
-    if (longSessionState.mutedSessions.has(key)) {
-      banner.style.display = "none";
-      return;
-    }
-    const turnLimit = longSessionConfig.turnThreshold + Number(longSessionState.snoozeExtraTurns[key] || 0);
-    const hitTurns = longSessionState.turns >= turnLimit;
-    if (!hitTurns) {
-      banner.style.display = "none";
-      return;
-    }
-    const titlePrefix = longSessionState.sessionTitle && longSessionState.sessionTitle !== "当前会话"
-      ? ("「" + longSessionState.sessionTitle + "」")
-      : "当前会话";
-    textEl.textContent = titlePrefix + "已对话 " + longSessionState.turns + " 轮（阈值 " + turnLimit + "），建议压缩交接新开会话以省 Token";
-    banner.style.display = "flex";
-  }
-
-  async function resetSessionBudgetAndCounters({ silent = false } = {}) {
-    longSessionState.turns = 0;
-    longSessionState.mcpChars = 0;
-    const key = longSessionState.sessionKey || "default";
-    delete longSessionState.snoozeExtraTurns[key];
-    delete longSessionState.snoozeExtraChars[key];
-    renderLongSessionBanner();
-    try {
-      await api("/api/cooperation/session-budget/reset", { method: "POST", body: "{}" });
-    } catch {}
-    try {
-      window.webkit?.messageHandlers?.resetLongSessionCounter?.postMessage({ session_key: key });
-    } catch {}
-    if (!silent) toast("已重置当前会话轮数与 MCP 累计统计");
-  }
-
-  window.__onLongSessionTurnUpdate = (payload) => {
-    if (!payload || typeof payload !== "object") return;
-    const nextKey = String(payload.session_key || payload.session_title || "default").trim() || "default";
-    const nextTitle = String(payload.session_title || "当前会话").trim() || "当前会话";
-    if (nextKey !== longSessionState.sessionKey) {
-      longSessionState.sessionKey = nextKey;
-      longSessionState.sessionTitle = nextTitle;
-    } else if (nextTitle) {
-      longSessionState.sessionTitle = nextTitle;
-    }
-    if (Number.isFinite(Number(payload.turns))) {
-      longSessionState.turns = Math.max(0, Math.round(Number(payload.turns)));
-    }
-    renderLongSessionBanner();
-  };
-
-  window.__onSessionBudgetEvent = (eventName, payload) => {
-    if (eventName === "session_budget_reset") {
-      longSessionState.mcpChars = 0;
-      renderLongSessionBanner();
-      return;
-    }
-    if (eventName === "session_budget_warn" && payload) {
-      const chars = Number(payload.total_chars || 0);
-      if (Number.isFinite(chars)) longSessionState.mcpChars = chars;
-      renderLongSessionBanner();
-    }
-  };
-
-  function switchToQueueNewChat() {
-    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-    if (typeof hooks?.selectNewChatTarget === "function") {
-      hooks.selectNewChatTarget({ toggle: false, focusInput: true, silent: false });
-    } else if (typeof window.__COOPERATION_HOOKS__?.selectNewChatTarget === "function") {
-      window.__COOPERATION_HOOKS__.selectNewChatTarget({ toggle: false, focusInput: true, silent: false });
-    }
-  }
-
-  document.getElementById("btnLongSessionHandoff")?.addEventListener("click", async () => {
-    const banner = document.getElementById("longSessionBanner");
     if (banner) banner.style.display = "none";
-    const fallbackSessionKey = String(longSessionState.sessionKey || "").trim();
-    const fallbackTitle = String(longSessionState.sessionTitle || "").trim();
-    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-    await resetSessionBudgetAndCounters({ silent: true });
-    if (typeof window.__runGeminiSelfHandoffFlow === "function") {
-      await window.__runGeminiSelfHandoffFlow({ fallbackSessionKey, fallbackTitle });
-    } else {
-      switchToQueueNewChat();
-    }
-  });
+  }
 
-  document.getElementById("btnLongSessionNewChat")?.addEventListener("click", async () => {
-    const banner = document.getElementById("longSessionBanner");
-    if (banner) banner.style.display = "none";
-    await resetSessionBudgetAndCounters({ silent: true });
-    switchToQueueNewChat();
-    toast("已切换新会话并重置计数");
-  });
-
-  document.getElementById("btnLongSessionSnooze")?.addEventListener("click", () => {
-    const key = longSessionState.sessionKey || "default";
-    longSessionState.snoozeExtraTurns[key] = Number(longSessionState.snoozeExtraTurns[key] || 0) + 5;
-    longSessionState.snoozeExtraChars[key] = Number(longSessionState.snoozeExtraChars[key] || 0) + 25_000;
-    try {
-      window.webkit?.messageHandlers?.syncLongSessionSuppression?.postMessage({
-        action: "snooze",
-        session_key: key,
-        extra_turns: longSessionState.snoozeExtraTurns[key],
-      });
-    } catch {}
-    renderLongSessionBanner();
-    toast("已延后 5 轮再提醒");
-  });
-
-  document.getElementById("btnLongSessionMute")?.addEventListener("click", () => {
-    const key = longSessionState.sessionKey || "default";
-    longSessionState.mutedSessions.add(key);
-    try {
-      window.webkit?.messageHandlers?.syncLongSessionSuppression?.postMessage({
-        action: "mute",
-        session_key: key,
-      });
-    } catch {}
-    renderLongSessionBanner();
-    toast("本会话不再弹出长会话提醒");
-  });
-
-  // Hydrate rolling MCP output char budget on boot (important in two-process :3847/:3848 mode)
-  api("/api/cooperation/session-budget").then((res) => {
-    if (res && Number.isFinite(Number(res.total_chars))) {
-      longSessionState.mcpChars = Number(res.total_chars);
-      renderLongSessionBanner();
-    }
-  }).catch(() => {});
+  window.__onLongSessionTurnUpdate = () => {};
+  window.__onSessionBudgetEvent = () => {};
 
   function applyMcpIdentityUi(control) {
     if (!control) return;
@@ -1816,10 +1727,6 @@
     }
     const notifyOn = control.replyNotifyEnabled !== undefined ? Boolean(control.replyNotifyEnabled) : true;
     const skipFront = control.replyNotifySkipFrontmost !== undefined ? Boolean(control.replyNotifySkipFrontmost) : true;
-    const lsEnabled = control.longSessionRemindEnabled !== undefined ? Boolean(control.longSessionRemindEnabled) : true;
-    const lsTurns = Number.isFinite(Number(control.longSessionTurnThreshold)) ? Math.max(5, Math.min(200, Math.round(Number(control.longSessionTurnThreshold)))) : 20;
-    const lsChars = Number.isFinite(Number(control.longSessionCharThreshold)) ? Math.max(20_000, Math.min(500_000, Math.round(Number(control.longSessionCharThreshold)))) : 70_000;
-    longSessionConfig = { enabled: lsEnabled, turnThreshold: lsTurns, charThreshold: lsChars };
 
     const notifyBadge = document.getElementById("mcpNotifyStateBadge");
     if (notifyBadge) notifyBadge.textContent = notifyOn ? (skipFront ? "已开启 · 前台免打扰" : "已开启") : "已关闭";
@@ -1832,23 +1739,28 @@
     }
     const wrapSkip = document.getElementById("wrapReplyNotifySkipFront");
     if (wrapSkip) wrapSkip.classList.toggle("is-disabled", !notifyOn);
-
-    const chkLs = document.getElementById("chkLongSessionRemindEnabled");
-    if (chkLs) chkLs.checked = lsEnabled;
-    const inpLsTurns = document.getElementById("inpLongSessionTurns");
-    if (inpLsTurns && document.activeElement !== inpLsTurns) inpLsTurns.value = String(lsTurns);
-    const inpLsChars = document.getElementById("inpLongSessionCharsK");
-    if (inpLsChars && document.activeElement !== inpLsChars) inpLsChars.value = String(Math.round(lsChars / 1000));
     renderLongSessionBanner();
 
     try {
       window.webkit?.messageHandlers?.setReplyNotifyConfig?.postMessage({
         enabled: notifyOn,
         skipFrontmost: skipFront,
-        longSessionRemindEnabled: lsEnabled,
-        longSessionTurnThreshold: lsTurns,
+        longSessionRemindEnabled: false,
+        longSessionTurnThreshold: 20,
       });
     } catch {}
+  }
+
+  let mcpNameSavedTimer = null;
+  function flashMcpNameSavedFeedback(text) {
+    const el = document.getElementById("mcpServerNameSavedFeedback");
+    if (!el) return;
+    el.textContent = text || "✓ 已生效";
+    el.hidden = false;
+    clearTimeout(mcpNameSavedTimer);
+    mcpNameSavedTimer = setTimeout(() => {
+      el.hidden = true;
+    }, 3400);
   }
 
   async function saveMcpServerName(rawName) {
@@ -1862,9 +1774,12 @@
       });
       applyMcpIdentityUi(res?.control);
       const eff = res?.control?.effectiveServerName || "mac-mcp-server";
+      flashMcpNameSavedFeedback(clean ? "✓ 已保存并生效" : "✓ 已恢复默认");
       toast(clean ? ("✓ MCP 名称已保存：" + eff) : ("✓ 已恢复默认 MCP 名称：" + eff));
+      return true;
     } catch (err) {
       toast("保存 MCP 名称失败：" + (err?.message || err));
+      return false;
     } finally {
       if (saveBtn) saveBtn.disabled = false;
     }
@@ -1874,12 +1789,15 @@
     const dispBtn = document.getElementById("mcpServerNameDisplayBtn");
     const editWrap = document.getElementById("mcpServerNameEditWrap");
     const input = document.getElementById("mcpServerNameInput");
+    const row = document.getElementById("mcpRowIdentity");
     if (!dispBtn || !editWrap) return;
-    dispBtn.hidden = Boolean(editing);
-    dispBtn.style.display = editing ? "none" : "";
-    editWrap.hidden = !editing;
-    editWrap.style.display = editing ? "" : "none";
-    if (editing && input) {
+    const isEd = Boolean(editing);
+    dispBtn.hidden = isEd;
+    dispBtn.style.display = isEd ? "none" : "";
+    editWrap.hidden = !isEd;
+    editWrap.style.display = isEd ? "" : "none";
+    if (row) row.classList.toggle("is-editing", isEd);
+    if (isEd && input) {
       input.value = String(window.__mcpEffectiveServerName || input.value || "");
       setTimeout(() => {
         input.focus();
@@ -1888,25 +1806,35 @@
     }
   }
 
-  document.getElementById("mcpServerNameDisplayBtn")?.addEventListener("click", () => {
+  document.getElementById("mcpServerNameDisplayBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setMcpNameEditing(true);
+  });
+  document.getElementById("mcpRowIdentity")?.addEventListener("click", (e) => {
+    const editWrap = document.getElementById("mcpServerNameEditWrap");
+    if (!editWrap || !editWrap.hidden) return;
+    if (e.target?.closest?.("button, input")) return;
     setMcpNameEditing(true);
   });
   document.getElementById("btnSaveMcpServerName")?.addEventListener("click", async () => {
     const input = document.getElementById("mcpServerNameInput");
-    await saveMcpServerName(input ? input.value : "");
-    setMcpNameEditing(false);
+    const ok = await saveMcpServerName(input ? input.value : "");
+    if (ok) setMcpNameEditing(false);
   });
   document.getElementById("btnResetMcpServerName")?.addEventListener("click", async () => {
     const input = document.getElementById("mcpServerNameInput");
     if (input) input.value = "";
-    await saveMcpServerName("");
+    const ok = await saveMcpServerName("");
+    if (ok) setMcpNameEditing(false);
+  });
+  document.getElementById("btnCancelMcpServerName")?.addEventListener("click", () => {
     setMcpNameEditing(false);
   });
   document.getElementById("mcpServerNameInput")?.addEventListener("keydown", async (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      await saveMcpServerName(e.currentTarget.value);
-      setMcpNameEditing(false);
+      const ok = await saveMcpServerName(e.currentTarget.value);
+      if (ok) setMcpNameEditing(false);
     } else if (e.key === "Escape") {
       e.preventDefault();
       setMcpNameEditing(false);
@@ -1918,7 +1846,7 @@
       if (wrap && !wrap.hidden && !wrap.contains(document.activeElement)) {
         setMcpNameEditing(false);
       }
-    }, 120);
+    }, 150);
   });
 
   async function saveReplyNotifyConfig(partial) {
@@ -1940,55 +1868,6 @@
   document.getElementById("chkReplyNotifySkipFront")?.addEventListener("change", (e) => {
     saveReplyNotifyConfig({ skip_frontmost: Boolean(e.currentTarget.checked) });
   });
-  document.getElementById("chkLongSessionRemindEnabled")?.addEventListener("change", (e) => {
-    saveReplyNotifyConfig({ long_session_remind_enabled: Boolean(e.currentTarget.checked) });
-  });
-  const inpLsTurnsEl = document.getElementById("inpLongSessionTurns");
-  if (inpLsTurnsEl) {
-    let lastSavedTurns = null;
-    const commitLongSessionTurns = () => {
-      const val = Math.max(5, Math.min(200, Math.round(Number(inpLsTurnsEl.value || 20))));
-      inpLsTurnsEl.value = String(val);
-      if (lastSavedTurns === val) return;
-      lastSavedTurns = val;
-      saveReplyNotifyConfig({ long_session_turn_threshold: val });
-    };
-    inpLsTurnsEl.addEventListener("focus", () => {
-      lastSavedTurns = Number(inpLsTurnsEl.value);
-    });
-    inpLsTurnsEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        lastSavedTurns = null;
-        commitLongSessionTurns();
-        inpLsTurnsEl.blur();
-      }
-    });
-    inpLsTurnsEl.addEventListener("change", commitLongSessionTurns);
-  }
-  const inpLsCharsEl = document.getElementById("inpLongSessionCharsK");
-  if (inpLsCharsEl) {
-    let lastSavedCharsK = null;
-    const commitLongSessionCharsK = () => {
-      const kVal = Math.max(20, Math.min(500, Math.round(Number(inpLsCharsEl.value || 70))));
-      inpLsCharsEl.value = String(kVal);
-      if (lastSavedCharsK === kVal) return;
-      lastSavedCharsK = kVal;
-      saveReplyNotifyConfig({ long_session_char_threshold: kVal * 1000 });
-    };
-    inpLsCharsEl.addEventListener("focus", () => {
-      lastSavedCharsK = Number(inpLsCharsEl.value);
-    });
-    inpLsCharsEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        lastSavedCharsK = null;
-        commitLongSessionCharsK();
-        inpLsCharsEl.blur();
-      }
-    });
-    inpLsCharsEl.addEventListener("change", commitLongSessionCharsK);
-  }
   document.getElementById("btnTestReplyNotify")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.testReplyNotify) {
       window.webkit.messageHandlers.testReplyNotify.postMessage({});
@@ -2060,11 +1939,11 @@
     }
     if (metaEl) {
       metaEl.textContent = servers.length
-        ? (discovered.length > 0 ? (servers.length + " · +" + discovered.length) : String(servers.length))
-        : (discovered.length > 0 ? ("+" + discovered.length) : "0");
+        ? (discovered.length > 0 ? ("已接 " + servers.length + " · 可导 " + discovered.length) : ("已接 " + servers.length))
+        : (discovered.length > 0 ? ("可导 " + discovered.length) : "未接入");
       metaEl.title = servers.length
-        ? ("已配置 " + servers.length + " 个" + (discovered.length > 0 ? (" · 可导入 " + discovered.length + " 个") : ""))
-        : (discovered.length > 0 ? ("未配置 · 可导入 " + discovered.length + " 个本机服务") : "未配置");
+        ? ("已接入 " + servers.length + " 个外部 MCP 服务" + (discovered.length > 0 ? (" · 发现本机 IDE 可导入 " + discovered.length + " 个") : ""))
+        : (discovered.length > 0 ? ("尚未接入 · 发现本机 IDE 可导入 " + discovered.length + " 个服务") : "尚未接入外部 MCP 服务");
     }
     const configuredHtml = servers.length
       ? servers.map((s) => (
@@ -2419,41 +2298,111 @@
     for (let i = 0; i < seed.length; i++) h = ((h * 31) + seed.charCodeAt(i)) >>> 0;
     return '<span class="prov-brand-svg is-fallback" data-tone="' + (h % 6) + '" aria-hidden="true">' + esc(ch) + '</span>';
   }
-  function localAgentRow(a) {
-    const channelLabel = { cli: "命令行", cdp: "桌面直达", queue: "合作队列", none: "仅检测" }[a.channel] || a.channel;
-    const dispatchable = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
-    const isOn = dispatchable && Boolean(a.enabled);
-    const subParts = [channelLabel];
-    if (a.model) subParts.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
-    if (a.quota?.plan) subParts.push(a.quota.plan);
-    const rawQuotaWins = Array.isArray(a.quota?.windows) ? a.quota.windows : [];
-    const displayQuotaWins = rawQuotaWins.filter((w) => {
+  function resolveAgentSharedQuotaGroup(a) {
+    const id = String(a?.id || "").toLowerCase();
+    if (id === "agy" || id === "antigravity-desktop") return "builtin_antigravity";
+    if (id === "gemini-app" || id === "gemini-desktop") return "builtin_gemini_app";
+    if (id === "codex" || id === "codex-desktop" || id === "chatgpt-desktop") return "shared:openai";
+    if (id === "claude" || id === "claude-desktop") return "shared:anthropic";
+    if (id === "opencode" || id === "opencode-desktop") return "shared:opencode";
+    if (id === "kimi" || id === "kimi-desktop") return "shared:kimi";
+    const pid = String(a?.provider_id || a?.providerId || "").toLowerCase();
+    return pid ? ("prov:" + pid) : "";
+  }
+  function formatAgentQuotaPct(val) {
+    const n = Math.max(0, Math.min(100, Number(val) || 0));
+    const rounded1 = Math.round(n * 10) / 10;
+    return (Number.isInteger(rounded1) ? String(rounded1) : rounded1.toFixed(1)) + "%";
+  }
+  function buildFallbackQuotaFromAgent(a) {
+    const rawWins = Array.isArray(a?.quota?.windows) ? a.quota.windows : [];
+    const displayWins = rawWins.filter((w) => {
       if (!w) return false;
       const k = String(w.kind || "").toLowerCase();
       const lbl = String(w.label || "");
       if (k === "window_5h" || k === "5h" || /5\s*(h|小时)|5h\s*滚动/i.test(lbl)) return false;
       return true;
     });
-    const quotaSum = window.__GC_PROVIDERS_STATE__?.getQuotaSummaryForProvider?.(a.provider_id || a.providerId || "", a.id) || null;
-    const quotaDetailParts = [];
-    for (const w of displayQuotaWins) {
-      if (w.kind === "balance" && w.remaining !== null && w.remaining !== undefined) {
-        const sym = w.unit === "cny" ? "¥" : (w.unit === "usd" ? "$" : "");
-        const suf = sym ? "" : (" " + String(w.unit || "").toUpperCase());
-        quotaDetailParts.push("余额 " + sym + w.remaining + suf);
-      } else if (w.kind === "credits_pool" && w.remaining !== null && w.remaining !== undefined) {
-        quotaDetailParts.push(w.total ? ("积分剩余 " + w.remaining + " / " + w.total) : ("积分剩余 " + w.remaining));
-      } else if (w.usedPercent !== null && w.usedPercent !== undefined && Number.isFinite(Number(w.usedPercent))) {
-        const remPct = Math.max(0, Math.min(100, Math.round(100 - Number(w.usedPercent))));
-        const cleanLbl = String(w.label || "").replace(/\s*·\s*1周滚动额度$/i, "周额度").replace(/^Antigravity\s*额度\s*·\s*/i, "");
-        quotaDetailParts.push((cleanLbl || "周额度") + " 剩余 " + remPct + "%");
+    const balanceWin = displayWins.find((w) => w.kind === "balance" && w.remaining != null);
+    if (balanceWin) {
+      const sym = balanceWin.unit === "cny" ? "¥" : (balanceWin.unit === "usd" ? "$" : "");
+      const suf = sym ? "" : (" " + String(balanceWin.unit || "").toUpperCase());
+      const num = Number(balanceWin.remaining);
+      return {
+        text: "余额 " + sym + balanceWin.remaining + suf,
+        tone: Number.isFinite(num) && num <= 5 ? "warn" : "ok",
+        detail: "账户余额 " + sym + balanceWin.remaining + suf,
+      };
+    }
+    const creditsWin = displayWins.find((w) => w.kind === "credits_pool" && w.remaining != null);
+    if (creditsWin) {
+      const rem = Number(creditsWin.remaining);
+      const tot = Number(creditsWin.total);
+      if (Number.isFinite(tot) && tot > 0) {
+        const pct = Math.max(0, Math.min(100, (rem / tot) * 100));
+        return {
+          text: "积分 剩 " + formatAgentQuotaPct(pct),
+          tone: pct <= 10 ? "danger" : (pct <= 30 ? "warn" : "ok"),
+          detail: (creditsWin.label || "积分") + " 剩余 " + rem + " / " + tot,
+        };
       }
+      return {
+        text: "积分剩 " + rem.toLocaleString(),
+        tone: rem <= 0 ? "danger" : "ok",
+        detail: (creditsWin.label || "积分") + " 剩余 " + rem.toLocaleString(),
+      };
     }
-    if (!quotaSum && quotaDetailParts.length) {
-      subParts.push(quotaDetailParts[0]);
+    const pctItems = [];
+    for (const w of displayWins) {
+      if (w.usedPercent == null || !Number.isFinite(Number(w.usedPercent))) continue;
+      const rem = Math.max(0, Math.min(100, 100 - Number(w.usedPercent)));
+      const rawLbl = String(w.label || "");
+      let poolLabel = "";
+      if (/agy.*claude|claude.*oss/i.test(rawLbl)) poolLabel = "Claude 7d";
+      else if (/antigravity/i.test(rawLbl)) poolLabel = "Gemini 7d";
+      else {
+        poolLabel = rawLbl
+          .replace(/滚动额度/g, "")
+          .replace(/1周/g, "7d")
+          .replace(/每周/g, "周")
+          .replace(/\s*·\s*/g, " ")
+          .trim();
+      }
+      pctItems.push({ label: poolLabel, rem });
     }
+    if (pctItems.length) {
+      pctItems.sort((x, y) => x.rem - y.rem);
+      const tight = pctItems[0];
+      const detail = pctItems.map((x) => (x.label || "周限额") + " 剩 " + formatAgentQuotaPct(x.rem)).join(" · ");
+      if (!tight.label && pctItems.length > 1) {
+        return { text: "额度见额度页", tone: "neutral", detail };
+      }
+      const lbl = tight.label || "周限额";
+      return {
+        text: lbl + " 剩 " + formatAgentQuotaPct(tight.rem),
+        tone: tight.rem <= 10 ? "danger" : (tight.rem <= 30 ? "warn" : "ok"),
+        detail: pctItems.length > 1 ? (detail + "（多池取最紧缺）") : detail,
+      };
+    }
+    return null;
+  }
+
+  function localAgentRow(a, quotaCtx = null) {
+    const channelLabel = { cli: "命令行", cdp: "桌面直达", queue: "合作队列", none: "仅检测" }[a.channel] || a.channel;
+    const dispatchable = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
+    const isOn = dispatchable && Boolean(a.enabled);
+    const subParts = [channelLabel];
+    if (a.model) subParts.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
+    if (a.quota?.plan) subParts.push(a.quota.plan);
+
+    const liveSum = window.__GC_PROVIDERS_STATE__?.getQuotaSummaryForProvider?.(a.provider_id || a.providerId || "", a.id) || null;
+    const quotaSum = liveSum || buildFallbackQuotaFromAgent(a);
+    const sharedGroupKey = quotaSum?.sharedGroup || resolveAgentSharedQuotaGroup(a);
+    const peerPrimary = sharedGroupKey && quotaCtx?.primaryByGroup?.get(sharedGroupKey) || null;
+    const isSharedDuplicate = Boolean(peerPrimary && peerPrimary.id !== a.id);
+
     if ((a.channel === "none" || a.channel === "queue") && a.channel_note) subParts.push(a.channel_note);
-    const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : "", ...quotaDetailParts].filter(Boolean).join(" · ");
+    const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : "", quotaSum?.detail || ""].filter(Boolean).join(" · ");
     const probe = isOn ? (localAgentsProbeResults[a.id] || null) : null;
     const probeSec = probe && typeof probe.elapsed_ms === "number" ? (" " + (probe.elapsed_ms / 1000).toFixed(1) + "s") : "";
     let probeErrHtml = "";
@@ -2512,10 +2461,17 @@
           return '<span class="agent-meta-pill ' + cls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>';
         })()
       : "";
-    const quotaPillTitle = quotaDetailParts.length ? quotaDetailParts.join(" · ") : "关联额度页实时余量";
-    const quotaPillHtml = quotaSum
-      ? '<span class="agent-meta-pill is-quota-' + esc(quotaSum.tone || "ok") + '" title="' + esc(quotaPillTitle) + '">' + esc(quotaSum.text) + '</span>'
-      : "";
+    let quotaPillHtml = "";
+    if (isSharedDuplicate) {
+      const peerShort = peerPrimary.channel === "cdp" ? "桌面版" : (peerPrimary.channel === "cli" ? "CLI" : peerPrimary.label);
+      const sharedText = "与" + peerShort + "共享额度";
+      const sharedTitle = "与 " + peerPrimary.label + " 共用同一账号额度" + (quotaSum?.detail ? ("：" + quotaSum.detail) : "");
+      quotaPillHtml = '<span class="agent-meta-pill is-quota-shared" title="' + esc(sharedTitle) + '">' + esc(sharedText) + '</span>';
+    } else if (quotaSum) {
+      const quotaPillTitle = quotaSum.detail || "与额度页同一数据源";
+      const toneCls = quotaSum.tone === "neutral" ? "is-quota-shared" : ("is-quota-" + esc(quotaSum.tone || "ok"));
+      quotaPillHtml = '<span class="agent-meta-pill ' + toneCls + '" title="' + esc(quotaPillTitle) + '">' + esc(quotaSum.text) + '</span>';
+    }
     return (
       '<div class="agent-list-row' + (!dispatchable ? ' is-dim' : '') + (probeErrHtml ? ' has-probe-err' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
         '<div class="agent-row-top">' +
@@ -2570,8 +2526,8 @@
     const enabledCount = enabledDispList.length;
     const foldedCount = disabledDispList.length + installCliList.length + modelApiList.length;
     if (metaEl) {
-      metaEl.textContent = enabledCount + "/" + dispList.length;
-      metaEl.title = "已就绪 " + enabledCount + "/" + dispList.length + " · 待补齐 " + installCliList.length;
+      metaEl.textContent = "已启 " + enabledCount + "/" + dispList.length;
+      metaEl.title = "已开启可派单 " + enabledCount + " 个，共 " + dispList.length + " 个支持派单的本机 AI · 另有 " + installCliList.length + " 项待补齐";
     }
 
     const helpBtn = document.getElementById("btnLocalAgentsHelp");
@@ -2611,10 +2567,22 @@
     const showFolded = localAgentsExpanded || enabledCount === 0;
     let html = "";
     // Group 1: 已就绪（已开启始终显示；已关闭随折叠区展开）
+    // Shared-quota deduplication: when Desktop + CLI share one account quota (e.g. Antigravity Desktop & CLI),
+    // show the pool-named quota on the desktop card (or first visible card) and mark its sibling as "与桌面版共享额度".
     html += '<div class="agent-group-sec">';
     const visibleDisp = showFolded ? dispList : enabledDispList;
+    const primaryByGroup = new Map();
+    for (const item of visibleDisp) {
+      const grp = resolveAgentSharedQuotaGroup(item);
+      if (!grp) continue;
+      const existing = primaryByGroup.get(grp);
+      if (!existing || (existing.channel !== "cdp" && item.channel === "cdp")) {
+        primaryByGroup.set(grp, item);
+      }
+    }
+    const quotaCtx = { primaryByGroup };
     if (visibleDisp.length) {
-      html += '<div class="agent-cards-grid">' + visibleDisp.map(localAgentRow).join("") + '</div>';
+      html += '<div class="agent-cards-grid">' + visibleDisp.map((item) => localAgentRow(item, quotaCtx)).join("") + '</div>';
     } else {
       html += '<div class="agent-list-card"><div class="mcp-flat-empty">暂未检测到已登录的命令行 AI，装好 CLI 并登录后自动出现在这里。</div></div>';
     }
@@ -2854,6 +2822,7 @@
     refreshExternalMcpHub();
     document.querySelector('.tab-btn[data-tab="mcp"]')?.addEventListener("click", () => {
       if (!localAgentsLastData) refreshLocalAgents(false, false);
+      else renderLocalAgentsView(localAgentsLastData);
       refreshResearchJobs(false);
       refreshExternalMcpHub();
     });
@@ -3008,7 +2977,7 @@
     }
   });
 
-  // ===== 5. MCP TOOL CATALOG (SLIDE-OVER DRAWER) =====
+  // ===== 5. MCP TOOL CATALOG (MACOS INSPECTOR PANEL) =====
   const TOOL_CATALOG_STORAGE_PROFILE_KEY = "gc_tool_catalog_profile_v1";
   const TOOL_CATALOG_STORAGE_CAT_KEY = "gc_tool_catalog_cat_v1";
   const TOOL_CATALOG_REFRESH_TTL_MS = 60 * 1000;
@@ -3018,6 +2987,12 @@
   let toolCatalogFetchedAt = 0;
   let toolCatalogDrawerOpen = false;
   let toolCatalogCloseTimer = null;
+  let catalogSelectedToolName = "";
+  let catalogCompactDetailOpen = false;
+
+  function isToolModalCompact() {
+    return window.innerWidth <= 860;
+  }
 
   function loadStoredCatalogPref(key, fallback) {
     try {
@@ -3051,16 +3026,18 @@
       return;
     }
     if (!toolCatalogState) {
-      metaEl.textContent = "工具加载中";
+      metaEl.textContent = "正在读取内置工具目录…";
       countEl.textContent = "";
       return;
     }
 
     const total = Number(toolCatalogState.total || 0);
+    const totalRo = Number(toolCatalogState.read_only_count || 0);
+    const totalRw = Number(toolCatalogState.write_count || 0);
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
     const frozenCoreCount = Number(toolCatalogState.frozen_core_count || 0);
-    metaEl.textContent = categories.length + " 个分类 · 远程冻结 " + frozenCoreCount + " 核心门面";
-    countEl.textContent = total + " 个";
+    metaEl.textContent = categories.length + " 个分类 · 只读 " + totalRo + " / 写执行 " + totalRw + " · 远程默认暴露 " + frozenCoreCount + " 核心门面";
+    countEl.textContent = total + " 个工具";
   }
 
   function matchesCatalogSearch(cat, tool, q, profileKeywordsByGroup) {
@@ -3082,6 +3059,16 @@
     ) {
       return true;
     }
+    if (Array.isArray(tool.params)) {
+      for (const p of tool.params) {
+        if (
+          String(p?.name || "").toLowerCase().includes(q) ||
+          String(p?.description || "").toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+      }
+    }
     const groups = Array.isArray(tool.groups) ? tool.groups : [];
     for (const g of groups) {
       const kws = profileKeywordsByGroup.get(g);
@@ -3090,8 +3077,125 @@
     return false;
   }
 
+  function findToolWithCategory(toolName) {
+    if (!toolName || !toolCatalogState) return null;
+    const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
+    for (const cat of categories) {
+      for (const t of (cat.tools || [])) {
+        if (t.name === toolName) return { tool: t, category: cat };
+      }
+    }
+    return null;
+  }
+
+  function syncToolInspectorViewMode() {
+    const drawerEl = document.getElementById("toolCatalogDrawer");
+    const backBtn = document.getElementById("btnToolDetailBack");
+    const titleEl = document.getElementById("toolCatalogDrawerTitle");
+    const subEl = document.getElementById("toolInspectorSubtitle");
+    const compactDetail = Boolean(isToolModalCompact() && catalogCompactDetailOpen && catalogSelectedToolName);
+    if (drawerEl) drawerEl.classList.toggle("is-compact-detail", compactDetail);
+    if (backBtn) backBtn.hidden = !compactDetail;
+    if (titleEl) titleEl.textContent = compactDetail ? "工具详情" : "工具与能力";
+    if (subEl) subEl.hidden = compactDetail;
+  }
+
+  function syncSelectedToolRowHighlight() {
+    const root = document.getElementById("mcpToolCatalogRoot");
+    if (!root) return;
+    root.querySelectorAll("[data-inspect-tool]").forEach((btn) => {
+      const active = btn.dataset.inspectTool === catalogSelectedToolName;
+      btn.classList.toggle("is-selected", active);
+      btn.setAttribute("aria-current", active ? "true" : "false");
+    });
+  }
+
+  function renderToolDetailView() {
+    const detailEl = document.getElementById("mcpToolDetailView");
+    syncToolInspectorViewMode();
+    syncSelectedToolRowHighlight();
+    if (!detailEl) return;
+    const found = findToolWithCategory(catalogSelectedToolName);
+    if (!found) {
+      detailEl.innerHTML = '<div class="tool-detail-empty">点击左侧列表中的任意工具，在此查看完整说明与参数定义</div>';
+      return;
+    }
+    const { tool, category } = found;
+    const profiles = Array.isArray(toolCatalogState?.profiles) ? toolCatalogState.profiles : [];
+    const profileLabelMap = new Map(profiles.map((p) => [p.value, p.label]));
+    const groupLabels = (Array.isArray(tool.groups) ? tool.groups : [])
+      .filter((g) => g !== "all")
+      .map((g) => profileLabelMap.get(g) || g);
+    const params = Array.isArray(tool.params) ? tool.params : [];
+    const isRo = Boolean(tool.read_only);
+    const copySvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+
+    detailEl.innerHTML =
+      '<div class="tool-detail-card">' +
+        '<div class="tool-detail-head">' +
+          '<div class="tool-detail-title-wrap">' +
+            '<span class="tool-row-icon ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true">' +
+              (isRo
+                ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
+                : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>') +
+            '</span>' +
+            '<code class="tool-detail-name">' + esc(tool.name) + '</code>' +
+          '</div>' +
+          '<button type="button" class="btn xs primary" id="btnCopyDetailToolName">' + copySvg + '<span>复制工具名</span></button>' +
+        '</div>' +
+        '<div class="tool-detail-badges">' +
+          '<span class="tool-perm-badge ' + (isRo ? "is-ro" : "is-rw") + '">' + (isRo ? "只读 · 安全查阅" : "写/执行 · 修改或运行") + '</span>' +
+          (tool.frozen_core
+            ? '<span class="tool-core-badge">核心门面 · 远程默认直接暴露</span>'
+            : '<span class="tool-meta-chip">远程按需调起（via invoke_tool）</span>') +
+          '<span class="tool-meta-chip">分类：' + esc(category.label) + '</span>' +
+        '</div>' +
+        '<div class="tool-detail-section">' +
+          '<div class="tool-detail-sec-label">功能说明</div>' +
+          '<div class="tool-detail-desc">' + esc(tool.description || "暂无说明") + '</div>' +
+        '</div>' +
+        (groupLabels.length
+          ? '<div class="tool-detail-section">' +
+              '<div class="tool-detail-sec-label">所属场景</div>' +
+              '<div class="tool-detail-groups">' +
+                groupLabels.map((lbl) => '<span class="tool-meta-chip">' + esc(lbl) + '</span>').join("") +
+              '</div>' +
+            '</div>'
+          : '') +
+        '<div class="tool-detail-section">' +
+          '<div class="tool-detail-sec-label">参数定义（' + params.length + '）</div>' +
+          (params.length
+            ? '<div class="tool-param-list">' +
+                params.map((p) => (
+                  '<div class="tool-param-row">' +
+                    '<div class="tool-param-top">' +
+                      '<code class="tool-param-name">' + esc(p.name) + '</code>' +
+                      '<span class="tool-param-req ' + (p.required ? "is-req" : "is-opt") + '">' + (p.required ? "必填" : "可选") + '</span>' +
+                      '<code class="tool-param-type">' + esc(p.type || "any") + '</code>' +
+                    '</div>' +
+                    (p.description ? '<div class="tool-param-desc">' + esc(p.description) + '</div>' : '') +
+                  '</div>'
+                )).join("") +
+              '</div>'
+            : '<div class="tool-param-empty">该工具无需传入参数，直接调用即可。</div>') +
+        '</div>' +
+      '</div>';
+
+    const copyBtn = document.getElementById("btnCopyDetailToolName");
+    copyBtn?.addEventListener("click", () => {
+      copyText(tool.name, "已复制工具名：" + tool.name);
+      if (copyBtn) {
+        copyBtn.innerHTML = '<span>✓ 已复制</span>';
+        setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.innerHTML = copySvg + '<span>复制工具名</span>';
+        }, 1500);
+      }
+    });
+  }
+
   function renderToolCatalog() {
     renderToolCatalogEntry();
+    syncToolInspectorViewMode();
 
     const root = document.getElementById("mcpToolCatalogRoot");
     const summaryEl = document.getElementById("toolCatalogDrawerSummary");
@@ -3115,11 +3219,13 @@
       document.getElementById("btnRetryToolCatalog")?.addEventListener("click", () => {
         refreshToolCatalog({ force: true });
       });
+      renderToolDetailView();
       return;
     }
     if (!toolCatalogState) {
       if (summaryEl) summaryEl.textContent = "工具加载中…";
       root.innerHTML = '<div class="tool-drawer-empty">工具加载中…</div>';
+      renderToolDetailView();
       return;
     }
 
@@ -3127,6 +3233,8 @@
     const totalRo = Number(toolCatalogState.read_only_count || 0);
     const totalRw = Number(toolCatalogState.write_count || 0);
     const frozenCoreCount = Number(toolCatalogState.frozen_core_count || 0);
+    const onDemandCount = Math.max(0, total - frozenCoreCount);
+    const roPct = total > 0 ? Math.round((totalRo / total) * 100) : 50;
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
     const rawProfiles = Array.isArray(toolCatalogState.profiles) ? toolCatalogState.profiles : [];
     const orderedProfiles = [
@@ -3134,30 +3242,59 @@
       ...rawProfiles.filter((p) => p.value !== "all"),
     ];
 
-    if (orderedProfiles.length && !orderedProfiles.some((p) => p.value === catalogScenarioFilter)) {
+    if (
+      catalogScenarioFilter !== "__frozen_core__" &&
+      orderedProfiles.length &&
+      !orderedProfiles.some((p) => p.value === catalogScenarioFilter)
+    ) {
       catalogScenarioFilter = "all";
       saveStoredCatalogPref(TOOL_CATALOG_STORAGE_PROFILE_KEY, "all");
     }
 
-    const activeProfileMeta = orderedProfiles.find((p) => p.value === catalogScenarioFilter) || orderedProfiles[0] || null;
     if (summaryEl) {
-      summaryEl.textContent =
-        total + " 个工具 · 只读 " + totalRo + " · 写/执行 " + totalRw + " · 核心门面 " + frozenCoreCount;
+      summaryEl.innerHTML =
+        '<div class="tool-stat-block">' +
+          '<div class="tool-stat-head">' +
+            '<strong>共 ' + total + ' 个内置工具</strong>' +
+            '<span class="tool-stat-split">只读 ' + totalRo + ' · 写/执行 ' + totalRw + '</span>' +
+          '</div>' +
+          '<div class="tool-stat-bar" aria-hidden="true">' +
+            '<span class="tool-stat-bar-ro" style="width:' + roPct + '%;"></span>' +
+            '<span class="tool-stat-bar-rw" style="width:' + (100 - roPct) + '%;"></span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="tool-stat-block is-core">' +
+          '<div class="tool-stat-head">' +
+            '<strong>' + frozenCoreCount + ' 个核心门面</strong>' +
+            '<span class="tool-stat-tag">远程默认直接暴露</span>' +
+          '</div>' +
+          '<div class="tool-stat-note">连云端 AI 时仅直接露出这 ' + frozenCoreCount + ' 个高频工具以省 Token，其余 ' + onDemandCount + ' 个通过 find_tools / invoke_tool 按需调起。</div>' +
+        '</div>';
     }
 
     if (groupsRoot) {
-      groupsRoot.innerHTML = orderedProfiles
-        .map((p) => {
-          const isActive = catalogScenarioFilter === p.value;
-          const cnt = Number(p.tool_count ?? 0);
-          return (
-            '<button type="button" role="tab" class="tool-profile-pill' + (isActive ? " active" : "") + '" data-scenario-group="' + esc(p.value) + '" aria-selected="' + (isActive ? "true" : "false") + '">' +
-              '<span>' + esc(p.label) + '</span>' +
-              '<span class="tool-profile-pill-count">' + cnt + '</span>' +
-            '</button>'
-          );
-        })
-        .join("");
+      const allProfile = orderedProfiles.find((p) => p.value === "all");
+      const scenarioProfiles = orderedProfiles.filter((p) => p.value !== "all");
+      const renderSideItem = (val, label, count) => {
+        const isActive = catalogScenarioFilter === val;
+        return (
+          '<button type="button" role="tab" class="tool-side-item' + (isActive ? " active" : "") + '" data-scenario-group="' + esc(val) + '" aria-selected="' + (isActive ? "true" : "false") + '">' +
+            '<span class="tool-side-label">' + esc(label) + '</span>' +
+            '<span class="tool-side-count">' + count + '</span>' +
+          '</button>'
+        );
+      };
+      groupsRoot.innerHTML =
+        '<div class="tool-side-group">' +
+          '<div class="tool-side-heading">视图</div>' +
+          renderSideItem("all", allProfile?.label || "全部工具", allProfile ? Number(allProfile.tool_count ?? total) : total) +
+          renderSideItem("__frozen_core__", "核心门面", frozenCoreCount) +
+        '</div>' +
+        '<div class="tool-side-group">' +
+          '<div class="tool-side-heading">按场景</div>' +
+          scenarioProfiles.map((p) => renderSideItem(p.value, p.label, Number(p.tool_count ?? 0))).join("") +
+        '</div>';
+
       groupsRoot.querySelectorAll("button[data-scenario-group]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const val = String(btn.dataset.scenarioGroup || "all");
@@ -3168,8 +3305,11 @@
       });
     }
 
+    const activeProfileMeta = orderedProfiles.find((p) => p.value === catalogScenarioFilter) || orderedProfiles[0] || null;
     if (groupDescEl) {
-      groupDescEl.textContent = activeProfileMeta?.desc || "";
+      groupDescEl.textContent = catalogScenarioFilter === "__frozen_core__"
+        ? ("远程模式默认冻结暴露的 " + frozenCoreCount + " 个核心门面工具，兼顾高频操作与极低 Token 占用")
+        : (activeProfileMeta?.desc || "");
     }
 
     const profileKeywordsByGroup = new Map();
@@ -3189,7 +3329,9 @@
     const baseFilteredCategories = categories
       .map((cat) => {
         const matched = (cat.tools || []).filter((t) => {
-          if (catalogScenarioFilter !== "all") {
+          if (catalogScenarioFilter === "__frozen_core__") {
+            if (!t.frozen_core) return false;
+          } else if (catalogScenarioFilter !== "all") {
             const tGroups = Array.isArray(t.groups) ? t.groups : [];
             if (!tGroups.includes(catalogScenarioFilter)) return false;
           }
@@ -3228,11 +3370,18 @@
       .filter((cat) => cat.tools.length > 0);
 
     if (!filteredCategories.length) {
-      root.innerHTML = '<div class="tool-drawer-empty">没有匹配的工具</div>';
+      catalogSelectedToolName = "";
+      root.innerHTML = '<div class="tool-drawer-empty">没有匹配的工具，试试清空搜索词或切换权限筛选</div>';
+      renderToolDetailView();
       return;
     }
 
-    const isSearching = q.length > 0;
+    const visibleToolNames = new Set(filteredCategories.flatMap((c) => c.tools.map((t) => t.name)));
+    if (!catalogSelectedToolName || !visibleToolNames.has(catalogSelectedToolName)) {
+      catalogSelectedToolName = filteredCategories[0].tools[0]?.name || "";
+    }
+
+    const isSearching = q.length > 0 || catalogScenarioFilter === "__frozen_core__";
     let activeOpenId = catalogExpandedCategoryId;
     if (!isSearching) {
       if (activeOpenId === "__none__") {
@@ -3241,6 +3390,9 @@
         activeOpenId = filteredCategories[0].id;
       }
     }
+
+    const roIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const rwIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
 
     root.innerHTML =
       '<div class="tool-acc-list">' +
@@ -3259,14 +3411,29 @@
                     '<span class="tool-acc-arrow" aria-hidden="true">›</span>' +
                   '</span>' +
                 '</button>' +
-                '<div class="tool-acc-body"' + (isOpen ? '' : ' hidden') + '>' +
+                '<div class="tool-acc-body tool-list-rows"' + (isOpen ? '' : ' hidden') + '>' +
                   cat.tools
-                    .map((t) => (
-                      '<button type="button" class="mcp-tool-pill ' + (t.read_only ? "ro" : "rw") + '" data-copy-tool="' + esc(t.name) + '" title="' + esc((t.read_only ? "[只读] " : "[写/执行] ") + (t.description || t.name)) + '">' +
-                        '<span class="ink-dot ' + (t.read_only ? "ok" : "warn") + '"></span>' +
-                        '<code>' + esc(t.name) + '</code>' +
-                      '</button>'
-                    ))
+                    .map((t) => {
+                      const isRo = Boolean(t.read_only);
+                      const isSelected = t.name === catalogSelectedToolName;
+                      const shortDesc = String(t.description || "").replace(/\s+/g, " ").trim();
+                      return (
+                        '<button type="button" class="tool-list-row' + (isSelected ? " is-selected" : "") + '" data-inspect-tool="' + esc(t.name) + '" aria-current="' + (isSelected ? "true" : "false") + '">' +
+                          '<span class="tool-row-icon ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true">' + (isRo ? roIconSvg : rwIconSvg) + '</span>' +
+                          '<span class="tool-row-main">' +
+                            '<span class="tool-row-name-line">' +
+                              '<code class="tool-row-code">' + esc(t.name) + '</code>' +
+                              (t.frozen_core ? '<span class="tool-core-chip">核心门面</span>' : '') +
+                            '</span>' +
+                            '<span class="tool-row-desc">' + esc(shortDesc || "查看工具说明与参数") + '</span>' +
+                          '</span>' +
+                          '<span class="tool-row-trailing">' +
+                            '<span class="tool-perm-badge ' + (isRo ? "is-ro" : "is-rw") + '">' + (isRo ? "只读" : "写/执行") + '</span>' +
+                            '<span class="tool-row-chevron" aria-hidden="true">›</span>' +
+                          '</span>' +
+                        '</button>'
+                      );
+                    })
                     .join("") +
                 '</div>' +
               '</div>'
@@ -3295,12 +3462,17 @@
       });
     });
 
-    root.querySelectorAll("[data-copy-tool]").forEach((btn) => {
+    root.querySelectorAll("[data-inspect-tool]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const name = btn.dataset.copyTool;
-        if (name) copyText(name, "已复制工具名：" + name);
+        const name = String(btn.dataset.inspectTool || "");
+        if (!name) return;
+        catalogSelectedToolName = name;
+        if (isToolModalCompact()) catalogCompactDetailOpen = true;
+        renderToolDetailView();
       });
     });
+
+    renderToolDetailView();
   }
 
   function openToolCatalogDrawer() {
@@ -3316,6 +3488,7 @@
     }
 
     catalogSearchQuery = "";
+    catalogCompactDetailOpen = false;
     if (searchInp) searchInp.value = "";
 
     toolCatalogDrawerOpen = true;
@@ -3348,7 +3521,8 @@
     const backdrop = document.getElementById("toolCatalogDrawerBackdrop");
     const entryBtn = document.getElementById("btnOpenToolCatalogDrawer");
     toolCatalogDrawerOpen = false;
-    drawer?.classList.remove("open");
+    catalogCompactDetailOpen = false;
+    drawer?.classList.remove("open", "is-compact-detail");
     backdrop?.classList.remove("open");
     drawer?.setAttribute("aria-hidden", "true");
     entryBtn?.setAttribute("aria-expanded", "false");
@@ -3395,6 +3569,10 @@
     }
     openToolCatalogDrawer();
   });
+  document.getElementById("btnToolDetailBack")?.addEventListener("click", () => {
+    catalogCompactDetailOpen = false;
+    syncToolInspectorViewMode();
+  });
   document.getElementById("btnCloseToolCatalogDrawer")?.addEventListener("click", closeToolCatalogDrawer);
   document.getElementById("toolCatalogDrawerBackdrop")?.addEventListener("click", closeToolCatalogDrawer);
   document.getElementById("mcpCatalogSearchInput")?.addEventListener("input", (e) => {
@@ -3410,9 +3588,17 @@
     }
     renderToolCatalog();
   });
+  window.addEventListener("resize", () => {
+    if (toolCatalogDrawerOpen) syncToolInspectorViewMode();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && toolCatalogDrawerOpen) {
       e.preventDefault();
+      if (isToolModalCompact() && catalogCompactDetailOpen) {
+        catalogCompactDetailOpen = false;
+        syncToolInspectorViewMode();
+        return;
+      }
       closeToolCatalogDrawer();
     }
   });
@@ -3885,6 +4071,8 @@
       }
     } else if (evtName === "research_job") {
       refreshResearchJobs();
+    } else if (evtName === "quota_updated" || evtName === "providers_updated") {
+      if (localAgentsLastData) renderLocalAgentsView(localAgentsLastData);
     }
   };
 
@@ -3901,6 +4089,9 @@
     refreshPinStatus,
     refreshResearchJobs,
     refreshToolCatalog,
+    refreshAgentQuotaBadges: () => {
+      if (localAgentsLastData) renderLocalAgentsView(localAgentsLastData);
+    },
     openAuditModal,
     onSseStateChanged: (connected) => {
       sseConnectedState = Boolean(connected);

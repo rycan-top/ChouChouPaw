@@ -143,7 +143,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (acctName && (!a.label || a.label === "主账号")) {
       a.label = acctName.slice(0, 48);
     }
-    defaultQuotaEngine.clearThrottle(p.id);
+    defaultQuotaEngine.clearThrottle(p.id, a.id);
     saveProvidersConfig(cfg);
     const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "muse_sync" });
     const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
@@ -231,7 +231,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (body.plan && String(body.plan).trim()) {
       a.plan = String(body.plan).trim().slice(0, 20);
     }
-    defaultQuotaEngine.clearThrottle(p.id);
+    defaultQuotaEngine.clearThrottle(p.id, a.id);
     saveProvidersConfig(cfg);
     const snapshot = await fetchQuota(p, a, fetch, undefined, { force: true, reason: "workbuddy_panel_sync" });
     const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
@@ -408,7 +408,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (detPlan?.plan) acct.plan = detPlan.plan;
     p.activeAccountId = acct.id;
     setAccountSecret(acct.authRef, rawKey);
-    defaultQuotaEngine.clearThrottle(p.id);
+    defaultQuotaEngine.clearThrottle(p.id, acct.id);
     saveProvidersConfig(cfg);
     const snapshot = await fetchQuota(p, acct, fetch, undefined, { force: true, reason: "add_key" });
     const alertRes = await evaluateProviderAlertIfEnabled(p, acct, snapshot);
@@ -471,7 +471,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     if (!p || !a) { sendJson(res, 404, { ok: false, error: "账号不存在" }); return true; }
     const resBind = bindCliAuthSlot(p.id, a.id);
     if (!resBind.ok) { sendJson(res, 400, resBind); return true; }
-    defaultQuotaEngine.clearThrottle(p.id);
+    defaultQuotaEngine.clearThrottle(p.id, a.id);
     const detected = detectLocalProviderPlan(p.id);
     if (detected.plan) {
       a.plan = detected.plan;
@@ -487,7 +487,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const a = p?.accounts.find((x) => x.id === body.accountId);
     if (!a) { sendJson(res, 404, { ok: false, error: "账号不存在" }); return true; }
     setAccountSecret(a.authRef, String(body.key || "").trim());
-    defaultQuotaEngine.clearThrottle(p.id);
+    defaultQuotaEngine.clearThrottle(p.id, a.id);
     sendJson(res, 200, { ok: true, config: publicProvidersView() });
     return true;
   }
@@ -516,15 +516,13 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const reason = String(body.reason || "");
     if (cachedOnly) {
       const cachedSnap = getCachedProviderSnapshot(p, a);
-      if (cachedSnap) {
-        sendJson(res, 200, {
-          ok: true,
-          cached: true,
-          snapshot: cachedSnap,
-          history: getQuotaHistory(p.id, a.id, 30),
-        });
-        return true;
-      }
+      sendJson(res, 200, {
+        ok: true,
+        cached: Boolean(cachedSnap),
+        snapshot: cachedSnap || null,
+        history: getQuotaHistory(p.id, a.id, 30),
+      });
+      return true;
     }
     const snapshot = await fetchQuota(p, a, fetch, undefined, { auto: isAuto || cachedOnly, force: isForce, reason });
     const localPlan = detectLocalProviderPlan(p.id);

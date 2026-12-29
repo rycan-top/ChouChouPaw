@@ -401,6 +401,13 @@ export function getAllSettings() {
     queue_auto_forward: isQueueAutoForwardOn((k, d) => (map[k] !== undefined ? map[k] : d)),
     gemini_app_installed: isGeminiAppInstalled(),
     queue_automation_enabled: map.queue_automation_enabled !== "0",
+    // Stage 2: One-shot scheduled queue send (defaults OFF; requires warning ack before enabling)
+    scheduled_send_enabled: map.scheduled_send_enabled === "1",
+    schedule_ack_at: map.schedule_ack_at || "",
+    scheduled_daily_limit: (() => {
+      const n = Math.round(Number(map.scheduled_daily_limit));
+      return Number.isFinite(n) && n >= 1 && n <= 100 ? n : 10;
+    })(),
     verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? 3) || 0)),
     quota_refresh_interval_min: [0, 1, 3, 5, 10].includes(Number(map.quota_refresh_interval_min))
       ? Number(map.quota_refresh_interval_min)

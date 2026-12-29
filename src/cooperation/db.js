@@ -296,6 +296,20 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "target_channel")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN target_channel TEXT NOT NULL DEFAULT '';");
   }
+  // Stage 2: One-shot scheduled queue send fields
+  if (!queueCols.some((col) => col.name === "scheduled_at")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN scheduled_at TEXT NOT NULL DEFAULT '';");
+  }
+  if (!queueCols.some((col) => col.name === "schedule_status")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN schedule_status TEXT NOT NULL DEFAULT '';");
+  }
+  if (!queueCols.some((col) => col.name === "attempts")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;");
+  }
+  if (!queueCols.some((col) => col.name === "failure_reason")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN failure_reason TEXT NOT NULL DEFAULT '';");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_queue_scheduled ON queue_items(schedule_status, scheduled_at);");
 
   // Safe schema migrations for folders (Folder-as-Project)
   const folderCols = db.prepare("PRAGMA table_info(folders)").all();
@@ -322,6 +336,12 @@ export function getDb() {
   }
   if (!convCols.some((col) => col.name === "session_key")) {
     db.exec("ALTER TABLE conversations ADD COLUMN session_key TEXT NOT NULL DEFAULT '';");
+  }
+  if (!convCols.some((col) => col.name === "summary_updated_at")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN summary_updated_at TEXT NOT NULL DEFAULT '';");
+  }
+  if (!convCols.some((col) => col.name === "notes")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN notes TEXT NOT NULL DEFAULT '';");
   }
 
   // New tables for Prompt History, Session Drafts, Turn Checkpoints, and Verify Gate Runs
@@ -806,6 +826,8 @@ function formatConversationRow(row) {
     tags: parseJsonArray(row.tags),
     is_starred: Boolean(row.is_starred),
     summary: row.summary || "",
+    summary_updated_at: row.summary_updated_at || "",
+    notes: row.notes || "",
     export_path: row.export_path || "",
     parent_conv_id: row.parent_conv_id || "",
     fork_turn: Number(row.fork_turn || 0),
@@ -837,6 +859,8 @@ export function organizeConversation({
   tags,
   is_starred,
   summary,
+  summary_updated_at,
+  notes,
   export_path,
   parent_conv_id,
   fork_turn,
@@ -891,13 +915,21 @@ export function organizeConversation({
     const nextTags = tags !== undefined ? normalizeTags(tags) : parseJsonArray(existing.tags);
     const nextStarred = is_starred !== undefined ? (is_starred ? 1 : 0) : existing.is_starred;
     const nextSummary = summary !== undefined ? String(summary || "") : existing.summary;
+    const summaryChanged = summary !== undefined && String(summary || "").trim() !== String(existing.summary || "").trim();
+    const nextSummaryUpdatedAt =
+      summary_updated_at !== undefined
+        ? String(summary_updated_at || "").trim()
+        : summaryChanged
+          ? (nextSummary.trim() ? ts : "")
+          : (existing.summary_updated_at || "");
+    const nextNotes = notes !== undefined ? String(notes || "") : (existing.notes || "");
     const nextExportPath = export_path !== undefined ? String(export_path || "") : existing.export_path;
     const nextParentConvId = parent_conv_id !== undefined ? String(parent_conv_id || "") : existing.parent_conv_id || "";
     const nextForkTurn = fork_turn !== undefined ? Number(fork_turn || 0) : Number(existing.fork_turn || 0);
 
     db.prepare(
       `UPDATE conversations
-       SET title = ?, gemini_conv_id = ?, session_key = ?, folder_id = ?, tags = ?, is_starred = ?, summary = ?, export_path = ?, parent_conv_id = ?, fork_turn = ?, updated_at = ?
+       SET title = ?, gemini_conv_id = ?, session_key = ?, folder_id = ?, tags = ?, is_starred = ?, summary = ?, summary_updated_at = ?, notes = ?, export_path = ?, parent_conv_id = ?, fork_turn = ?, updated_at = ?
        WHERE id = ?`,
     ).run(
       nextTitle,
@@ -907,6 +939,8 @@ export function organizeConversation({
       JSON.stringify(nextTags),
       nextStarred,
       nextSummary,
+      nextSummaryUpdatedAt,
+      nextNotes,
       nextExportPath,
       nextParentConvId,
       nextForkTurn,
@@ -960,9 +994,14 @@ export function organizeConversation({
   const newId = id || makeId("conv");
   const cleanTags = normalizeTags(tags);
   const finalSessionKey = normalizedSessionKey || makeSessionKeyFromTitle(cleanTitle);
+  const initialSummary = String(summary || "");
+  const initialSummaryUpdatedAt =
+    summary_updated_at !== undefined
+      ? String(summary_updated_at || "").trim()
+      : (initialSummary.trim() ? ts : "");
   db.prepare(
-    `INSERT INTO conversations (id, title, gemini_conv_id, session_key, folder_id, tags, is_starred, summary, export_path, parent_conv_id, fork_turn, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO conversations (id, title, gemini_conv_id, session_key, folder_id, tags, is_starred, summary, summary_updated_at, notes, export_path, parent_conv_id, fork_turn, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     newId,
     cleanTitle,
@@ -971,7 +1010,9 @@ export function organizeConversation({
     resolvedFolderId,
     JSON.stringify(cleanTags),
     is_starred ? 1 : 0,
-    String(summary || ""),
+    initialSummary,
+    initialSummaryUpdatedAt,
+    String(notes || ""),
     String(export_path || ""),
     String(parent_conv_id || ""),
     Number(fork_turn || 0),
@@ -1650,6 +1691,10 @@ function formatQueueRow(row) {
     delivery_error: row.delivery_error || "",
     is_paused: Boolean(row.is_paused),
     target_channel: row.target_channel === "web" || row.target_channel === "app" ? row.target_channel : "",
+    scheduled_at: row.scheduled_at || "",
+    schedule_status: row.schedule_status || "",
+    attempts: Math.max(0, Number(row.attempts || 0)),
+    failure_reason: row.failure_reason || "",
     sort_order: Number(row.sort_order || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -1727,6 +1772,10 @@ export function addQueueItem({
   verify_fingerprint = "",
   is_paused = false,
   target_channel = "",
+  scheduled_at = "",
+  schedule_status = "",
+  attempts = 0,
+  failure_reason = "",
   status = "pending",
 }) {
   const db = getDb();
@@ -1772,9 +1821,16 @@ export function addQueueItem({
   const initialChannel = target_channel === "web" || target_channel === "app" ? target_channel : "";
   const initialVerifyStatus = String(verify_status || "").trim()
     || (initialStatus === "sent" && String(verify_cmd || "").trim() ? "pending" : "");
+  const cleanScheduledAt = String(scheduled_at || "").trim();
+  const VALID_SCHED = new Set(["scheduled", "due", "sending", "sent", "late_sent", "expired", "cancelled", "failed"]);
+  const initialScheduleStatus = cleanScheduledAt
+    ? (VALID_SCHED.has(String(schedule_status || "").trim()) ? String(schedule_status).trim() : "scheduled")
+    : "";
+  const initialAttempts = Math.max(0, Math.round(Number(attempts) || 0));
+  const initialFailureReason = String(failure_reason || "").trim().slice(0, 400);
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, scheduled_at, schedule_status, attempts, failure_reason, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1798,6 +1854,10 @@ export function addQueueItem({
     String(verify_fingerprint || "").trim(),
     is_paused ? 1 : 0,
     initialChannel,
+    cleanScheduledAt,
+    initialScheduleStatus,
+    initialAttempts,
+    initialFailureReason,
     order,
     ts,
     ts,
@@ -1867,7 +1927,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel },
+  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, scheduled_at, schedule_status, attempts, failure_reason },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1998,9 +2058,20 @@ export function updateQueueItem(
   const nextChannel = target_channel !== undefined
     ? (target_channel === "web" || target_channel === "app" ? target_channel : "")
     : (existing.target_channel || "");
+  const nextScheduledAt = scheduled_at !== undefined ? String(scheduled_at || "").trim() : (existing.scheduled_at || "");
+  const VALID_SCHED = new Set(["", "scheduled", "due", "sending", "sent", "late_sent", "expired", "cancelled", "failed"]);
+  const nextScheduleStatus = schedule_status !== undefined
+    ? (VALID_SCHED.has(String(schedule_status || "").trim()) ? String(schedule_status || "").trim() : (existing.schedule_status || ""))
+    : (existing.schedule_status || "");
+  const nextAttempts = attempts !== undefined && Number.isFinite(Number(attempts))
+    ? Math.max(0, Math.round(Number(attempts)))
+    : Math.max(0, Number(existing.attempts || 0));
+  const nextFailureReason = failure_reason !== undefined
+    ? String(failure_reason || "").trim().slice(0, 400)
+    : (existing.failure_reason || "");
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, target_channel = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, target_channel = ?, scheduled_at = ?, schedule_status = ?, attempts = ?, failure_reason = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -2022,6 +2093,10 @@ export function updateQueueItem(
     nextVerifyFingerprint,
     nextPaused,
     nextChannel,
+    nextScheduledAt,
+    nextScheduleStatus,
+    nextAttempts,
+    nextFailureReason,
     nextOrder,
     nowIso(),
     id,
@@ -2091,10 +2166,12 @@ export function popNextQueueItem() {
       `SELECT q.* FROM queue_items q
        WHERE q.status = 'pending'
          AND COALESCE(q.is_paused, 0) = 0
+         AND (COALESCE(q.scheduled_at, '') = '' OR q.schedule_status = 'due')
          AND NOT EXISTS (
            SELECT 1 FROM queue_items p
            WHERE p.status = 'pending'
              AND COALESCE(p.is_paused, 0) = 1
+             AND COALESCE(p.scheduled_at, '') = ''
              AND COALESCE(p.session_key, '') = COALESCE(q.session_key, '')
              AND (
                p.sort_order < q.sort_order
@@ -2161,10 +2238,12 @@ export function claimNextQueueItem(updated_by = "Gemini") {
       `SELECT q.* FROM queue_items q
        WHERE q.status = 'pending'
          AND COALESCE(q.is_paused, 0) = 0
+         AND (COALESCE(q.scheduled_at, '') = '' OR q.schedule_status = 'due')
          AND NOT EXISTS (
            SELECT 1 FROM queue_items p
            WHERE p.status = 'pending'
              AND COALESCE(p.is_paused, 0) = 1
+             AND COALESCE(p.scheduled_at, '') = ''
              AND COALESCE(p.session_key, '') = COALESCE(q.session_key, '')
              AND (
                p.sort_order < q.sort_order
@@ -2194,6 +2273,214 @@ export function completeQueueItem(id, { status = "done", result_summary = "", up
     result_summary,
     updated_by,
   });
+}
+
+// ==================== STAGE 2: SCHEDULED QUEUE HELPERS ====================
+
+export function listScheduledQueueItems({ activeOnly = false } = {}) {
+  const db = getDb();
+  const rows = activeOnly
+    ? db
+        .prepare(
+          `SELECT * FROM queue_items
+           WHERE COALESCE(scheduled_at, '') != ''
+             AND status = 'pending'
+             AND schedule_status IN ('scheduled', 'due')
+           ORDER BY scheduled_at ASC, sort_order ASC, created_at ASC`,
+        )
+        .all()
+    : db
+        .prepare(
+          `SELECT * FROM queue_items
+           WHERE COALESCE(scheduled_at, '') != ''
+           ORDER BY scheduled_at ASC, sort_order ASC, created_at ASC`,
+        )
+        .all();
+  return rows.map(formatQueueRow);
+}
+
+export function markScheduledItemDue(id) {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET schedule_status = 'due', updated_at = ?
+       WHERE id = ? AND status = 'pending' AND schedule_status = 'scheduled' AND COALESCE(is_paused, 0) = 0`,
+    )
+    .run(nowIso(), id);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", "schedule_due", updated.id);
+  return updated;
+}
+
+export function claimScheduledQueueItem(id, claimToken, { allowFailedRetry = false } = {}) {
+  const db = getDb();
+  const token = "dispatch:" + String(claimToken || "").trim();
+  if (!id || token === "dispatch:") return null;
+  const sql = allowFailedRetry
+    ? `UPDATE queue_items
+       SET status = 'in_progress',
+           schedule_status = 'sending',
+           attempts = COALESCE(attempts, 0) + 1,
+           failure_reason = '',
+           is_paused = 0,
+           updated_by = ?,
+           updated_at = ?
+       WHERE id = ?
+         AND COALESCE(scheduled_at, '') != ''
+         AND schedule_status IN ('failed', 'expired')`
+    : `UPDATE queue_items
+       SET status = 'in_progress',
+           schedule_status = 'sending',
+           attempts = COALESCE(attempts, 0) + 1,
+           failure_reason = '',
+           updated_by = ?,
+           updated_at = ?
+       WHERE id = ?
+         AND status = 'pending'
+         AND COALESCE(is_paused, 0) = 0
+         AND COALESCE(scheduled_at, '') != ''
+         AND schedule_status IN ('scheduled', 'due')`;
+  const info = db.prepare(sql).run(token, nowIso(), id);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", "schedule_claimed", updated.id);
+  return updated;
+}
+
+export function settleScheduledQueueItem(id, claimToken, { outcome = "sent", failure_reason = "" } = {}) {
+  const db = getDb();
+  const token = "dispatch:" + String(claimToken || "").trim();
+  if (!id || token === "dispatch:") return null;
+  let nextStatus = "sent";
+  let nextSched = "sent";
+  if (outcome === "late_sent") {
+    nextStatus = "sent";
+    nextSched = "late_sent";
+  } else if (outcome === "failed") {
+    nextStatus = "failed";
+    nextSched = "failed";
+  } else if (outcome === "release") {
+    nextStatus = "pending";
+    nextSched = "due";
+  }
+  const cleanReason = String(failure_reason || "").trim().slice(0, 400);
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET status = ?,
+           schedule_status = ?,
+           failure_reason = ?,
+           updated_by = ?,
+           updated_at = ?
+       WHERE id = ? AND status = 'in_progress' AND schedule_status = 'sending' AND updated_by = ?`,
+    )
+    .run(nextStatus, nextSched, cleanReason, nextStatus === "sent" ? "Scheduler" : "Scheduler", nowIso(), id, token);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", `schedule_${nextSched}`, updated.id);
+  return updated;
+}
+
+export function markScheduledItemExpired(id, reason = "错过预定发送时间超过 2 小时，已作废") {
+  const db = getDb();
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET status = 'failed',
+           schedule_status = 'expired',
+           failure_reason = ?,
+           updated_by = 'Scheduler',
+           updated_at = ?
+       WHERE id = ? AND status = 'pending' AND schedule_status IN ('scheduled', 'due')`,
+    )
+    .run(cleanReason, nowIso(), id);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", "schedule_expired", updated.id);
+  return updated;
+}
+
+export function markScheduledItemFailed(id, reason = "") {
+  const db = getDb();
+  const cleanReason = String(reason || "").trim().slice(0, 400);
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET status = 'failed',
+           schedule_status = 'failed',
+           failure_reason = ?,
+           updated_by = 'Scheduler',
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(cleanReason, nowIso(), id);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", "schedule_failed", updated.id);
+  return updated;
+}
+
+export function pauseAllScheduledQueueItems() {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET is_paused = 1, updated_at = ?
+       WHERE COALESCE(scheduled_at, '') != ''
+         AND status = 'pending'
+         AND schedule_status IN ('scheduled', 'due')
+         AND COALESCE(is_paused, 0) = 0`,
+    )
+    .run(nowIso());
+  const count = Number(info.changes || 0);
+  if (count > 0) emitChange("queue", "scheduled_paused_all", null);
+  return count;
+}
+
+export function recoverStuckSendingScheduledItems() {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `UPDATE queue_items
+       SET status = 'failed',
+           schedule_status = 'failed',
+           failure_reason = CASE
+             WHEN COALESCE(failure_reason, '') = '' THEN '上次定时发送中断，为防重复发送已转为失败，请核对后手动重试'
+             ELSE failure_reason
+           END,
+           updated_at = ?
+       WHERE COALESCE(scheduled_at, '') != ''
+         AND schedule_status = 'sending'`,
+    )
+    .run(nowIso());
+  const count = Number(info.changes || 0);
+  if (count > 0) emitChange("queue", "scheduled_recovered", null);
+  return count;
+}
+
+export function countTodayScheduledItems(nowMs = Date.now()) {
+  const db = getDb();
+  const d = new Date(nowMs);
+  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+  const endOfDay = startOfDay + 24 * 60 * 60 * 1000;
+  const rows = db
+    .prepare(
+      `SELECT scheduled_at, schedule_status FROM queue_items
+       WHERE COALESCE(scheduled_at, '') != ''
+         AND schedule_status NOT IN ('cancelled')`,
+    )
+    .all();
+  let count = 0;
+  for (const r of rows) {
+    const ms = Date.parse(String(r.scheduled_at || ""));
+    if (Number.isFinite(ms) && ms >= startOfDay && ms < endOfDay) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function clearQueueItems(mode = "sent") {

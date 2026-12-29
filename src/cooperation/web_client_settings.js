@@ -358,11 +358,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     window.__gcSyncQuotaRefreshUi?.(refreshSec, refreshOn);
     restartQuotaPillPollTimer(refreshOn ? refreshSec : 0);
     applyForwardChannelUi(settings);
+    const chkSched = document.getElementById("chkScheduledSendEnabled");
+    if (chkSched) chkSched.checked = settings.scheduled_send_enabled === true;
+    const inpSchedLim = document.getElementById("inpScheduledDailyLimit");
+    if (inpSchedLim && document.activeElement !== inpSchedLim) {
+      const lim = Number(settings.scheduled_daily_limit);
+      inpSchedLim.value = String(Number.isFinite(lim) && lim >= 1 && lim <= 100 ? lim : 10);
+    }
+    const schedDesc = document.getElementById("settingsScheduledDesc");
+    if (schedDesc) {
+      schedDesc.textContent = settings.scheduled_send_enabled === true
+        ? "已开启单次定时发送（不支持每天/每周重复）；关闭总开关后，已有待定时任务会自动暂停。"
+        : "允许给队列任务指定单次发送时间（不做重复执行）。关闭后，已有待定时任务将自动暂停。";
+    }
     if (state?.settings) {
       state.settings.queue_automation_enabled = settings.queue_automation_enabled !== false;
       state.settings.verify_max_retries = Number(settings.verify_max_retries ?? 3);
       state.settings.quota_refresh_interval_sec = refreshSec;
       state.settings.quota_refresh_enabled = refreshOn;
+      state.settings.scheduled_send_enabled = settings.scheduled_send_enabled === true;
+      state.settings.schedule_ack_at = settings.schedule_ack_at || "";
+      state.settings.scheduled_daily_limit = Number(settings.scheduled_daily_limit || 10);
     }
   }
 
@@ -464,6 +480,67 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     });
   }
+
+  document.getElementById("chkScheduledSendEnabled")?.addEventListener("change", async (e) => {
+    const wantOn = Boolean(e.target.checked);
+    if (wantOn) {
+      const acked = Boolean(state?.settings?.schedule_ack_at);
+      if (!acked) {
+        const confirmed = typeof window.__openScheduleWarningDialog === "function"
+          ? await window.__openScheduleWarningDialog()
+          : false;
+        if (!confirmed) {
+          e.target.checked = false;
+          return;
+        }
+      }
+      try {
+        const res = await api("/api/cooperation/settings", {
+          method: "POST",
+          body: JSON.stringify({ scheduled_send_enabled: true, schedule_ack_confirm: true }),
+        });
+        applyQueueAutomationSettingsUi(res?.settings);
+        window.__refreshScheduleStatusSummary?.();
+        toast("✓ 已开启队列单次定时发送");
+      } catch (err) {
+        e.target.checked = false;
+        toast("开启定时发送失败：" + (err?.message || err));
+      }
+      return;
+    }
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ scheduled_send_enabled: false }),
+      });
+      applyQueueAutomationSettingsUi(res?.settings);
+      window.__refreshScheduleStatusSummary?.();
+      await loadState();
+      const pausedCnt = Number(res?.paused_scheduled_count || 0);
+      toast(pausedCnt > 0
+        ? ("已关闭定时发送总开关，已暂停 " + pausedCnt + " 条待定时任务")
+        : "已关闭定时发送总开关");
+    } catch (err) {
+      e.target.checked = true;
+      toast("关闭定时发送失败：" + (err?.message || err));
+    }
+  });
+  document.getElementById("inpScheduledDailyLimit")?.addEventListener("change", async (e) => {
+    const raw = Math.round(Number(e.currentTarget.value || 10));
+    const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(100, raw)) : 10;
+    e.currentTarget.value = String(clamped);
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ scheduled_daily_limit: clamped }),
+      });
+      applyQueueAutomationSettingsUi(res?.settings);
+      window.__refreshScheduleStatusSummary?.();
+      toast("✓ 每日定时发送上限已设为 " + clamped + " 条");
+    } catch (err) {
+      toast("保存每日定时上限失败：" + (err?.message || err));
+    }
+  });
 
   document.getElementById("chkQueueEnabled")?.addEventListener("change", async (e) => {
     const on = Boolean(e.target.checked);
@@ -920,6 +997,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   };
   let availableUpdateState = null;
+  let updateUiPhase = "idle"; // "idle" | "available" | "downloading" | "installing" | "relaunching" | "error"
   let lastUnifiedUpdateCheckAt = 0;
   let lastHotUpdateCheckAt = 0;
   let unifiedUpdateInFlight = false;
@@ -927,25 +1005,36 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
 
   const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";
+  const APPLIED_HOT_SIG_KEY = "gc_applied_hot_sig_v1";
+
+  function isUpdateFlowActive() {
+    return updateUiPhase === "downloading"
+      || updateUiPhase === "installing"
+      || updateUiPhase === "relaunching"
+      || updateUiPhase === "error";
+  }
 
   function getHotSig(hotRes) {
     if (!hotRes || typeof hotRes !== "object") return "";
     return String(hotRes.latest_build || hotRes.hot_build || hotRes.sha256 || "").trim();
   }
 
-  function hasUnseenHotNotes(hotRes) {
+  function hasPendingHotUpdate(hotRes) {
     if (!hotRes || typeof hotRes !== "object") return false;
-    if (hotRes.has_hot_update && !hotRes.needs_shell_upgrade) return true;
-    // Never show a trailing hot-update reminder on a freshly upgraded native shell where no hot bundle is active.
-    if (!hotRes.hot_active) return false;
-    const notes = String(hotRes.notes || "").trim();
+    if (!hotRes.has_hot_update || hotRes.needs_shell_upgrade) return false;
     const sig = getHotSig(hotRes);
-    if (!notes || !sig) return false;
+    if (!sig) return true;
     try {
-      return localStorage.getItem(HOT_NOTES_SEEN_KEY) !== sig;
-    } catch {
-      return false;
-    }
+      if (localStorage.getItem(APPLIED_HOT_SIG_KEY) === sig) return false;
+    } catch {}
+    return true;
+  }
+
+  function markHotBuildApplied(sig) {
+    const s = String(sig || "").trim();
+    if (!s) return;
+    try { localStorage.setItem(APPLIED_HOT_SIG_KEY, s); } catch {}
+    markHotNotesSeen(s);
   }
 
   function mergeShellAndHotNotes(appNotesRaw, hotNotesRaw) {
@@ -972,12 +1061,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function updateAvailableIndicators(avail) {
     availableUpdateState = avail || null;
     const hasShell = Boolean(avail && avail.kind === "shell");
-    const hasHot = Boolean(avail && avail.kind === "hot");
-    const suppressDots = Boolean(hasShell && avail?.suppressDots);
-    // Hot updates ONLY show indicator dots in three places:
-    // (1) Home Settings entry (#gearUpdateDot), (2) Settings sidebar About tab (#settingsAboutUpdateDot),
-    // and (3) Settings -> Check Updates (#settingsUpdateDot).
-    // When both hot update and shell update trigger simultaneously, suppress the redundant dots.
+    const hasHot = Boolean(avail && avail.kind === "hot" && avail.pending !== false);
+    const capsuleActive = isUpdateFlowActive() || Boolean(document.getElementById("updateRestartPill")?.classList.contains("visible"));
+    if (!capsuleActive) {
+      updateUiPhase = (hasShell || hasHot) ? "available" : "idle";
+    }
+    const suppressDots = Boolean((hasShell && avail?.suppressDots) || capsuleActive);
+    // Single-surface update state machine:
+    // - While downloading/installing/relaunching/error (capsuleActive), hide BOTH top banner and ALL indicator dots.
+    // - Only show indicator dots when a target version/build genuinely newer than the active effective version is pending.
     const gearDot = document.getElementById("gearUpdateDot");
     const aboutNavDot = document.getElementById("settingsAboutUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
@@ -1007,11 +1099,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           dismissed = sessionStorage.getItem(HOME_UPDATE_DISMISS_KEY) === getUpdateSig(avail);
         } catch {}
       }
-      const capsuleActive = Boolean(document.getElementById("updateRestartPill")?.classList.contains("visible"));
       if (hasShell && !dismissed && !capsuleActive) {
         const cleanVer = String(avail.version || "").replace(/^v/, "");
+        const curShell = String(avail.shellVersion || "").replace(/^v/, "");
         if (homeText) {
-          homeText.textContent = "发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新";
+          homeText.textContent = avail.needsShellUpgrade
+            ? ("原生客户端需更新至" + (cleanVer ? (" v" + cleanVer) : "新版") + (curShell ? ("（当前原生壳 v" + curShell + "）") : ""))
+            : ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新");
         }
         if (homeBtn && !homeBtn.disabled) {
           homeBtn.textContent = "立即更新";
@@ -1087,6 +1181,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (!pill || !labelEl) return;
 
     clearUpdateCapsuleTimers();
+    updateUiPhase = stage === "verifying" ? "installing" : (stage === "info" ? "idle" : stage);
     pill.setAttribute("data-stage", stage);
     pill.setAttribute("data-mode", mode);
 
@@ -1133,9 +1228,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     pill.classList.add("visible");
     pill.setAttribute("aria-hidden", "false");
 
-    if (stage === "downloading" || stage === "verifying" || stage === "installing" || stage === "relaunching") {
-      const homeBanner = document.getElementById("homeUpdateBanner");
-      if (homeBanner) homeBanner.style.display = "none";
+    // Enforce single update surface: whenever capsule is shown (download/install/relaunch/error),
+    // hide the top update banner and suppress indicator dots so two update UIs never coexist.
+    const homeBanner = document.getElementById("homeUpdateBanner");
+    if (homeBanner) homeBanner.style.display = "none";
+    for (const dotId of ["gearUpdateDot", "settingsAboutUpdateDot", "settingsUpdateDot"]) {
+      const dotEl = document.getElementById(dotId);
+      if (dotEl) dotEl.style.display = "none";
     }
 
     if (autoHideMs > 0) {
@@ -1152,6 +1251,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function hideUpdateStatusPill() {
     clearUpdateCapsuleTimers();
     _updateCapsuleRetryFn = null;
+    updateUiPhase = availableUpdateState ? "available" : "idle";
     const pill = document.getElementById("updateRestartPill");
     if (!pill) return;
     pill.classList.remove("visible");
@@ -1611,6 +1711,30 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       return;
     }
 
+    const hotAlreadyAtLatest = Boolean(res?.hot_already_at_latest);
+    const cleanEffective = String(res?.effective_version || hotRes?.effective_version || cleanShell || "").replace(/^v/, "");
+    if (hotAlreadyAtLatest) {
+      const dlUrl = String(res?.download_url || res?.releases_url || lastUpdateDownloadUrl || "").trim();
+      const sizeBytes = Number(res?.size_bytes || 0);
+      const canInstallNative = Boolean(window.webkit?.messageHandlers?.installAppUpdate && dlUrl);
+      openUpdateResultDialog({
+        preferWebDialog: true,
+        badge: "热更新已是最新",
+        badgeTone: "ok",
+        title: "当前已是最新功能",
+        message: "当前已通过热更新运行 v" + (cleanEffective || cleanLatest) + "（原生安装包为 v" + cleanShell + "，完全兼容，无需重复更新）。如需同步升级原生安装包，可点击下方按钮。",
+        notes: String(hotRes?.notes || res?.notes || "").trim(),
+        showFallbackNotes: false,
+        actionLabel: dlUrl ? (canInstallNative ? "按需更新原生安装包" : "查看安装包 ↗") : "",
+        actionUrl: canInstallNative ? "" : dlUrl,
+        primaryFn: canInstallNative
+          ? () => runShellAppUpdate({ version: cleanLatest || cleanEffective, downloadUrl: dlUrl, sizeBytes })
+          : null,
+        closeLabel: "知道了",
+      });
+      return;
+    }
+
     const hotNotesStr = hotRes?.hot_active ? String(hotRes?.notes || "").trim() : "";
     if (hotNotesStr) {
       markHotNotesSeen(getHotSig(hotRes));
@@ -1671,6 +1795,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       closeSettingsModalForUpdate();
       setUpdateButtonsBusy(true, "下载中…");
       showUpdateCapsule({ stage: "downloading", text: "正在下载热更新…", percent: 0, mode: "full" });
+    } else {
+      updateUiPhase = "downloading";
+      updateAvailableIndicators(availableUpdateState);
     }
 
     let relaunching = false;
@@ -1698,10 +1825,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
       if (applyRes?.ok) {
         relaunching = true;
-        if (!silent) {
-          markHotNotesSeen(getHotSig(info));
-          if (availableUpdateState?.kind === "hot") updateAvailableIndicators(null);
-        }
+        // Always record applied hot build and clear pending indicators (both silent & manual)
+        // so neither the gear blue dot nor any banner persists during or after reload.
+        markHotBuildApplied(getHotSig(info));
+        availableUpdateState = null;
         showUpdateRestartCountdown({
           seconds: Number(applyRes.countdown_seconds) || 3,
           finalText: "正在刷新…",
@@ -1716,6 +1843,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           closable: true,
           retryFn: () => applyHotUpdateNow(info, { silent: false }),
         });
+      } else if (silent) {
+        updateUiPhase = availableUpdateState ? "available" : "idle";
+        updateAvailableIndicators(availableUpdateState);
       }
       return applyRes;
     } finally {
@@ -1767,12 +1897,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
       const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
 
-      // 1. Evaluate shell update FIRST: when both a shell version update and a hot update exist,
-      //    merge both descriptions into ONE single shell-update reminder and skip separate hot apply
-      //    so the user is never prompted twice (before or after upgrading the shell version).
+      // 1. Evaluate shell update FIRST: only trigger when native shell upgrade is strictly required
+      //    (min_shell_version > shell_version) OR remote release is genuinely newer than active effective version.
       const needsShell = Boolean(hotRes?.needs_shell_upgrade) || Boolean(appRes?.has_update);
       if (needsShell) {
         const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/, "");
+        const curShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
         const dlUrl = String(appRes?.download_url || appRes?.releases_url || hotRes?.releases_url || "").trim();
         const bothUpdating = Boolean(hotRes?.has_hot_update || hotRes?.needs_shell_upgrade);
         const hotSig = getHotSig(hotRes);
@@ -1782,11 +1912,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           ...(appRes || {}),
           ok: true,
           has_update: true,
+          needs_shell_upgrade: Boolean(hotRes?.needs_shell_upgrade),
           includes_hot_update: bothUpdating,
           hot_sig: hotSig,
           latest_version: cleanVer,
-          current_version: appRes?.current_version || hotRes?.current_version || "",
-          shell_version: appRes?.shell_version || hotRes?.shell_version || "",
+          current_version: curShell,
+          shell_version: curShell,
           download_url: dlUrl,
           releases_url: appRes?.releases_url || hotRes?.releases_url || dlUrl,
           size_bytes: Number(appRes?.size_bytes || 0),
@@ -1797,6 +1928,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         updateAvailableIndicators({
           kind: "shell",
           version: cleanVer,
+          shellVersion: curShell,
+          needsShellUpgrade: Boolean(hotRes?.needs_shell_upgrade),
           build: hotSig,
           includesHot: bothUpdating,
           message: merged.message,
@@ -1811,7 +1944,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
 
       // 2. Pure hot update (no shell version update available): auto-apply silently when enabled.
-      if (hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade) {
+      const pendingHot = hasPendingHotUpdate(hotRes);
+      if (pendingHot) {
         const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
         const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
         if (autoApplyHot && allowAutoHot && canNativeHot) {
@@ -1819,25 +1953,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         }
       }
 
-      // 3. Up to date (or offline error)
+      // 3. Up to date (or already up to date via hot bundle)
       const appErr = !appRes || appRes.status === "offline" || appRes.ok === false;
       const hotErr = !hotRes || hotRes.status === "offline" || hotRes.status === "invalid_manifest" || hotRes.ok === false;
       if (!appErr || !hotErr) {
         const cleanShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
+        const cleanEffective = String(appRes?.effective_version || hotRes?.effective_version || cleanShell || "").replace(/^v/, "");
         const hotSig = getHotSig(hotRes);
-        if (hotSig && !hotRes?.has_hot_update && !hotRes?.hot_active) {
+        if (hotSig && !pendingHot) {
           markHotNotesSeen(hotSig);
         }
         const hotNotesStr = hotRes?.hot_active ? String(hotRes?.notes || "").trim() : "";
-        const showHotDot = hasUnseenHotNotes(hotRes);
-        if (showHotDot) {
+        if (pendingHot) {
           updateAvailableIndicators({
             kind: "hot",
             build: hotSig,
             notes: String(hotRes?.notes || "").trim(),
-            pending: Boolean(hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade),
+            pending: true,
           });
         } else {
+          // Current effective version equals target version (or hot update already applied):
+          // unconditionally clear banner and all indicator dots.
           updateAvailableIndicators(null);
         }
         const baseMsg = appRes && !appErr && appRes.message
@@ -1848,6 +1984,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           ok: true,
           has_update: false,
           shell_version: cleanShell,
+          effective_version: cleanEffective,
           current_version: cleanShell,
           message: baseMsg,
           notes: hotNotesStr,
@@ -3509,7 +3646,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
               '<div class="card-meta">账户可用余额</div>' +
               '<div class="quota-ds-amount muted">--</div>' +
             '</div>' +
-            '<span class="card-meta">' + esc(ds.error || "点击右上角「刷新余额」拉取实时金额") + '</span>' +
+            '<span class="card-meta">' + esc(ds.error || "等待自动同步或点击顶部全局刷新拉取实时金额") + '</span>' +
           '</div>';
       } else {
         dsBalanceHeroHtml =
@@ -3538,7 +3675,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                 '<span class="quota-card-title">' + esc(ds.title || "DeepSeek · 官方 API 余额与账本") + '</span>' +
                 '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
                   '<span class="tag-quiet">' + fmtInkBadge(ds.badge || "") + '</span>' +
-                  (ds.configured ? '<button id="btnRefreshDeepseekBal" class="btn xs" type="button" title="直接调用 DeepSeek /user/balance 刷新实时余额">刷新余额</button>' : '') +
                   '<button id="btnOpenDeepseekKey" class="btn xs primary" type="button">' + (ds.configured ? "改 Key" : "配置 Key") + '</button>' +
                 '</div>' +
               '</div>' +
@@ -3599,22 +3735,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const commonCardsHtml = balanceCards.map((item) => {
       const hasPct = item.pct !== null && item.pct !== undefined && Number.isFinite(Number(item.pct));
       const isRefOnly = item.data_mode === "reference";
-      const actions = [];
-      if (item.card_kind === "ai_studio") {
-        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-refresh="1" title="0-Token 检测 API Key 连通性">探测</button>');
-        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-config="1">配置</button>');
-      }
-      const badgeHref = item.card_kind === "ai_studio" ? (item.usage_url || item.url || "") : (item.url || "");
+      const isAiStudio = item.card_kind === "ai_studio";
+      const badgeHref = isAiStudio ? (item.usage_url || item.url || "") : (item.url || "");
       const badgeContent = fmtInkBadge(item.badge || "");
       const topRightPillHtml = badgeHref
-        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" title="' + esc(item.card_kind === "ai_studio" ? "前往 AI Studio 用量与账单页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
+        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + esc(isAiStudio ? "前往 AI Studio 用量与账单页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
         : '<span class="prov-plan-pill">' + badgeContent + '</span>';
       let rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\\s*/, "");
-      if (item.card_kind === "ai_studio" && String(item.badge || "").includes("Key 已连通")) {
+      if (isAiStudio && String(item.badge || "").includes("Key 已连通")) {
         rawPrimary = rawPrimary.replace(/\\s*·\\s*Key 已连通/, "");
       }
+      const cardTip = isAiStudio
+        ? ((item.detail ? (item.detail + " · ") : "") + "点击卡片可配置 Key 或进行 0-Token 探测")
+        : (item.detail || "");
       return (
-        '<div class="ent-card-v2' + (isRefOnly ? ' is-reference' : '') + '"' + (item.detail ? (' title="' + esc(item.detail) + '"') : '') + '>' +
+        '<div class="ent-card-v2' + (isRefOnly ? ' is-reference' : '') + (isAiStudio ? ' is-clickable' : '') + '"' + (isAiStudio ? ' data-ai-studio-config="1" role="button" tabindex="0"' : '') + (cardTip ? (' title="' + esc(cardTip) + '"') : '') + '>' +
           '<div class="ent-card-head">' +
             entIconHtml(item) +
             '<span class="ent-card-title">' + esc(item.title) + '</span>' +
@@ -3625,7 +3760,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           (hasPct ? ('<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + Math.max(0, Math.min(100, Number(item.pct))) + '%;background:var(--q-ok,#2563eb);"></div></div>') : '') +
           '<div class="ent-card-foot">' +
             '<span class="ent-card-reset">' + esc(item.reset || item.detail || "") + '</span>' +
-            (actions.length ? '<span class="ent-card-actions">' + actions.join("") + '</span>' : '') +
           '</div>' +
         '</div>'
       );
@@ -3652,7 +3786,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     const commonOpenAttr = commonFoldOpenState ? " open" : "";
     const commonSummaryMeta = balanceCards.length + ' 项可查余额' + (realBackedCount > 0 ? ('（已接 ' + realBackedCount + ' 项）') : '') + ' · ' + otherBenefits.length + ' 项其他福利';
-    const tierSuffixTitle = acct.tier ? ('（当前：' + esc(acct.tier) + '）') : '';
+    const cleanSectionTier = acct.tier && acct.tier !== "未识别方案" ? String(acct.tier).trim() : "";
+    const tierSuffixTitle = cleanSectionTier ? ('（当前：' + esc(cleanSectionTier) + '）') : '';
     const commonSectionHtml =
       '<details class="quota-section-fold" data-quota-fold="common"' + commonOpenAttr + '>' +
         '<summary class="quota-section-head">' +
@@ -4047,7 +4182,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     const getBuiltinPoolsForScope = (scope) => {
       const agyPoolsList = [
-        { base: "agy_gemini_weekly", label: "Antigravity 额度" },
+        { base: "agy_gemini_weekly", label: "Antigravity" },
         { base: "agy_claude_5h", label: "AGY 内置 Claude / OSS" },
       ];
       const gemPoolsList = [
@@ -4142,6 +4277,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           '</div>'
         );
       }).join("");
+      const wakeRowHtml = (!isNewMode && (scope === "gemini_app" || (scope === "antigravity" && resolved?.is_live)))
+        ? (() => {
+            const wPool = scope === "gemini_app" ? "__gemini_app__" : "agy_gemini_weekly";
+            const wTitle = scope === "gemini_app" ? "Gemini App" : "Antigravity";
+            const wSt = getActiveWakeupState(wPool, latestQuotaData?.wakeup_states);
+            const wRunning = wSt?.status === "running";
+            const wLabel = wRunning
+              ? ("唤醒中 " + Math.max(0.1, (Date.now() - wSt.startedAt) / 1000).toFixed(1) + "s…")
+              : (wSt?.status === "done" ? "✓ 已唤醒" : "立即唤醒");
+            return '<div class="quota-mgr-alert-row">' +
+              '<div class="quota-mgr-alert-left">' +
+                '<span class="quota-mgr-alert-name">5h 滚动窗口唤醒</span>' +
+              '</div>' +
+              '<button type="button" class="btn xs primary" id="btnBuiltinMgrWakeNow" data-wake-pool="' + esc(wPool) + '" data-wake-title="' + esc(wTitle) + '"' + (wRunning ? ' disabled' : '') + '>' + esc(wLabel) + '</button>' +
+            '</div>';
+          })()
+        : "";
       box.innerHTML =
         '<div class="quota-mgr-sec-head">' +
           '<span class="quota-mgr-sec-eyebrow">' + esc(scopeHeading) + '</span>' +
@@ -4150,10 +4302,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
             (!isNewMode ? '<button type="button" class="btn xs ghost" id="btnBuiltinAcctAlertTest">测试告警</button>' : '') +
           '</div>' +
         '</div>' +
-        '<div class="quota-mgr-group quota-mgr-alert-group">' + rowsHtml + '</div>' +
+        '<div class="quota-mgr-group quota-mgr-alert-group">' + rowsHtml + wakeRowHtml + '</div>' +
         '<div class="card-meta quota-mgr-alert-hint">跌破阈值时推送桌面通知，仅对当前账号生效。</div>';
 
       box.querySelector("#btnBuiltinAcctAlertTest")?.addEventListener("click", () => sendTestQuotaAlert(dispName));
+      box.querySelector("#btnBuiltinMgrWakeNow")?.addEventListener("click", (ev) => {
+        const btn = ev.currentTarget;
+        if (!btn || btn.disabled) return;
+        if (typeof window.__gcTriggerPoolWakeup === "function") {
+          window.__gcTriggerPoolWakeup(btn.dataset.wakePool || "", btn.dataset.wakeTitle || "", btn);
+        }
+      });
       box.querySelectorAll("[data-acct-alert-on]").forEach((inp) => {
         inp.onchange = () => {
           const baseKey = inp.dataset.acctAlertBase || "";
@@ -4273,14 +4432,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           : (editingBuiltinAlertScope === "gemini_app"
             ? (a.gemini_app_tier || a.tier)
             : a.tier);
+        const cleanScopedTier = (scopedTierLabel && scopedTierLabel !== "未识别方案") ? scopedTierLabel : "";
         const metaText = a.is_live
-          ? (scopedTierLabel && scopedTierLabel !== "未识别方案" ? (scopedTierLabel + " · 当前登录") : "当前登录")
-          : (scopedTierLabel || "未识别方案");
+          ? (cleanScopedTier ? (cleanScopedTier + " · 当前登录") : "当前登录")
+          : cleanScopedTier;
         return (
           '<div class="quota-mgr-item' + (isSelected ? ' is-selected' : '') + '" role="button" tabindex="0" data-mgr-edit="' + esc(a.id) + '" title="' + esc(chipTitle) + '">' +
             '<div class="quota-mgr-main">' +
               '<div class="quota-mgr-name"><span class="ink-dot ' + (a.is_live ? 'ok' : '') + '"></span><span class="quota-mgr-name-txt">' + esc(a.display_name) + '</span></div>' +
-              '<div class="quota-mgr-meta">' + esc(metaText) + '</div>' +
+              (metaText ? ('<div class="quota-mgr-meta">' + esc(metaText) + '</div>') : '') +
             '</div>' +
             '<button class="quota-mgr-del" type="button" data-mgr-del="' + esc(a.id) + '" title="删除账号档案（不动原工具登录）" aria-label="删除账号档案"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.2 2.2 7.8 7.8M7.8 2.2 2.2 7.8"/></svg></button>' +
           '</div>'
@@ -4413,31 +4573,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const inlineAddBtn = document.getElementById("btnAddMoreAccountInline");
     if (inlineAddBtn) inlineAddBtn.onclick = openAccountManager;
 
-    const refreshDsBtn = document.getElementById("btnRefreshDeepseekBal");
-    if (refreshDsBtn) {
-      refreshDsBtn.onclick = async () => {
-        refreshDsBtn.disabled = true;
-        refreshDsBtn.textContent = "查询中…";
-        try {
-          const res = await api("/api/cooperation/quota/deepseek/refresh", { method: "POST", body: JSON.stringify({}) });
-          if (res?.quota) {
-            latestQuotaData = res.quota;
-            renderQuotaDashboard(res.quota);
-          }
-          if (res?.ok && res?.quota?.deepseek?.total_display) {
-            toast("DeepSeek 当前余额：" + res.quota.deepseek.total_display);
-          } else {
-            toast(res?.error || "DeepSeek 余额刷新失败");
-          }
-        } catch (err) {
-          toast("查询 DeepSeek 余额失败：" + err.message);
-        } finally {
-          refreshDsBtn.disabled = false;
-          refreshDsBtn.textContent = "刷新余额";
-        }
-      };
-    }
-
     const openDeepseekBtn = document.getElementById("btnOpenDeepseekKey");
     if (openDeepseekBtn) {
       openDeepseekBtn.onclick = () => {
@@ -4479,7 +4614,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (clrChk) clrChk.checked = false;
       dlg.showModal();
     };
-    root.querySelectorAll("[data-ai-studio-config]").forEach((btn) => { btn.onclick = openAiStudioDialog; });
+    root.querySelectorAll("[data-ai-studio-config]").forEach((el) => {
+      el.onclick = (ev) => {
+        if (ev.target?.closest?.("a")) return;
+        openAiStudioDialog();
+      };
+      if (el.getAttribute("role") === "button") {
+        el.onkeydown = (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            openAiStudioDialog();
+          }
+        };
+      }
+    });
 
     const runAiStudioProbe = async (btn) => {
       const origText = btn ? btn.textContent : "";
@@ -5219,12 +5367,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         }
       } catch {}
     });
-    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "research_job", "news_updated", "session_budget_warn", "session_budget_reset", "schema_status_updated", "mcp_hub_updated"]) {
+    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "research_job", "news_updated", "session_budget_warn", "session_budget_reset", "schema_status_updated", "mcp_hub_updated", "schedule_event"]) {
       es.addEventListener(evtName, (e) => {
         try {
           const parsed = JSON.parse(e.data || "{}");
           if (evtName === "research_job" && parsed?.sessions_updated && typeof refreshWebSessions === "function") {
             refreshWebSessions();
+          }
+          if (evtName === "schedule_event") {
+            if (typeof loadQueueOnly === "function") loadQueueOnly();
+            window.__refreshScheduleStatusSummary?.();
+            if (parsed?.type === "expired" && parsed?.reason) toast("⚠ 定时任务已作废：" + parsed.reason);
+            else if (parsed?.type === "late_sent") toast("✓ 错过的定时任务已补发（迟发）");
+            else if (parsed?.type === "failed" && parsed?.reason) toast("⚠ 定时发送失败：" + parsed.reason);
           }
           window.__onCooperationSseEvent?.(evtName, parsed);
         } catch {}

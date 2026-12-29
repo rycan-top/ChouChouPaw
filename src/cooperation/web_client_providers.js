@@ -35,7 +35,7 @@ export const CLIENT_SCRIPT_PART = `
   window.__gcToggleUnofficialChannel = async (pid, on, el, accountId = "") => {
     const cleanPid = String(pid || "").trim().toLowerCase();
     const pObj = provExternalProviders().find(x => x.id === cleanPid);
-    const cleanAid = String(accountId || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || "").trim();
+    const cleanAid = String(accountId || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || (cleanPid ? cleanPid + "-main" : "")).trim();
     try {
       const res = await api("/api/cooperation/quota/channel-switches", {
         method: "POST",
@@ -428,22 +428,6 @@ export const CLIENT_SCRIPT_PART = `
       provRender();
       return;
     }
-    const collapseBtn = ev.target?.closest?.("[data-prov-collapse]");
-    if (collapseBtn) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const pid = collapseBtn.dataset.provCollapse;
-      if (!pid) return;
-      if (provViewMode === "table") {
-        if (provTableExpandedIds.has(pid)) provTableExpandedIds.delete(pid);
-        else provTableExpandedIds.add(pid);
-      } else {
-        provExpandedOverrides.set(pid, !provIsCardExpanded(pid));
-        provSaveExpandedOverrides();
-      }
-      provRender();
-      return;
-    }
     const openVendorBtn = ev.target?.closest?.("[data-prov-open-vendor]");
     if (openVendorBtn) {
       if (ev.target?.closest?.("[data-stop-vendor]")) return;
@@ -787,6 +771,40 @@ export const CLIENT_SCRIPT_PART = `
       '<span class="prov-ring-lbl">' + esc(shortLabel) + '</span>' +
     '</div>';
   }
+  const PROV_CHANNEL_JARGON_RE = /^(?:官方直连|官方双周期|官方通道|官方|非官方通道|账号快照|历史快照|本机缓存|未识别方案|未识别|未知|unknown|auto|查不到|同步中|本地已登录|已同步|待同步|未登录|已关闭|未开启)$/i;
+  function provCleanCardTitle(rawName, pid = "") {
+    const id = String(pid || "").trim().toLowerCase();
+    if (id === "builtin_antigravity") return "Antigravity";
+    if (id === "builtin_gemini_app") return "Gemini App";
+    if (id === "muse") return "Muse";
+    if (id === "zhipu-coding") return "智谱 GLM";
+    if (id === "bailian-plan" || id === "bailian-token" || id === "bailian-api" || id === "bailian-intl") return "阿里云百炼";
+    let s = String(rawName || "").trim();
+    s = s.replace(/\s*额度$/, "");
+    s = s.replace(/\s*[（(](?:个人版|国内版|国际版|国际站|国内站|国际|国内)[）)]\s*$/, "");
+    s = s.replace(/\s+(?:按量\s*API|Coding\s*Plan|Token\s*Plan|Agent\s*Plan)$/i, "");
+    return s.trim() || String(rawName || "").trim();
+  }
+  function provCleanPlanLabel(rawPlan, { isPureBalance = false } = {}) {
+    let s = String(rawPlan || "").trim();
+    if (!s || PROV_CHANNEL_JARGON_RE.test(s)) {
+      return isPureBalance ? "按量计费" : "";
+    }
+    if (/^按量(?:\s*API)?$/i.test(s)) return "按量计费";
+    if (/^Muse\s*个人版$/i.test(s)) return "个人版";
+    return s;
+  }
+  function provMergeRegionAndPlanPill(regionBadgeTxt, cleanPlan) {
+    const reg = String(regionBadgeTxt || "").trim();
+    const pln = String(cleanPlan || "").trim();
+    if (!pln) return "";
+    if (reg && !pln.includes(reg)) return reg + " · " + pln;
+    return pln;
+  }
+  window.__gcProvCleanCardTitle = provCleanCardTitle;
+  window.__gcProvCleanPlanLabel = provCleanPlanLabel;
+  window.__gcProvMergeRegionAndPlanPill = provMergeRegionAndPlanPill;
+
   function provBuildBuiltinCards() {
     const d = typeof latestQuotaData !== "undefined" ? latestQuotaData : null;
     if (!d) return [];
@@ -838,8 +856,8 @@ export const CLIENT_SCRIPT_PART = `
       cards.push({
         id: "builtin_antigravity",
         switchScope: "antigravity",
-        name: "Antigravity 额度",
-        plan: agyAcct.is_live ? "官方直连" : "账号快照",
+        name: "Antigravity",
+        plan: provCleanPlanLabel(agyAcct.tier || ""),
         sourceLabel: "Antigravity IDE / CLI（含内置 Claude）",
         updatedAt: d.fetched_at || "",
         windows: mergedWins,
@@ -851,7 +869,7 @@ export const CLIENT_SCRIPT_PART = `
         accounts: agyAccounts,
         isStale,
         wakePool: agyAcct.is_live ? "agy_gemini_weekly" : "",
-        wakeTitle: "Antigravity 额度",
+        wakeTitle: "Antigravity",
         wakeIdle: agyGem5hIdle,
         wakeTooltip: "通过本机 agy 发送极轻探测，立即启动 Gemini 5 小时滚动计时",
       });
@@ -896,7 +914,7 @@ export const CLIENT_SCRIPT_PART = `
         id: "builtin_gemini_app",
         switchScope: "gemini_app",
         name: "Gemini App",
-        plan: gemAcct.tier || "官方双周期",
+        plan: provCleanPlanLabel(gemAcct.tier || ""),
         brand: { ch: "G", bg: "#1a73e8" },
         sourceLabel: gem.silent_channel?.label || "Gemini.app 同步",
         updatedAt: gemSyncedAt || d.fetched_at || "",
@@ -946,13 +964,11 @@ export const CLIENT_SCRIPT_PART = `
     const wakeSt = item.wakePool && typeof window.__gcGetActiveWakeupState === "function"
       ? window.__gcGetActiveWakeupState(item.wakePool)
       : null;
-    const wakeBtnLabel = wakeSt?.status === "running"
+    const wakeMenuLabel = wakeSt?.status === "running"
       ? ("唤醒中 " + Math.max(0.1, (Date.now() - wakeSt.startedAt) / 1000).toFixed(1) + "s…")
-      : (wakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
-    const wakeBtnDisabled = Boolean(wakeSt && (wakeSt.status === "running" || wakeSt.status === "done"));
-    const wakeBtnHtml = (item.wakePool && provIsWakeupEnabledFor(item.id))
-      ? '<button type="button" class="btn xs' + (item.wakeIdle && !wakeBtnDisabled ? ' primary' : ' ghost') + '" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '" data-stop-toggle="1"' + (wakeBtnDisabled ? ' disabled' : '') + ' style="padding:1px 7px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums;flex-shrink:0;" title="' + esc(item.wakeTooltip || "一键唤醒 5 小时滚动窗口") + '">' + esc(wakeBtnLabel) + '</button>'
-      : '';
+      : (wakeSt?.status === "done" ? "✓ 已唤醒 5h 窗口" : "一键唤醒 5h 窗口");
+    const cleanTitle = provCleanCardTitle(item.name, item.id);
+    const cleanPlan = provCleanPlanLabel(item.plan || "");
 
     if (!expanded) {
       const ringsHtml = wins.length
@@ -962,14 +978,14 @@ export const CLIENT_SCRIPT_PART = `
             return provRenderRingSvg(rem, rem, provShortWinLabel(w.label), w.accent || "ok");
           }).join("") + '</div>'
         : '<span class="card-meta">同步中…</span>';
-      return '<div class="prov-card is-ring-mode" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-card="' + esc(item.id) + '" data-prov-toggle-card="' + esc(item.id) + '" title="点击展开进度条与走势 · 拖拽可调整顺序">' +
+      const ringSizeCls = wins.length >= 3 ? " has-many-rings" : "";
+      return '<div class="prov-card is-ring-mode' + ringSizeCls + '" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-card="' + esc(item.id) + '" data-prov-toggle-card="' + esc(item.id) + '" title="点击展开进度条与走势 · 拖拽可调整顺序">' +
         '<div class="prov-ring-card-body">' +
           '<div class="prov-ring-left">' +
-            '<div class="prov-card-head" style="gap:7px;">' +
-              provBrandIconHtml(item.id, item.name) +
-              '<span class="prov-card-name">' + esc(item.name) + '</span>' +
-              (item.plan ? '<span class="prov-plan-pill">' + esc(item.plan) + '</span>' : '') +
-              wakeBtnHtml +
+            '<div class="prov-card-head">' +
+              provBrandIconHtml(item.id, cleanTitle) +
+              '<span class="prov-card-name">' + esc(cleanTitle) + '</span>' +
+              (cleanPlan ? '<span class="prov-plan-pill">' + esc(cleanPlan) + '</span>' : '') +
             '</div>' +
             '<div class="prov-ring-sub">' + esc(resetSummary || item.sourceLabel) + '</div>' +
           '</div>' +
@@ -1023,7 +1039,7 @@ export const CLIENT_SCRIPT_PART = `
         : '<span class="prov-auth-pill"><span class="ink-dot"></span>历史快照</span>');
     const activeBuiltinAcct = acctList.find((a) => a.is_active || (acct.id && a.id === acct.id)) || acctList[0] || null;
     const otherBuiltinAccts = activeBuiltinAcct ? acctList.filter((a) => a.id !== activeBuiltinAcct.id) : [];
-    const activeTierShort = activeBuiltinAcct ? String(activeBuiltinAcct.tier || "").replace(/^Google AI\\s+/i, "").trim() : "";
+    const activeTierShort = activeBuiltinAcct ? provCleanPlanLabel(activeBuiltinAcct.tier || "").replace(/^Google AI\\s+/i, "").trim() : "";
     const activeDotCls = activeBuiltinAcct?.is_live ? "ink-dot ok" : "ink-dot";
     const acctPopOpen = provOpenAcctPopPid === item.id;
     const builtinAlertScope = item.id === "builtin_gemini_app" ? "gemini_app" : "antigravity";
@@ -1036,7 +1052,7 @@ export const CLIENT_SCRIPT_PART = `
             '<button type="button" class="prov-acct-ico-btn' + (acctPopOpen ? ' is-open' : '') + '" data-prov-acct-pop-btn="' + esc(item.id) + '" title="切换账号" aria-label="切换账号">' + PROV_ICO_SWITCH_SVG + '</button>' +
             '<div class="prov-acct-pop' + (acctPopOpen ? ' is-open' : '') + '">' +
               otherBuiltinAccts.map((a) => {
-                const tShort = String(a.tier || "").replace(/^Google AI\\s+/i, "").trim();
+                const tShort = provCleanPlanLabel(a.tier || "").replace(/^Google AI\\s+/i, "").trim();
                 return '<button type="button" class="prov-acct-pop-item" data-builtin-switch-acct="' + esc(a.id) + '" data-builtin-switch-scope="' + esc(item.switchScope || "") + '">' +
                   '<span class="' + (a.is_live ? 'ink-dot ok' : 'ink-dot') + '"></span>' +
                   '<span class="prov-acct-pop-name">' + provMaskHtml(a.display_name || a.email || a.id) + '</span>' +
@@ -1052,18 +1068,16 @@ export const CLIENT_SCRIPT_PART = `
 
     return '<div class="prov-card" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-card="' + esc(item.id) + '">' +
       '<div class="prov-card-head is-collapsible" data-prov-collapse-head="' + esc(item.id) + '" title="点击收起卡片">' +
-        provBrandIconHtml(item.id, item.name) +
-        '<span class="prov-card-name">' + esc(item.name) + '</span>' +
-        (item.plan ? '<span class="prov-plan-pill">' + esc(item.plan) + '</span>' : '') +
+        provBrandIconHtml(item.id, cleanTitle) +
+        '<span class="prov-card-name">' + esc(cleanTitle) + '</span>' +
+        (cleanPlan ? '<span class="prov-plan-pill">' + esc(cleanPlan) + '</span>' : '') +
         statusPillHtml +
         '<span class="prov-head-spacer"></span>' +
-        wakeBtnHtml +
         '<div class="prov-menu-wrap">' +
           '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(item.id) + '" title="更多操作">⋯</button>' +
           '<div class="prov-menu-pop' + (provOpenMenuPid === item.id ? ' is-open' : '') + '">' +
-            '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">编辑</button>' +
-            (item.wakePool && !wakeBtnHtml ? '<button type="button" class="prov-menu-item" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '">' + esc(wakeBtnLabel) + '</button>' : '') +
-            '<button type="button" class="prov-menu-item" data-prov-refresh-all="1">刷新</button>' +
+            '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">编辑与告警</button>' +
+            (item.wakePool ? '<button type="button" class="prov-menu-item" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || cleanTitle) + '">' + esc(wakeMenuLabel) + '</button>' : '') +
             '<button type="button" class="prov-menu-item" data-builtin-hide="' + esc(item.id) + '">从面板隐藏</button>' +
           '</div>' +
         '</div>' +
@@ -1720,29 +1734,80 @@ export const CLIENT_SCRIPT_PART = `
     return { kind: "total", windows: arr };
   }
 
+  function provFmtQuotaPct(val) {
+    const n = Math.max(0, Math.min(100, Number(val) || 0));
+    const rounded1 = Math.round(n * 10) / 10;
+    return (Number.isInteger(rounded1) ? String(rounded1) : rounded1.toFixed(1)) + "%";
+  }
+  function provToneForRemPct(rem) {
+    return rem <= 10 ? "danger" : (rem <= 30 ? "warn" : "ok");
+  }
+  function provCleanPoolWindowLabel(rawLabel, fallbackKind = "") {
+    const cleaned = String(rawLabel || "")
+      .replace(/^Antigravity\s*额度\s*·\s*/i, "")
+      .replace(/滚动额度/g, "")
+      .replace(/1周/g, "7d")
+      .replace(/每周/g, "周")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned) return cleaned;
+    if (fallbackKind === "week" || fallbackKind === "weekly" || fallbackKind === "window_week") return "周限额";
+    if (fallbackKind === "total" || fallbackKind === "monthly" || fallbackKind === "window_month") return "周期额度";
+    return "";
+  }
+
   window.__GC_PROVIDERS_STATE__ = {
     getAlertModels: provBuildAlertModels,
     getQuotaSummaryForProvider: (providerId, agentId = "") => {
       const aid = String(agentId || "").toLowerCase();
       const pid = String(providerId || "").toLowerCase();
       const d = typeof latestQuotaData !== "undefined" ? latestQuotaData : null;
-      // Unified rule: show Total / Balance / Credits / Monthly / Weekly remaining only — NEVER 5-hour rolling windows.
+      // Unified rule: exact same data source & pool naming as the Quota page — NEVER show an untitled mystery percentage.
       if (aid === "agy" || aid === "antigravity-desktop") {
-        const pools = Array.isArray(d?.agy_pools) ? d.agy_pools : [];
-        let minRem = null;
+        const pools = Array.isArray(d?.agy_pools) && d.agy_pools.length
+          ? d.agy_pools
+          : (Array.isArray(d?.pools) ? d.pools.filter((p) => p.pool === "agy_gemini_weekly" || p.pool === "agy_claude_5h") : []);
+        const weeklyEntries = [];
+        const allEntries = [];
         for (const p of pools) {
+          const isClaude = /claude|oss/i.test(String(p.pool || p.title || ""));
+          const familyPrefix = isClaude ? "Claude" : "Gemini";
           for (const w of (Array.isArray(p.windows) ? p.windows : [])) {
-            if (provIsFiveHourWindow(w)) continue;
+            const rem = Number(w.pct);
+            if (!Number.isFinite(rem)) continue;
+            const is5h = provIsFiveHourWindow(w);
             const k = String(w.kind || "").toLowerCase();
             const lbl = String(w.label || "");
-            if (k !== "weekly" && k !== "window_week" && !/周|7\s*(d|天)|week/i.test(lbl)) continue;
-            const rem = Number(w.pct);
-            if (Number.isFinite(rem) && (minRem === null || rem < minRem)) minRem = rem;
+            const isWeekly = !is5h && (k === "weekly" || k === "window_week" || /周|7\s*(d|天)|week/i.test(lbl));
+            const winShort = is5h ? "5h" : (isWeekly ? "7d" : provCleanPoolWindowLabel(lbl, k) || "周期");
+            const poolLabel = familyPrefix + " " + winShort;
+            const entry = { label: poolLabel, rem: Math.max(0, Math.min(100, rem)), isWeekly };
+            allEntries.push(entry);
+            if (isWeekly) weeklyEntries.push(entry);
           }
         }
-        if (minRem !== null) {
-          const rounded = Math.round(minRem);
-          return { text: "周剩余 " + rounded + "%", tone: rounded <= 10 ? "danger" : (rounded <= 30 ? "warn" : "ok") };
+        if (weeklyEntries.length) {
+          weeklyEntries.sort((a, b) => a.rem - b.rem);
+          const tightest = weeklyEntries[0];
+          const detail = allEntries.map((e) => e.label + " 剩 " + provFmtQuotaPct(e.rem)).join(" · ");
+          const multiHint = weeklyEntries.length > 1 ? "（多池取最紧缺，CLI 与桌面版共享账号额度）" : "（CLI 与桌面版共享账号额度）";
+          return {
+            text: tightest.label + " 剩 " + provFmtQuotaPct(tightest.rem),
+            tone: provToneForRemPct(tightest.rem),
+            poolLabel: tightest.label,
+            detail: detail + " " + multiHint,
+            sharedGroup: "builtin_antigravity",
+            pools: allEntries,
+          };
+        }
+        if (allEntries.length) {
+          return {
+            text: "额度见额度页",
+            tone: "neutral",
+            detail: allEntries.map((e) => e.label + " 剩 " + provFmtQuotaPct(e.rem)).join(" · "),
+            sharedGroup: "builtin_antigravity",
+            pools: allEntries,
+          };
         }
         return null;
       }
@@ -1755,8 +1820,18 @@ export const CLIENT_SCRIPT_PART = `
           weekRem = Math.max(0, Math.min(100, 100 - Number(gem.weekly_used_pct)));
         }
         if (weekRem !== null) {
-          const rounded = Math.round(weekRem);
-          return { text: "周剩余 " + rounded + "%", tone: rounded <= 10 ? "danger" : (rounded <= 30 ? "warn" : "ok") };
+          const detailParts = [];
+          if (gem?.current_used_pct != null && Number.isFinite(Number(gem.current_used_pct))) {
+            detailParts.push("5 小时窗口 剩 " + provFmtQuotaPct(100 - Number(gem.current_used_pct)));
+          }
+          detailParts.push("周限额 剩 " + provFmtQuotaPct(weekRem));
+          return {
+            text: "周限额 剩 " + provFmtQuotaPct(weekRem),
+            tone: provToneForRemPct(weekRem),
+            poolLabel: "周限额",
+            detail: detailParts.join(" · "),
+            sharedGroup: "builtin_gemini_app",
+          };
         }
         return null;
       }
@@ -1767,32 +1842,63 @@ export const CLIENT_SCRIPT_PART = `
       if (!acct) return null;
       const snap = provSnapCache[provCacheKey(p, acct)];
       if (!snap) return null;
+      const sharedGroup = "prov:" + p.id + ":" + acct.id;
       if (snap.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
         const sym = snap.balance.currency === "USD" ? "$" : (snap.balance.currency === "CNY" ? "¥" : "");
         const num = Number(snap.balance.amount);
+        const txt = "余额 " + sym + snap.balance.amount + (sym ? "" : (" " + (snap.balance.currency || "")));
         return {
-          text: sym + snap.balance.amount + (sym ? "" : (" " + (snap.balance.currency || ""))),
+          text: txt,
           tone: Number.isFinite(num) && num <= 5 ? "warn" : "ok",
+          detail: (p.name || pid) + " " + txt,
+          sharedGroup,
         };
       }
       if (snap.credits && Number.isFinite(Number(snap.credits.remaining))) {
         const remC = Number(snap.credits.remaining);
         const totC = Number(snap.credits.total);
+        const unit = snap.credits.unit || "积分";
         if (Number.isFinite(totC) && totC > 0) {
-          const pct = Math.max(0, Math.min(100, Math.round((remC / totC) * 100)));
-          return { text: "总剩余 " + pct + "%", tone: pct <= 10 ? "danger" : (pct <= 30 ? "warn" : "ok") };
+          const pct = Math.max(0, Math.min(100, (remC / totC) * 100));
+          return {
+            text: unit + " 剩 " + provFmtQuotaPct(pct),
+            tone: provToneForRemPct(pct),
+            detail: unit + "剩余 " + remC.toLocaleString() + " / " + totC.toLocaleString(),
+            sharedGroup,
+          };
         }
-        return { text: "剩余 " + remC.toLocaleString() + " " + (snap.credits.unit || "积分"), tone: remC <= 0 ? "danger" : "ok" };
+        return {
+          text: unit + "剩 " + remC.toLocaleString(),
+          tone: remC <= 0 ? "danger" : "ok",
+          detail: (p.name || pid) + " 剩余 " + remC.toLocaleString() + " " + unit,
+          sharedGroup,
+        };
       }
       const picked = provPickTotalOrWeeklyWindow(snap.windows);
       if (picked && picked.windows.length) {
-        const rems = picked.windows
-          .map((w) => (w.usedPercent != null && Number.isFinite(Number(w.usedPercent))) ? Math.max(0, Math.round(100 - Number(w.usedPercent))) : null)
-          .filter((v) => v !== null);
-        if (rems.length) {
-          const minRem = Math.min(...rems);
-          const prefix = picked.kind === "week" ? "周剩余 " : "总剩余 ";
-          return { text: prefix + minRem + "%", tone: minRem <= 10 ? "danger" : (minRem <= 30 ? "warn" : "ok") };
+        const items = picked.windows
+          .map((w) => {
+            if (w.usedPercent == null || !Number.isFinite(Number(w.usedPercent))) return null;
+            const rem = Math.max(0, Math.min(100, 100 - Number(w.usedPercent)));
+            const lbl = provCleanPoolWindowLabel(w.label, w.kind || picked.kind);
+            return { label: lbl, rem };
+          })
+          .filter(Boolean);
+        if (items.length) {
+          items.sort((a, b) => a.rem - b.rem);
+          const tightest = items[0];
+          const detail = items.map((x) => (x.label || "周期额度") + " 剩 " + provFmtQuotaPct(x.rem)).join(" · ");
+          if (!tightest.label && items.length > 1) {
+            return { text: "额度见额度页", tone: "neutral", detail, sharedGroup };
+          }
+          const finalLabel = tightest.label || (picked.kind === "week" ? "周限额" : "周期额度");
+          return {
+            text: finalLabel + " 剩 " + provFmtQuotaPct(tightest.rem),
+            tone: provToneForRemPct(tightest.rem),
+            poolLabel: finalLabel,
+            detail: items.length > 1 ? (detail + "（多池取最紧缺）") : detail,
+            sharedGroup,
+          };
         }
       }
       return null;
@@ -2598,10 +2704,10 @@ export const CLIENT_SCRIPT_PART = `
     const det = Array.isArray(provCfg?.detected) ? provCfg.detected.find((d) => d.id === id) : null;
     const cliReady = Boolean(cliName && (det?.detected || det?.cli || det?.clientMeta?.installed));
     if (cliReady) {
-      return { autoCapable: true, hint: "开启后卡片显示「一键唤醒」，点击通过本机 " + cliName + " CLI 发送极轻探测启动 5h 计时（会消耗极少量额度）。" };
+      return { autoCapable: true, hint: "通过本机 " + cliName + " CLI 发送极轻探测启动 5h 计时（会消耗极少量额度）。" };
     }
     if (hasKey) {
-      return { autoCapable: true, hint: "开启后卡片显示「一键唤醒」，点击通过已保存 API Key 发送 1 token 极轻探测启动 5h 计时。" };
+      return { autoCapable: true, hint: "通过已保存 API Key 发送 1 token 极轻探测启动 5h 计时。" };
     }
     if (cliName) {
       return { autoCapable: false, hint: "当前未检测到本机 " + cliName + " CLI（也未配 API Key），暂无法自动唤醒。手动做法：先安装并登录 " + cliName + " CLI，或直接在该客户端发一句「Hi」即可启动 5h 计时。" };
@@ -2710,7 +2816,7 @@ export const CLIENT_SCRIPT_PART = `
     const brandDef = brandCtx?.brandDef || provFindBrandDef(p.brand || pid);
     const brandLedgers = Array.isArray(brandCtx?.ledgers) ? brandCtx.ledgers : [p];
     const isDualActive = Boolean(brandDef && brandLedgers.length >= 2);
-    const cardDisplayName = brandDef ? brandDef.name : p.name;
+    const cardDisplayName = provCleanCardTitle(brandDef ? brandDef.name : p.name, pid);
     const regionBadgeTxt = brandDef && !isDualActive ? provRegionBadgeText(p, brandDef) : "";
     const detectedEntry = Array.isArray(provCfg?.detected) ? provCfg.detected.find(d => d.id === pid || (brandDef && d.id === brandDef.cn?.providerId)) : null;
     const clientBadgeTxt = detectedEntry?.clientMeta?.loggedIn
@@ -2727,7 +2833,6 @@ export const CLIENT_SCRIPT_PART = `
           }).join("") +
         '</div>'
       : '';
-    const regionBadgeHtml = regionBadgeTxt ? '<span class="prov-region-badge">' + esc(regionBadgeTxt) + '</span>' : '';
     const dragId = brandCtx?.dragId || pid;
     const key = provCacheKey(p, acct);
     const snap = provSnapCache[key] || null;
@@ -2737,19 +2842,13 @@ export const CLIENT_SCRIPT_PART = `
     const isMuseApp = pid === "muse" || p.adapter === "muse_app";
     const isWorkBuddy = pid === "workbuddy" || pid === "workbuddy-intl";
     const has5hCap = provHas5hWindow(p, snap);
-    const wakeupShownOnCard = has5hCap && provIsWakeupEnabledFor(pid);
-    const is5hIdle = wakeupShownOnCard && provIs5hWindowIdle(snap);
     const extWakeKey = pid + ":" + (acct?.id || "default");
     const extWakeSt = provExtWakeStates.get(extWakeKey) || null;
     const extWakeRunning = Boolean(extWakeSt && extWakeSt.status === "running" && (Date.now() - extWakeSt.startedAt) < 35_000);
     const extWakeDone = Boolean(extWakeSt && extWakeSt.status === "done" && (Date.now() - extWakeSt.finishedAt) < 15_000);
-    const extWakeLabel = extWakeRunning
+    const extWakeMenuLabel = extWakeRunning
       ? ("唤醒中 " + Math.max(0.1, (Date.now() - extWakeSt.startedAt) / 1000).toFixed(1) + "s…")
-      : (extWakeDone ? "✓ 已唤醒" : "一键唤醒");
-    const extWakeDisabled = extWakeRunning || extWakeDone;
-    const extWakeBtnHtml = wakeupShownOnCard
-      ? '<button type="button" class="btn xs' + (is5hIdle && !extWakeDisabled ? ' primary' : ' ghost') + '" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(cardDisplayName) + '" data-stop-toggle="1"' + (extWakeDisabled ? ' disabled' : '') + ' style="padding:1px 7px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums;flex-shrink:0;" title="发送极轻探测，立即启动该模型 5 小时滚动窗口计时">' + esc(extWakeLabel) + '</button>'
-      : '';
+      : (extWakeDone ? "✓ 已唤醒 5h 窗口" : "一键唤醒 5h 窗口");
     // Muse personal app NEVER falls back to dead "unavailable" card
     const isUnavailable = p.adapter === "unavailable" && !isMuseApp;
     const hasNativeMuseBridge = Boolean(window.webkit?.messageHandlers?.syncMuseAppQuota);
@@ -2757,7 +2856,12 @@ export const CLIENT_SCRIPT_PART = `
     const museFailReason = isMuseApp ? (provMuseLastError || (!hasNativeMuseBridge ? "在浏览器里无法同步，请在 cooperation App 内打开" : "")) : "";
     const wbFailReason = isWorkBuddy ? (provWorkBuddyLastError || (!hasNativeWbBridge && !acct.hasKey && !snap?.credits ? "在浏览器里无法同步，请在 cooperation App 内打开" : "")) : "";
     const wins = Array.isArray(snap?.windows) ? snap.windows : [];
-    const planDisp = snap?.plan || acct.plan || (isPureBalance ? "按量" : "");
+    const fallbackPlanFromId = pid === "zhipu-coding" || pid === "bailian-plan" || pid === "doubao-coding"
+      ? "Coding Plan"
+      : (pid === "bailian-token" ? "Token Plan" : (pid === "doubao-agent" ? "Agent Plan" : ""));
+    const cleanPlan = provCleanPlanLabel(snap?.plan || acct.plan || fallbackPlanFromId, { isPureBalance });
+    const mergedPlanPill = provMergeRegionAndPlanPill(regionBadgeTxt, cleanPlan);
+    const planPillHtml = mergedPlanPill ? '<span class="prov-plan-pill">' + esc(mergedPlanPill) + '</span>' : '';
     const addAcctOpen = provAddAcctOpenSet.has(pid);
     const keyEditOpen = provKeyEditOpenSet.has(pid);
     const isCollapsed = !provIsCardExpanded(pid);
@@ -2774,7 +2878,7 @@ export const CLIENT_SCRIPT_PART = `
         '<div class="prov-card-head" style="gap:8px;">' +
           provBrandIconHtml(pid, cardDisplayName, "sm") +
           '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
-          regionBadgeHtml +
+          planPillHtml +
           '<span class="card-meta" style="flex:1;">' + esc(unavailMsg) + '</span>' +
           (cap.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(cap.homeUrl) + '">去官网查看 ↗</button>' : '') +
         '</div>' +
@@ -2815,9 +2919,11 @@ export const CLIENT_SCRIPT_PART = `
     if (isCollapsed && !addAcctOpen && !keyEditOpen) {
       let rightVisual = '<span class="card-meta">' + (isNoPublicBalanceApi ? "查不到" : "未配置") + '</span>';
       let subText = provSourceLabel(snap, p);
+      let ringCount = 0;
+      let isBalanceCard = false;
       if (isChannelDisabled && !hasPreservedNumbers) {
-        rightVisual = '<button type="button" class="btn xs primary" data-prov-enable-unofficial="' + esc(pid) + '" data-prov-enable-account="' + esc(acct.id) + '" title="' + esc(PROV_UNOFFICIAL_RISK_COPY) + '">一键开启</button>';
-        subText = "非官方通道未开启";
+        rightVisual = '<span class="card-meta">未开启</span>';
+        subText = "非官方通道未开启 · 点击卡片进入管理开启";
       } else if (snap?.error && !isChannelDisabled) {
         rightVisual = '<span class="prov-ring-err">异常</span>';
         subText = snap.error;
@@ -2827,6 +2933,7 @@ export const CLIENT_SCRIPT_PART = `
         const cTot = creditsObj.total && Number(creditsObj.total) > 0 ? Number(creditsObj.total) : null;
         const unit = String(creditsObj.unit || "积分");
         if (wbWins.length) {
+          ringCount = Math.min(2, wbWins.length);
           rightVisual = '<div class="prov-rings-row">' + wbWins.slice(0, 2).map((w, idx) => {
             const isPlan = w.pool === "plan" || /套餐基础/.test(w.label || "");
             const remVal = Number.isFinite(Number(w.remaining)) ? Number(w.remaining) : null;
@@ -2843,6 +2950,7 @@ export const CLIENT_SCRIPT_PART = `
           }).filter(Boolean);
           subText = wbCdParts.length ? wbCdParts.join(" · ") : (cRem.toLocaleString() + " " + unit);
         } else {
+          isBalanceCard = true;
           rightVisual = '<strong class="prov-ring-bal prov-ring-credits">' + esc(cRem.toLocaleString() + " " + unit) + '</strong>';
           const bd = fmtCreditsBreakdown(creditsObj);
           const cd = provCountdown(creditsObj.resetAt, "后重置");
@@ -2851,6 +2959,7 @@ export const CLIENT_SCRIPT_PART = `
             : ("积分余额" + (snap?.updatedAt ? (" · " + provFormatLocalHm(snap.updatedAt)) : "")));
         }
       } else if (creditsObj && Number.isFinite(Number(creditsObj.remaining))) {
+        isBalanceCard = true;
         const cRem = Number(creditsObj.remaining);
         const cTot = creditsObj.total && Number(creditsObj.total) > 0 ? Number(creditsObj.total) : null;
         const unit = String(creditsObj.unit || "积分");
@@ -2861,10 +2970,12 @@ export const CLIENT_SCRIPT_PART = `
           ? ("剩余 " + cRem.toLocaleString() + " / " + cTot.toLocaleString() + " " + unit)
           : ("积分余额" + (snap?.updatedAt ? (" · " + provFormatLocalHm(snap.updatedAt)) : "")));
       } else if (isPureBalance && snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
+        isBalanceCard = true;
         const sym = snap.balance.currency === "USD" ? "$" : (snap.balance.currency === "CNY" ? "¥" : "");
         rightVisual = '<strong class="prov-ring-bal">' + esc(sym + snap.balance.amount + (sym ? "" : " " + (snap.balance.currency || ""))) + '</strong>';
         subText = "按量余额 · " + (snap.updatedAt ? provFormatLocalHm(snap.updatedAt) : "");
       } else if (wins.length) {
+        ringCount = Math.min(3, wins.length);
         rightVisual = '<div class="prov-rings-row">' + wins.slice(0, 3).map((w, idx) => {
           const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
           const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
@@ -2874,11 +2985,11 @@ export const CLIENT_SCRIPT_PART = `
         const rs = Array.from(new Set(wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean))).slice(0, 2).join(" · ");
         if (rs) subText = rs;
       } else if (isMuseApp) {
-        rightVisual = '<button type="button" class="btn xs primary" data-prov-sync-muse-app="1" title="打开 Muse.app 设置页只读同步周限额">打开 Muse 设置同步</button>';
-        subText = museFailReason || "未同步 · 点击打开 Muse 设置只读同步";
+        rightVisual = '<span class="card-meta">待同步</span>';
+        subText = museFailReason || "未同步 · 点击卡片展开查看同步入口";
       } else if (isWorkBuddy) {
-        rightVisual = '<button type="button" class="btn xs primary" data-prov-sync-wb-app="' + esc(pid) + '" title="打开 WorkBuddy 积分面板只读同步">打开 WorkBuddy 查看积分</button>';
-        subText = wbFailReason || "点击打开 WorkBuddy 积分面板只读同步";
+        rightVisual = '<span class="card-meta">待同步</span>';
+        subText = wbFailReason || "未同步 · 点击卡片展开查看同步入口";
       } else if (isNoPublicApiManual) {
         subText = "无公开额度接口";
       } else if (isNoPublicBalanceApi) {
@@ -2896,20 +3007,15 @@ export const CLIENT_SCRIPT_PART = `
           subText = (subText ? (subText + " · ") : "") + ageTxt;
         }
       }
-      const museQuickSyncBtnHtml = (isMuseApp && hasNativeMuseBridge && wins.length > 0)
-        ? '<button type="button" class="btn xs ghost" data-prov-sync-muse-app="1" data-stop-toggle="1" style="padding:1px 7px;font-size:11px;line-height:1.5;flex-shrink:0;" title="立刻从 Muse.app 设置页重新读取最新周额度">同步</button>'
-        : '';
-      return '<div class="prov-card is-ring-mode" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '" data-prov-toggle-card="' + esc(pid) + '" title="点击展开进度条详情 · 拖拽可调整顺序">' +
+      const layoutModCls = (ringCount >= 3 ? " has-many-rings" : "") + (isBalanceCard ? " is-balance-card" : "");
+      return '<div class="prov-card is-ring-mode' + layoutModCls + '" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '" data-prov-toggle-card="' + esc(pid) + '" title="点击展开进度条详情 · 拖拽可调整顺序">' +
         '<div class="prov-ring-card-body">' +
           '<div class="prov-ring-left">' +
-            '<div class="prov-card-head" style="gap:7px;">' +
+            '<div class="prov-card-head">' +
               provBrandIconHtml(pid, cardDisplayName) +
               '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
-              regionBadgeHtml +
-              (planDisp ? '<span class="prov-plan-pill">' + esc(planDisp) + '</span>' : '') +
+              planPillHtml +
               (isDualActive ? brandTabsHtml : '') +
-              extWakeBtnHtml +
-              museQuickSyncBtnHtml +
             '</div>' +
             '<div class="prov-ring-sub">' + esc(clientBadgeTxt && !subText.includes(clientBadgeTxt) ? (clientBadgeTxt + " · " + subText) : subText) + '</div>' +
           '</div>' +
@@ -2920,29 +3026,27 @@ export const CLIENT_SCRIPT_PART = `
 
     const fmtAcctLabel = (a) => {
       const lbl = String(a.label || "").trim();
-      const pln = String(a.plan || "").trim();
+      const pln = provCleanPlanLabel(a.plan || "");
       if (!pln || pln.toLowerCase() === lbl.toLowerCase()) return provMaskHtml(lbl || pln || "主账号");
       return provMaskHtml(lbl) + " · " + esc(pln);
     };
 
     let card = '<div class="prov-card" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '">';
-    // Header: click model/row to collapse; interactive controls (tabs/wakeup/menu) stay independent
+    // Header: click model/row to collapse; interactive controls (tabs/menu) stay independent
     card += '<div class="prov-card-head is-collapsible" data-prov-collapse-head="' + esc(pid) + '" title="' + (isCollapsed ? "点击展开详情" : "点击收起卡片") + '">' +
       provBrandIconHtml(pid, cardDisplayName) +
       '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
-      regionBadgeHtml +
-      (planDisp ? '<span class="prov-plan-pill">' + esc(planDisp) + '</span>' : '') +
+      planPillHtml +
       (isDualActive ? brandTabsHtml : '') +
       provAuthStatusBadgeHtml(p, acct, snap, supportsKey) +
       '<span class="prov-head-spacer"></span>' +
-      extWakeBtnHtml +
       '<div class="prov-menu-wrap">' +
         '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(pid) + '" title="更多操作">⋯</button>' +
         '<div class="prov-menu-pop' + (provOpenMenuPid === pid ? ' is-open' : '') + '">' +
-          '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑</button>' +
+          '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑与管理</button>' +
+          (has5hCap ? '<button type="button" class="prov-menu-item" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(cardDisplayName) + '">' + esc(extWakeMenuLabel) + '</button>' : '') +
           (isMuseApp ? '<button type="button" class="prov-menu-item" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
           (isWorkBuddy ? '<button type="button" class="prov-menu-item" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
-          '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>' +
           '<button type="button" class="prov-menu-item" data-prov-hide="' + esc(pid) + '">隐藏</button>' +
         '</div>' +
       '</div>' +
@@ -3014,18 +3118,16 @@ export const CLIENT_SCRIPT_PART = `
       } else if (!isZcodeEncryptedLocal && (uRec?.status === "login_expired" || uRec?.status === "channel_invalid")) {
         card += '<div class="prov-err-box">' +
           '<span>' + esc(uRec.statusMessage || snap?.error || "暂时无法获取额度") + (snap?.updatedAt ? ('（更新于 ' + esc(provFormatLocalHm(snap.updatedAt)) + '）') : '') + '</span>' +
-          '<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">' +
-            (errCap.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(errCap.homeUrl) + '">去官网查看 ↗</button>' : '') +
-            '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(pid) + '">重试</button>' +
-          '</span>' +
+          (errCap.homeUrl
+            ? '<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;"><button type="button" class="btn xs ghost" data-prov-open-url="' + esc(errCap.homeUrl) + '">去官网查看 ↗</button></span>'
+            : '') +
         '</div>';
       } else if (snap?.error) {
         card += '<div class="prov-err-box">' +
           '<span><b>暂时无法获取额度</b>：' + esc(snap.error) + (snap?.updatedAt ? ('（更新于 ' + esc(provFormatLocalHm(snap.updatedAt)) + '）') : '') + '</span>' +
-          '<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">' +
-            (errCap.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(errCap.homeUrl) + '">去官网查看 ↗</button>' : '') +
-            '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(pid) + '">重试</button>' +
-          '</span>' +
+          (errCap.homeUrl
+            ? '<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;"><button type="button" class="btn xs ghost" data-prov-open-url="' + esc(errCap.homeUrl) + '">去官网查看 ↗</button></span>'
+            : '') +
         '</div>';
       }
 
@@ -3048,7 +3150,6 @@ export const CLIENT_SCRIPT_PART = `
         } else if (!snap?.error) {
           card += '<div class="card-meta">' + esc(snap?.note || "正在查询余额…") + '</div>' +
             '<div class="prov-empty-actions">' +
-              '<button type="button" class="btn xs primary" data-prov-refresh="' + esc(pid) + '">立即刷新</button>' +
               '<button type="button" class="btn xs ghost" data-prov-toggle-key="' + esc(pid) + '">修改 Key</button>' +
             '</div>';
         }
@@ -3255,11 +3356,13 @@ export const CLIENT_SCRIPT_PART = `
           : provRenderCardHtml(entry.data, vaultLabel);
         if (prevOverride === undefined) provExpandedOverrides.delete(id);
         else provExpandedOverrides.set(id, prevOverride);
-        detailRow = '<tr class="prov-tbl-detail-row"><td colspan="6"><div class="prov-tbl-detail-inner">' + detailCard + '</div></td></tr>';
+        detailRow = '<tr class="prov-tbl-detail-row"><td colspan="5"><div class="prov-tbl-detail-inner">' + detailCard + '</div></td></tr>';
       }
 
       if (entry.kind === "builtin") {
         const item = entry.data;
+        const tblTitle = provCleanCardTitle(item.name, item.id);
+        const tblPlan = provCleanPlanLabel(item.plan || "");
         const wins = Array.isArray(item.windows) ? item.windows : [];
         const metricHtml = wins.length
           ? '<div class="prov-tbl-chips">' + wins.map((w, idx) => {
@@ -3271,29 +3374,21 @@ export const CLIENT_SCRIPT_PART = `
           : '<span class="prov-tbl-empty">同步中…</span>';
         const acctName = item.account?.label || item.account?.email || "";
         const acctCount = Array.isArray(item.accounts) && item.accounts.length > 1 ? (' (' + item.accounts.length + ')') : "";
-        const planAcctCell = (item.plan ? esc(item.plan) : "") +
-          (acctName ? ((item.plan ? ' · ' : '') + provMaskHtml(acctName)) : (!item.plan ? "—" : "")) +
+        const planAcctCell = (tblPlan ? esc(tblPlan) : "") +
+          (acctName ? ((tblPlan ? ' · ' : '') + provMaskHtml(acctName)) : (!tblPlan ? "—" : "")) +
           (acctCount ? '<span class="card-meta">' + esc(acctCount) + '</span>' : '');
-        const tblWakeSt = item.wakePool && typeof window.__gcGetActiveWakeupState === "function"
-          ? window.__gcGetActiveWakeupState(item.wakePool)
-          : null;
-        const tblWakeLabel = tblWakeSt?.status === "running"
-          ? ("唤醒中 " + Math.max(0.1, (Date.now() - tblWakeSt.startedAt) / 1000).toFixed(1) + "s…")
-          : (tblWakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
-        const tblWakeDisabled = Boolean(tblWakeSt && (tblWakeSt.status === "running" || tblWakeSt.status === "done"));
-        const tblWakeBtn = (item.wakePool && provIsWakeupEnabledFor(item.id))
-          ? '<button type="button" class="btn xs' + (item.wakeIdle && !tblWakeDisabled ? ' primary' : ' ghost') + '" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '"' + (tblWakeDisabled ? ' disabled' : '') + ' title="' + esc(item.wakeTooltip || "一键唤醒") + '">' + esc(tblWakeLabel) + '</button>'
-          : '';
         return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-tbl-toggle="' + esc(item.id) + '">' +
-          '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(item.id, item.name, "sm") + '<strong class="prov-tbl-name">' + esc(item.name) + '</strong></div></td>' +
+          '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(item.id, tblTitle, "sm") + '<strong class="prov-tbl-name">' + esc(tblTitle) + '</strong></div></td>' +
           '<td class="prov-tbl-muted">' + planAcctCell + '</td>' +
           '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
           '<td class="prov-tbl-muted prov-tbl-num is-center">—</td>' +
           '<td class="prov-tbl-muted prov-tbl-num is-center">' + (item.updatedAt ? esc(provFormatLocalHm(item.updatedAt)) : "—") + '</td>' +
-          '<td class="prov-tbl-act">' + tblWakeBtn + '<button type="button" class="btn xs ghost" data-prov-refresh-all="1" title="刷新">↻</button></td>' +
         '</tr>' + detailRow;
       }
       const p = entry.data;
+      const tblBrandDef = entry.brandCtx?.brandDef || provFindBrandDef(p.brand || p.id);
+      const tblTitle = provCleanCardTitle(tblBrandDef ? tblBrandDef.name : p.name, p.id);
+      const tblRegionTxt = tblBrandDef && !(entry.brandCtx?.ledgers?.length >= 2) ? provRegionBadgeText(p, tblBrandDef) : "";
       const acct = p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0];
       const snap = acct ? provSnapCache[provCacheKey(p, acct)] : null;
       const wins = Array.isArray(snap?.windows) ? snap.windows : [];
@@ -3305,10 +3400,7 @@ export const CLIENT_SCRIPT_PART = `
       const displayWins = isWbRow ? provFilterActiveWbWindows(wins) : wins;
       const hasRowNumbers = Boolean(displayWins.length || (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined));
       if (isRowDisabled && !hasRowNumbers) {
-        metricHtml = '<span style="display:inline-flex;align-items:center;gap:8px;">' +
-          '<span class="card-meta">非官方通道未开启</span>' +
-          '<button type="button" class="btn xs primary" data-prov-enable-unofficial="' + esc(p.id) + '" data-prov-enable-account="' + esc(acct?.id || "") + '" title="' + esc(PROV_UNOFFICIAL_RISK_COPY) + '">一键开启</button>' +
-        '</span>';
+        metricHtml = '<span class="card-meta">非官方通道未开启</span>';
       } else if (snap?.error && !isRowDisabled) {
         metricHtml = '<span style="color:var(--q-danger,#c0392b);font-size:12px;">' + esc(snap.error) + '</span>';
       } else if (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
@@ -3327,33 +3419,29 @@ export const CLIENT_SCRIPT_PART = `
           return '<span class="prov-tbl-chip">' + esc(lbl) + ' <b style="color:' + col + ';">剩余 ' + rem + '%</b>' + (cd ? (' <span class="card-meta">(' + esc(cd) + ')</span>') : '') + '</span>';
         }).join("") + '</div>';
       } else if (p.id === "muse" || p.adapter === "muse_app") {
-        metricHtml = '<button type="button" class="btn xs primary" data-prov-sync-muse-app="1">同步 Muse.app</button>';
+        metricHtml = '<span class="prov-tbl-empty">待同步</span>';
       }
       const paceWin = wins.find(w => typeof w.pacePct === "number");
       const paceText = paceWin ? ((paceWin.pacePct >= 0 ? "+" : "") + paceWin.pacePct + "%") : "—";
-      const pPlan = String(snap?.plan || acct?.plan || "").trim();
+      const isPureBalRow = p.id === "deepseek" || p.id === "moonshot" || p.id === "moonshot-intl" || p.id === "openrouter" || p.id === "siliconflow-intl";
+      const pCleanPlan = provCleanPlanLabel(snap?.plan || acct?.plan || "", { isPureBalance: isPureBalRow });
+      const pPlan = provMergeRegionAndPlanPill(tblRegionTxt, pCleanPlan);
       const pLbl = String(acct?.label || "").trim();
-      const showLbl = pLbl && pLbl !== "主账号" && pLbl.toLowerCase() !== pPlan.toLowerCase();
+      const showLbl = pLbl && pLbl !== "主账号" && pLbl.toLowerCase() !== pCleanPlan.toLowerCase();
       const pAcctCount = p.accounts.length > 1 ? (' (' + p.accounts.length + ')') : "";
       const extPlanAcctCell = (pPlan ? esc(pPlan) : "") +
         (showLbl ? ((pPlan ? ' · ' : '') + provMaskHtml(pLbl)) : (!pPlan ? provMaskHtml(pLbl || "—") : "")) +
         (pAcctCount ? '<span class="card-meta">' + esc(pAcctCount) + '</span>' : '');
-      const tblHas5h = provHas5hWindow(p, snap) && provIsWakeupEnabledFor(p.id);
-      const tbl5hIdle = tblHas5h && provIs5hWindowIdle(snap);
-      const tblExtWakeBtn = tblHas5h
-        ? '<button type="button" class="btn xs' + (tbl5hIdle ? ' primary' : ' ghost') + '" data-prov-wake-pid="' + esc(p.id) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(p.name) + '" title="发送极轻探测，启动 5h 滚动计时">一键唤醒</button>'
-        : '';
       return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(p.id) + '" data-prov-tbl-toggle="' + esc(p.id) + '">' +
-        '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(p.id, p.name, "sm") + '<strong class="prov-tbl-name">' + esc(p.name) + '</strong></div></td>' +
+        '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(p.id, tblTitle, "sm") + '<strong class="prov-tbl-name">' + esc(tblTitle) + '</strong></div></td>' +
         '<td class="prov-tbl-muted">' + extPlanAcctCell + '</td>' +
         '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
         '<td class="prov-tbl-muted prov-tbl-num is-center">' + esc(paceText) + '</td>' +
         '<td class="prov-tbl-muted prov-tbl-num is-center">' + (snap?.updatedAt ? esc(provFormatLocalHm(snap.updatedAt)) : "—") + '</td>' +
-        '<td class="prov-tbl-act">' + tblExtWakeBtn + '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(p.id) + '" title="刷新">↻</button></td>' +
       '</tr>' + detailRow;
     }).join("");
     return '<div class="prov-table-wrap"><table class="prov-table">' +
-      '<thead><tr><th>模型</th><th>档位 / 账号</th><th class="is-center">剩余 / 余额</th><th class="is-center">配速</th><th class="is-center">更新</th><th></th></tr></thead>' +
+      '<thead><tr><th>模型</th><th>档位 / 账号</th><th class="is-center">剩余 / 余额</th><th class="is-center">配速</th><th class="is-center">更新</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>';
   }
 
@@ -3862,25 +3950,7 @@ export const CLIENT_SCRIPT_PART = `
                 '</div>'
               : '') +
             '<div class="prov-add-sec-note">' + esc(cap.tokenLabel ? (cap.cliHint || "凭证仅保存在本机 macOS 钥匙串（隔离加密），不上传、不回显原文。") : "API Key 仅保存在本机 macOS 钥匙串（隔离加密），不上传、不回显原文；双区厂商将自动判定国内/国际版。") + '</div>'
-          : accountScanHtml) +
-        (provHas5hWindow(sel, null)
-          ? (() => {
-              const wg = provWakeupGuideFor(sel.id, sel, { hasKey: isKeyMode });
-              const wOn = provIsWakeupEnabledFor(sel.id);
-              return '<div class="prov-edit-sec" style="margin-top:10px;">' +
-                '<div class="prov-edit-inline-act">' +
-                  '<div style="min-width:0;flex:1;padding-right:10px;">' +
-                    '<strong>5h 一键唤醒</strong>' +
-                    '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint) + '</div>' +
-                  '</div>' +
-                  '<label class="hig-switch" aria-label="开启 5h 一键唤醒按钮">' +
-                    '<input type="checkbox"' + (wOn ? ' checked' : '') + ' data-pid="' + esc(sel.id) + '" onchange="window.__gcSetProviderWakeupEnabled(this.dataset.pid, this.checked)" />' +
-                    '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
-                  '</label>' +
-                '</div>' +
-              '</div>';
-            })()
-          : '');
+          : accountScanHtml);
       const acctSubmitDisabled = !isKeyMode && selectedModalIds.length === 0 && matchedDisc.existing.length === 0;
       const acctSubmitLabel = selectedModalIds.length > 0
         ? ('接入选中账号并查额度 (' + selectedModalIds.length + ')')
@@ -4119,21 +4189,19 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 1.6 Per-model 5h One-Click Wakeup switch (only for models with 5h rolling windows; pure API balance models like DeepSeek never show this)
+    // 1.6 Per-model 5h One-Click Wakeup entry inside Edit modal (kept off the card face for clean display)
     if (provHas5hWindow(p, snap)) {
       const wg = provWakeupGuideFor(pid, p, acct);
-      const wOn = provIsWakeupEnabledFor(pid);
+      const editWakeKey = pid + ":" + (acct?.id || "default");
+      const editWakeSt = provExtWakeStates.get(editWakeKey) || null;
+      const editWakeRunning = Boolean(editWakeSt && editWakeSt.status === "running" && (Date.now() - editWakeSt.startedAt) < 35_000);
       bodyHtml += '<div class="prov-edit-sec" id="provEditWakeupSec">' +
         '<div class="prov-edit-inline-act">' +
           '<div style="min-width:0;flex:1;padding-right:10px;">' +
-            '<strong>5h 一键唤醒</strong>' +
-            '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint) + '</div>' +
+            '<strong>5h 窗口唤醒</strong>' +
+            '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint.replace("开启后卡片显示「一键唤醒」，点击", "点击右侧「立即唤醒」可")) + '</div>' +
           '</div>' +
-          '<label class="hig-switch" aria-label="开启 5h 一键唤醒按钮">' +
-            '<input type="checkbox" id="provEditWakeupChk"' + (wOn ? ' checked' : '') +
-            ' data-pid="' + esc(pid) + '" onchange="window.__gcSetProviderWakeupEnabled(this.dataset.pid, this.checked)" />' +
-            '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
-          '</label>' +
+          '<button type="button" class="btn xs primary" id="provEditWakeupNowBtn" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(provCleanCardTitle(p.name, pid)) + '"' + (editWakeRunning ? ' disabled' : '') + '>' + (editWakeRunning ? '唤醒中…' : '立即唤醒') + '</button>' +
         '</div>' +
       '</div>';
     }
@@ -4166,7 +4234,7 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 2.6 WorkBuddy quick panel sync & official portal inside Edit modal
+    // 2.6 WorkBuddy & Muse quick panel sync & official portal inside Edit modal
     if (pid === "workbuddy" || pid === "workbuddy-intl") {
       const wbHome = pid === "workbuddy-intl" ? "https://www.workbuddy.ai/" : "https://www.codebuddy.cn/";
       bodyHtml += '<div class="prov-edit-sec">' +
@@ -4175,6 +4243,16 @@ export const CLIENT_SCRIPT_PART = `
           '<div style="display:flex;align-items:center;gap:6px;">' +
             '<button type="button" class="btn xs primary" id="provEditWbSyncBtn">打开 WorkBuddy 查看积分</button>' +
             '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(wbHome) + '">去官网查看 ↗</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    } else if (pid === "muse" || p.adapter === "muse_app") {
+      bodyHtml += '<div class="prov-edit-sec">' +
+        '<div class="prov-edit-inline-act">' +
+          '<strong>面板同步与官网</strong>' +
+          '<div style="display:flex;align-items:center;gap:6px;">' +
+            '<button type="button" class="btn xs primary" id="provEditMuseSyncBtn">打开 Muse 设置同步</button>' +
+            '<button type="button" class="btn xs ghost" data-prov-open-url="https://ai.meta.com/muse/">去官网查看 ↗</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -4382,7 +4460,7 @@ export const CLIENT_SCRIPT_PART = `
     {
       id: "gemini", name: "Gemini", iconId: "gemini", category: "vendor", tag: "订阅 + API",
       lines: [
-        { pid: "builtin_antigravity", name: "AI Pro · Antigravity 额度", kind: "订阅套餐", region: "国际", isBuiltin: true, hint: "本机 Antigravity / Gemini App 自动同步" },
+        { pid: "builtin_antigravity", name: "Antigravity", kind: "订阅套餐", region: "国际", isBuiltin: true, hint: "本机 Antigravity / Gemini App 自动同步" },
         { pid: "builtin_gemini_app", name: "Gemini App", kind: "订阅套餐", region: "国际", isBuiltin: true, hint: "本机 Gemini.app / 网页端双周期额度自动同步" },
         { pid: "gemini-api", name: "Gemini API", kind: "API 余额", region: "国际", authMode: "api_key", keyUrl: "https://aistudio.google.com/apikey", hint: "Google AI Studio API Key" },
       ],
@@ -5099,8 +5177,9 @@ export const CLIENT_SCRIPT_PART = `
     const vaultLabel = provCfg.vaultBackend === "keychain" ? "macOS 钥匙串" : "独立凭证 (0600)";
 
     const builtinCards = provBuildBuiltinCards();
-    const totalModels = builtinCards.length + enabled.length;
-    const foldSummaryMeta = totalModels ? "" : "未添加模型 · 点「管理模型」选择";
+    const groupedItems = provGroupEnabledForView(builtinCards, enabled);
+    const totalModels = groupedItems.length;
+    const foldSummaryMeta = totalModels ? (totalModels + " 张额度卡") : "未添加模型 · 点「管理模型」选择";
     const foldOpenAttr = provGetFoldOpen() ? " open" : "";
 
     let html =
@@ -5142,7 +5221,6 @@ export const CLIENT_SCRIPT_PART = `
       '</div>' +
     '</div>';
 
-    const groupedItems = provGroupEnabledForView(builtinCards, enabled);
     const orderedItems = provSortItems(groupedItems);
 
     if (orderedItems.length) {
@@ -6148,7 +6226,7 @@ export const CLIENT_SCRIPT_PART = `
       try { localStorage.setItem("gc_prov_card_style", provCardStyle); } catch {}
       provRender();
     });
-    // [data-prov-toggle-card] and [data-prov-collapse] are handled by root capture-phase delegation above for <1ms reliability.
+    // [data-prov-toggle-card] and [data-prov-collapse-head] are handled by root delegation above for <1ms reliability.
     root.querySelectorAll("[data-prov-wake-pid]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -6184,7 +6262,7 @@ export const CLIENT_SCRIPT_PART = `
         provRender();
       });
     });
-    // [data-prov-collapse] handled by root capture-phase delegation above.
+    // Header collapse click is handled by root delegation ([data-prov-collapse-head]) above.
     root.querySelectorAll("[data-prov-menu-btn]").forEach(b => b.onclick = (ev) => {
       ev.stopPropagation();
       const pid = b.dataset.provMenuBtn;
@@ -6348,6 +6426,14 @@ export const CLIENT_SCRIPT_PART = `
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
       await provSyncWorkBuddyApp({ providerId: p.id, accountId: p.activeAccountId, silentOnly: false, showFeedback: true });
+    });
+    portal.querySelector("#provEditMuseSyncBtn")?.addEventListener("click", async () => {
+      await provSyncMuseApp({ silentOnly: false, showFeedback: true });
+    });
+    portal.querySelector("#provEditWakeupNowBtn")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      if (!btn || btn.disabled) return;
+      provTriggerProviderWakeup(btn.dataset.provWakePid, btn.dataset.provWakeAid, btn.dataset.provWakeName, btn);
     });
     portal.querySelector("#provEditBindCliBtn")?.addEventListener("click", async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
@@ -6872,7 +6958,7 @@ export const CLIENT_SCRIPT_PART = `
       b.textContent = "开启中…";
       try {
         const pObj = provExternalProviders().find(x => x.id === pid);
-        const effAid = aid || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || "";
+        const effAid = aid || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || (pid ? pid + "-main" : "");
         const res = await api("/api/cooperation/quota/channel-switches", {
           method: "POST",
           body: JSON.stringify({ providerId: pid, accountId: effAid, enabled: true }),
@@ -6903,15 +6989,6 @@ export const CLIENT_SCRIPT_PART = `
       } finally {
         b.disabled = false;
       }
-    });
-    root.querySelectorAll("[data-prov-refresh-all]").forEach(b => b.onclick = () => {
-      provOpenMenuPid = "";
-      provRender();
-      if (typeof window.__gcSyncGeminiAppQuotaNow === "function") {
-        window.__gcSyncGeminiAppQuotaNow({ silentOnly: false, quiet: true }).catch(() => {});
-      }
-      if (typeof loadQuotaDashboard === "function") loadQuotaDashboard(true);
-      provFetchAll({ showFeedback: true, force: true, reason: "manual" });
     });
     root.querySelectorAll("[data-builtin-switch-acct]").forEach(b => b.onclick = () => {
       provOpenAcctPopPid = "";
@@ -6970,24 +7047,6 @@ export const CLIENT_SCRIPT_PART = `
       } catch (err) {
         toast("绑定失败：" + (err?.message || err));
       }
-    });
-    root.querySelectorAll("[data-prov-refresh]").forEach(b => b.onclick = async () => {
-      const pid = b.dataset.provRefresh;
-      provOpenMenuPid = "";
-      provRender();
-      toast("正在刷新…");
-      const res = await provFetchOne(pid, true);
-      if (res && !res.ok) {
-        toast("刷新失败：" + (res.error || "网络异常"));
-        return;
-      }
-      const s = res?.snapshot;
-      const st = s?.unifiedRecord?.status || s?.status || "";
-      if (s?.error || st === "channel_invalid" || st === "login_expired") {
-        toast(s?.note || s?.unifiedRecord?.statusMessage || s?.error || "暂时无法获取额度");
-        return;
-      }
-      toast("✓ 已刷新");
     });
     root.querySelectorAll("[data-prov-toggle-key]").forEach(b => b.onclick = () => {
       const pid = b.dataset.provToggleKey;

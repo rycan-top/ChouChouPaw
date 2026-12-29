@@ -149,7 +149,9 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
   };
   try {
     // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6:
-    // Shell update MUST still trigger has_update=true so 3 blue dots stay consistent with shell_version.
+    // Effective version (1.5.6) already equals remote release (1.5.6), so has_update MUST be false
+    // (no misleading top banner or gear blue dot after hot update completed), while shell_behind=true
+    // and hot_already_at_latest=true preserve full channel transparency.
     process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.5";
     process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
@@ -157,10 +159,12 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
 
     const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
-    assert.equal(res.has_update, true);
+    assert.equal(res.has_update, false);
     assert.equal(res.shell_behind, true);
-    assert.equal(res.status, "update_available");
-    assert.ok(res.message.includes("发现新版本 v1.5.6"));
+    assert.equal(res.hot_already_at_latest, true);
+    assert.equal(res.status, "up_to_date_via_hot");
+    assert.equal(res.effective_version, "1.5.6");
+    assert.ok(res.message.includes("热更新"));
 
     // Both shell and running are 1.5.6 -> clean up_to_date
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";

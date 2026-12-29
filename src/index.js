@@ -12,7 +12,7 @@ import { APP_VERSION, createMacMcpServer, getToolProfile, getMcpServerName } fro
 import { resolveToolProfile } from "./tool_profile.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
-import { broadcastCooperationEvent, handleCooperationRequest } from "./cooperation/web.js";
+import { broadcastCooperationEvent, handleCooperationRequest, startCooperationQueueScheduler } from "./cooperation/web.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportTrace } from "./audit.js";
@@ -569,6 +569,9 @@ async function startHttp({ host, port, oauth, localPort = null }) {
     console.error("[mac-mcp-server] Bearer token authentication is ENABLED (MAC_MCP_TOKEN).");
   }
 
+  // Start local one-shot scheduled queue scanner (15s interval, local-only)
+  startCooperationQueueScheduler();
+
   // Auto-restore saved fixed-domain tunnel (e.g. after Mac reboot) without blocking startup
   if (oauth && process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL !== "1") {
     const customStatePath = process.env.MAC_MCP_OAUTH_STATE_PATH || "";
@@ -645,6 +648,9 @@ async function startCooperationOnly({ port }) {
   });
 
   console.error(`[gemini-cooperation] Cooperation-only mode listening on http://127.0.0.1:${uiPort}/cooperation`);
+
+  // Start local one-shot scheduled queue scanner (15s interval, local-only)
+  startCooperationQueueScheduler();
 
   // If the user previously enabled a fixed-domain tunnel (ngrok fixed domain or custom reverse proxy),
   // automatically restore :3847 OAuth MCP + tunnel after Mac reboot so Gemini never loses connection.

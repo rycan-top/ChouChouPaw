@@ -1,10 +1,23 @@
 const BRIDGE_BASE = "http://127.0.0.1:3848/api/cooperation/research/bridge";
 const QUOTA_WEB_SYNC_URL = "http://127.0.0.1:3848/api/cooperation/quota/web-sync";
 const EXT_VERSION = "1.1.15";
+const STREAM_BACKOFF_MIN_MS = 2000;
+const STREAM_BACKOFF_MAX_MS = 30000;
 let busyJobId = null;
 let streamActive = false;
 let streamRetryTimer = null;
+let streamFailCount = 0;
+let nextStreamRetryAt = 0;
+let pollFailCount = 0;
+let nextPollRetryAt = 0;
 let lastWebGenerating = false;
+
+function computeBackoffDelayMs(failCount) {
+  const step = Math.min(4, Math.max(0, Number(failCount || 1) - 1));
+  const base = Math.min(STREAM_BACKOFF_MAX_MS, STREAM_BACKOFF_MIN_MS * (2 ** step));
+  const jitter = Math.floor(base * (Math.random() * 0.2));
+  return Math.min(STREAM_BACKOFF_MAX_MS, base + jitter);
+}
 
 async function pushWebQuotaUpdate(payload) {
   if (!payload || typeof payload !== "object") return;
@@ -116,8 +129,9 @@ async function reportComplete(payload) {
   }).catch(() => {});
 }
 
-async function pollOnce() {
+async function pollOnce({ force = false } = {}) {
   if (busyJobId) return;
+  if (!force && Date.now() < nextPollRetryAt) return;
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
     const bestTab = await pickBestGeminiTab(tabs);
@@ -125,7 +139,13 @@ async function pollOnce() {
     const busyParam = tabUrl && lastWebGenerating ? "1" : "0";
     const url = `${BRIDGE_BASE}/poll?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}&busy=${busyParam}`;
     const res = await fetch(url, { cache: "no-store" });
-    if (!res.ok) return;
+    if (!res.ok) {
+      pollFailCount += 1;
+      nextPollRetryAt = Date.now() + computeBackoffDelayMs(pollFailCount);
+      return;
+    }
+    pollFailCount = 0;
+    nextPollRetryAt = 0;
     const data = await res.json();
     if (data?.refresh_quota) {
       triggerSilentGeminiQuotaRefresh();
@@ -184,7 +204,9 @@ async function pollOnce() {
       busyJobId = null;
     }
   } catch {
-    // Cooperation server not running or offline
+    // Cooperation server not running or offline — back off exponentially
+    pollFailCount += 1;
+    nextPollRetryAt = Date.now() + computeBackoffDelayMs(pollFailCount);
   }
 }
 
@@ -201,13 +223,15 @@ async function reinjectOpenGeminiTabs() {
   } catch {}
 }
 
-async function connectBridgeStream() {
+async function connectBridgeStream({ force = false } = {}) {
   if (streamActive) return;
+  if (!force && Date.now() < nextStreamRetryAt) return;
   streamActive = true;
   if (streamRetryTimer) {
     clearTimeout(streamRetryTimer);
     streamRetryTimer = null;
   }
+  let connected = false;
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
     const bestTab = await pickBestGeminiTab(tabs);
@@ -215,8 +239,13 @@ async function connectBridgeStream() {
     const url = `${BRIDGE_BASE}/stream?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok || !res.body) throw new Error("stream_failed");
+    connected = true;
+    streamFailCount = 0;
+    nextStreamRetryAt = 0;
+    pollFailCount = 0;
+    nextPollRetryAt = 0;
     // Immediately check if any queued job is waiting
-    pollOnce();
+    pollOnce({ force: true });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -226,16 +255,19 @@ async function connectBridgeStream() {
       buf += decoder.decode(value, { stream: true });
       if (buf.includes("event: job")) {
         buf = "";
-        pollOnce();
+        pollOnce({ force: true });
       } else if (buf.length > 4096) {
         buf = buf.slice(-512);
       }
     }
   } catch {
-    // Server offline or restarting — retry automatically
+    // Server offline or restarting — retry with exponential backoff
   } finally {
     streamActive = false;
-    streamRetryTimer = setTimeout(connectBridgeStream, 2000);
+    streamFailCount = connected ? 1 : streamFailCount + 1;
+    const delayMs = connected ? STREAM_BACKOFF_MIN_MS : computeBackoffDelayMs(streamFailCount);
+    nextStreamRetryAt = Date.now() + delayMs;
+    streamRetryTimer = setTimeout(() => connectBridgeStream(), delayMs);
   }
 }
 
@@ -250,16 +282,16 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   reinjectOpenGeminiTabs();
-  connectBridgeStream();
-  pollOnce();
+  connectBridgeStream({ force: true });
+  pollOnce({ force: true });
 });
 chrome.runtime.onStartup.addListener(() => {
   reinjectOpenGeminiTabs();
-  connectBridgeStream();
-  pollOnce();
+  connectBridgeStream({ force: true });
+  pollOnce({ force: true });
 });
 
-// Keep lightweight SSE stream reconnect (only poll when stream is down) + 3-min single-tab silent quota sync
+// Keep lightweight SSE stream reconnect (respecting exponential backoff when server is offline) + 3-min single-tab silent quota sync
 setInterval(() => {
   if (!streamActive) {
     connectBridgeStream();
@@ -270,12 +302,12 @@ chrome.alarms.create("gwb_poll_keepalive", { periodInMinutes: 1 });
 chrome.alarms.create("gwb_quota_refresh", { periodInMinutes: 3 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "gwb_poll_keepalive") {
-    connectBridgeStream();
-    pollOnce();
+    connectBridgeStream({ force: true });
+    pollOnce({ force: true });
   }
   if (alarm.name === "gwb_quota_refresh") triggerSilentGeminiQuotaRefresh();
 });
 reinjectOpenGeminiTabs();
-connectBridgeStream();
-pollOnce();
+connectBridgeStream({ force: true });
+pollOnce({ force: true });
 setTimeout(triggerSilentGeminiQuotaRefresh, 4000);

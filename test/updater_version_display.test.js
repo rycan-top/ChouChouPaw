@@ -121,15 +121,16 @@ try {
 
   // Case 4: Client dot visibility, merged shell+hot single prompt & click-only modal details
   assert.ok(html1.includes('const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";'));
+  assert.ok(html1.includes('const APPLIED_HOT_SIG_KEY = "gc_applied_hot_sig_v1";'));
   assert.ok(html1.includes('const dotDisplay = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
   assert.ok(html1.includes('if (gearDot) gearDot.style.display = dotDisplay;'));
   assert.ok(html1.includes('if (settingsDot) settingsDot.style.display = dotDisplay;'));
   assert.ok(html1.includes("function mergeShellAndHotNotes("), "Simultaneous shell + hot updates must merge notes into one single prompt");
-  assert.ok(html1.includes("if (!hotRes.hot_active) return false;"), "Freshly upgraded shell without active hot bundle must never show trailing hot-update prompt");
+  assert.ok(html1.includes("if (!hotRes.has_hot_update || hotRes.needs_shell_upgrade) return false;"), "Applied hot bundle must never keep a residual indicator dot");
   assert.ok(html1.includes('banner.style.display = "none";'), "Settings update row must not render inline update details below it");
   assert.ok(html1.includes('if (target === "about" && availableUpdateState?.kind === "hot")'), "Clicking About & Updates tab once must clear hot-update dot");
-  assert.ok(html1.includes('if (hasShell && !dismissed && !capsuleActive)'), "Home banner must ONLY appear for shell updates, never hot updates");
-  assert.ok(html1.includes("markHotNotesSeen(getHotSig(hotRes))") || html1.includes("markHotNotesSeen(hotSig)"), "Viewing/merging hot notes must mark them seen and clear indicator dots");
+  assert.ok(html1.includes('if (hasShell && !dismissed && !capsuleActive)'), "Home banner must ONLY appear for shell updates when progress capsule is inactive");
+  assert.ok(html1.includes("markHotBuildApplied(getHotSig(info))"), "Applying hot update must persist applied sig and clear residual dots");
   assert.ok(html1.includes('title: "发现可用热更新"'), "Hot update dialog title must not include a version number");
 
   // Case 5: No redundant top-bar update pill in main header; fast hot-update SSE/focus sync, cached status, and menubar popover update button + blue dot

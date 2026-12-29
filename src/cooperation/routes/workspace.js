@@ -38,6 +38,16 @@ import { listTerminalSessions, readTerminalOutput } from "../../tools/terminal.j
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { generateRepoMap } from "../../repo_map.js";
 import {
+  assembleLocalHandoffStructured,
+  buildStructuredSummarizePrompt,
+  createHandoffCapsule,
+  evaluateHandoffSummaryFreshness,
+  formatHandoffCapsuleText,
+  parseStructuredSummary,
+  stripInjectedHandoffBlock,
+} from "../handoff_capsule.js";
+import { readGeminiLocalSessions } from "../gemini_store.js";
+import {
   readFileIfExists,
   readJsonBody,
   runGit,
@@ -434,6 +444,9 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     const qConvId = String(url?.searchParams?.get("conv_id") || "").trim();
     const qTitle = String(url?.searchParams?.get("title") || "").trim();
     const qWorkspace = String(url?.searchParams?.get("workspace_dir") || "").trim();
+    const qMode = String(url?.searchParams?.get("mode") || "auto").trim().toLowerCase(); // auto | assemble | fresh
+    const qMaxAgeMsRaw = Number(url?.searchParams?.get("max_age_ms"));
+    const maxAgeMs = Number.isFinite(qMaxAgeMsRaw) && qMaxAgeMsRaw >= 60_000 ? qMaxAgeMsRaw : undefined;
 
     let conv = null;
     if (qConvId) {
@@ -449,15 +462,16 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     }
 
     const effectiveSessionKey = String(conv?.session_key || qSessionKey || "").trim();
+    const effectiveConvId = String(conv?.id || qConvId || "").trim();
+    const effectiveGeminiConvId = String(conv?.gemini_conv_id || "").trim();
     const effectiveTitle = String(conv?.title || qTitle || effectiveSessionKey || "历史会话").trim();
 
     // Strip any previous injected handoff block so chained handoffs stay compact
     const cleanPromptLine = (raw) => {
-      let s = String(raw || "").trim();
-      s = s.replace(/^\[续接历史会话：[\s\S]*?(?:\n\n|$)/, "").trim();
+      let s = stripInjectedHandoffBlock(raw);
       s = s.replace(/\s+/g, " ").trim();
       if (!s) return "";
-      return s.length > 150 ? s.slice(0, 150) + "…" : s;
+      return s.length > 180 ? s.slice(0, 180) + "…" : s;
     };
 
     const rawRecords = [];
@@ -470,13 +484,35 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     }
     const queueRows = listQueueItems("").filter((q) => {
       if (effectiveSessionKey && effectiveSessionKey !== "sess_default" && q.session_key === effectiveSessionKey) return true;
+      if (effectiveGeminiConvId && q.gemini_conv_id && q.gemini_conv_id === effectiveGeminiConvId) return true;
       if (effectiveTitle && q.session_title && q.session_title === effectiveTitle) return true;
       return false;
     });
     for (const q of queueRows) {
-      rawRecords.push({ text: q.content, ts: q.sent_at || q.updated_at || q.created_at || "" });
+      rawRecords.push({ text: q.content, ts: q.updated_at || q.created_at || "" });
     }
     rawRecords.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+
+    let latestActivityMs = 0;
+    const considerTs = (ts) => {
+      const m = Date.parse(String(ts || ""));
+      if (Number.isFinite(m) && m > latestActivityMs) latestActivityMs = m;
+    };
+    for (const rec of rawRecords) considerTs(rec.ts);
+    if (effectiveGeminiConvId) {
+      try {
+        const localStore = readGeminiLocalSessions({ limit: 150, includeEmpty: true });
+        const matched = localStore?.available && Array.isArray(localStore.sessions)
+          ? localStore.sessions.find((ls) => ls.robin_id === effectiveGeminiConvId || ls.chat_uuid === effectiveGeminiConvId)
+          : null;
+        if (matched) {
+          considerTs(matched.last_reply_at || matched.updated_at);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    const latestActivityAt = latestActivityMs > 0 ? new Date(latestActivityMs).toISOString() : "";
 
     const seen = new Set();
     const recentPrompts = [];
@@ -529,75 +565,114 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
       }
     }
 
-    let handoffExcerpt = "";
+    let handoffSections = null;
     if (wsDir && fs.existsSync(path.join(wsDir, "HANDOFF.md"))) {
       try {
         const rawHandoff = fs.readFileSync(path.join(wsDir, "HANDOFF.md"), "utf8");
         const pickSection = (heading) => {
           const rx = new RegExp(`^##\\s+${heading}\\s*\\n([\\s\\S]*?)(?=^##\\s+|<!--|$)`, "m");
           const m = rawHandoff.match(rx);
-          return m ? m[1].trim().replace(/\n{2,}/g, "\n") : "";
+          const v = m ? m[1].trim().replace(/\n{2,}/g, "\n") : "";
+          return v === "- (none)" ? "" : v;
         };
-        const goal = pickSection("Goal").slice(0, 220);
-        const inProg = pickSection("In Progress").slice(0, 180);
-        const nextSteps = pickSection("Next Steps").slice(0, 280);
-        const hParts = [];
-        if (goal) hParts.push(`  - 目标：${goal.replace(/\s+/g, " ")}`);
-        if (inProg && inProg !== "- (none)") hParts.push(`  - 进行中：${inProg.replace(/\s+/g, " ")}`);
-        if (nextSteps && nextSteps !== "- (none)") hParts.push(`  - 下一步：${nextSteps.replace(/\s+/g, " ")}`);
-        if (hParts.length) handoffExcerpt = hParts.join("\n");
+        handoffSections = {
+          goal: pickSection("Goal").slice(0, 320),
+          completed: pickSection("Completed").slice(0, 360),
+          in_progress: pickSection("In Progress").slice(0, 280),
+          next_steps: pickSection("Next Steps").slice(0, 420),
+        };
       } catch {
         // non-fatal
       }
     }
 
-    const lines = [`[续接历史会话：${effectiveTitle}]`];
-    const convSummary = String(conv?.summary || "").trim().replace(/\s+/g, " ");
-    if (convSummary) {
-      lines.push(`- 会话摘要：${convSummary.length > 220 ? convSummary.slice(0, 220) + "…" : convSummary}`);
-    }
-    const convNotes = String(conv?.notes || "").trim().replace(/\s+/g, " ");
-    if (convNotes) {
-      lines.push(`- 备注：${convNotes.length > 180 ? convNotes.slice(0, 180) + "…" : convNotes}`);
-    }
-    if (handoffExcerpt) {
-      lines.push("- 工作区 HANDOFF.md 进度：");
-      lines.push(handoffExcerpt);
-    }
-    if (recentPrompts.length > 0) {
-      lines.push("- 最近核心提问：");
-      recentPrompts.forEach((p, idx) => {
-        lines.push(`  ${idx + 1}. ${p}`);
-      });
-    }
-    if (hasGit && wsDir) {
-      const wsName = path.basename(wsDir);
-      lines.push(`- 当前工作区（${wsName}${gitBranch ? ` · ${gitBranch}` : ""}）：`);
-      if (gitStatusLines.length > 0) {
-        lines.push(`  - git status：${gitStatusLines.join(" | ")}`);
-      } else {
-        lines.push("  - git status：工作区干净");
-      }
-      if (gitCommits.length > 0) {
-        lines.push("  - 最近 3 条提交：");
-        gitCommits.forEach((c) => lines.push(`    - ${c}`));
-      }
-    }
-    lines.push("- 续接说明：请结合以上上下文（如有需要可调用 read_handoff 读完整进度）直接继续，无需重复探索已有代码。");
+    const convSummary = String(conv?.summary || "").trim();
+    const convSummaryUpdatedAt = String(conv?.summary_updated_at || (convSummary ? conv?.updated_at : "") || "").trim();
+    const convNotes = [
+      String(conv?.notes || "").trim(),
+      Array.isArray(conv?.tags) && conv.tags.length ? `标签：${conv.tags.join("、")}` : "",
+      conv?.folder_name ? `目录：${conv.folder_name}` : "",
+    ].filter(Boolean).join("；");
 
-    const shortTitle = effectiveTitle.length > 16 ? effectiveTitle.slice(0, 16) + "…" : effectiveTitle;
+    const freshnessInfo = evaluateHandoffSummaryFreshness({
+      summary: convSummary,
+      summaryUpdatedAt: convSummaryUpdatedAt,
+      latestActivityAt,
+      maxAgeMs,
+    });
+
+    const assembledStructured = assembleLocalHandoffStructured({
+      existingSummary: convSummary,
+      notes: convNotes,
+      handoffSections,
+      recentPrompts,
+      git: {
+        hasGit,
+        workspaceName: wsDir ? path.basename(wsDir) : "",
+        branch: gitBranch,
+        statusLines: gitStatusLines,
+        commits: gitCommits,
+      },
+    });
+
+    const freshStructured = convSummary ? parseStructuredSummary(convSummary) : null;
+    const useFreshDirect = qMode !== "assemble" && freshnessInfo.freshness === "fresh" && Boolean(convSummary);
+    const sourceType = useFreshDirect ? "fresh_summary" : "assembled_local";
+    const structured = useFreshDirect ? freshStructured : assembledStructured;
+
+    const capsule = createHandoffCapsule({
+      session_key: effectiveSessionKey,
+      conv_id: effectiveConvId,
+      gemini_conv_id: effectiveGeminiConvId,
+      title: effectiveTitle,
+      source_type: sourceType,
+      status: "ready",
+      freshness: freshnessInfo.freshness,
+      freshness_reason: freshnessInfo.reason,
+      freshness_label: freshnessInfo.reason_label,
+      structured,
+      summary_updated_at: convSummaryUpdatedAt,
+    });
+
+    const assembledText = formatHandoffCapsuleText({
+      title: effectiveTitle,
+      source_type: "assembled_local",
+      structured: assembledStructured,
+    });
+    const summarizePrompt = buildStructuredSummarizePrompt({
+      title: effectiveTitle,
+      session_key: effectiveSessionKey,
+      gemini_conv_id: effectiveGeminiConvId,
+    });
+
     sendJson(res, 200, {
       ok: true,
       session_key: effectiveSessionKey,
-      conv_id: conv?.id || qConvId || "",
+      conv_id: effectiveConvId,
+      gemini_conv_id: effectiveGeminiConvId,
       title: effectiveTitle,
-      label: `续接：${shortTitle}`,
+      label: capsule.label,
       has_summary: Boolean(convSummary),
       summary: convSummary,
+      summary_updated_at: convSummaryUpdatedAt,
+      latest_activity_at: latestActivityAt,
+      freshness: freshnessInfo.freshness,
+      freshness_reason: freshnessInfo.reason,
+      freshness_label: freshnessInfo.reason_label,
+      recommended_action: freshnessInfo.freshness === "fresh" ? "use_fresh" : "choose_source",
+      source_type: capsule.source_type,
+      source_badge: capsule.source_badge,
+      source_quota_hint: capsule.source_quota_hint,
+      source_desc: capsule.source_desc,
+      structured: capsule.structured,
+      text: capsule.text,
+      assembled_structured: assembledStructured,
+      assembled_text: assembledText,
+      summarize_prompt: summarizePrompt,
+      capsule,
       prompt_count: recentPrompts.length,
       has_git: hasGit,
       elapsed_ms: Date.now() - t0,
-      text: lines.join("\n"),
     });
     return true;
   }

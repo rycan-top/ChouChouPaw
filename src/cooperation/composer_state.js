@@ -465,6 +465,27 @@ function createComposerStateHelpers() {
         return { shouldStopNative: true, sessionId: activeSessionId };
       },
 
+      cancelSession() {
+        const wasActive = phase !== "idle";
+        const stoppedSessionId = activeSessionId;
+        const hadAnchor = Boolean(anchor);
+        const restoredValue = anchor ? (anchor.prefix + anchor.suffix) : "";
+        const restoredCaret = anchor ? anchor.prefix.length : 0;
+        sessionSeq += 1;
+        minAcceptedSessionId = sessionSeq + 1;
+        activeSessionId = 0;
+        phase = "idle";
+        anchor = null;
+        return {
+          shouldStopNative: wasActive,
+          stoppedSessionId,
+          restored: hadAnchor,
+          value: restoredValue,
+          caret: restoredCaret,
+          invalidatedBeforeSessionId: minAcceptedSessionId,
+        };
+      },
+
       invalidateForSend() {
         const wasActive = phase !== "idle";
         const stoppedSessionId = activeSessionId;

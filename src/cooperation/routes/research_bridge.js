@@ -14,17 +14,10 @@ import {
 } from "../../research_bridge.js";
 import { consumeWebQuotaRefreshFlag } from "../quota.js";
 import { backfillWebQueueSessionTitle, organizeConversation } from "../db.js";
-import { readJsonBody, sendJson } from "./helpers.js";
+import { isValidChromeExtensionOrigin, readJsonBody, resolveBridgeAllowOrigin, sendJson } from "./helpers.js";
 
 function sendBridgeJson(req, res, status, payload) {
-  const origin = String(req.headers.origin || "");
-  const allowOrigin =
-    origin.startsWith("chrome-extension://") ||
-    origin === "https://gemini.google.com" ||
-    origin.startsWith("http://127.0.0.1") ||
-    origin.startsWith("http://localhost")
-      ? origin
-      : "http://127.0.0.1:3848";
+  const allowOrigin = resolveBridgeAllowOrigin(req.headers.origin);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
@@ -41,14 +34,7 @@ function sendBridgeJson(req, res, status, payload) {
 export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
   // ===== CHROME EXTENSION WEB BRIDGE (127.0.0.1 ONLY) =====
   if (pathname === "/api/cooperation/research/bridge/stream" && req.method === "GET") {
-    const origin = String(req.headers.origin || "");
-    const allowOrigin =
-      origin.startsWith("chrome-extension://") ||
-      origin === "https://gemini.google.com" ||
-      origin.startsWith("http://127.0.0.1") ||
-      origin.startsWith("http://localhost")
-        ? origin
-        : "http://127.0.0.1:3848";
+    const allowOrigin = resolveBridgeAllowOrigin(req.headers.origin);
     req.setTimeout?.(0);
     res.setTimeout?.(0);
     res.writeHead(200, {
@@ -148,8 +134,8 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
   }
 
   if (pathname === "/api/cooperation/research/bridge/complete" && req.method === "POST") {
-    const origin = String(req.headers.origin || "");
-    const isExtOrigin = origin.startsWith("chrome-extension://") || origin === "https://gemini.google.com";
+    const origin = String(req.headers.origin || "").trim();
+    const isExtOrigin = isValidChromeExtensionOrigin(origin) || origin === "https://gemini.google.com";
     if (!isExtOrigin && !ctx.verifyMutationAuth(req, res)) return true;
 
     const body = await readJsonBody(req).catch(() => ({}));
