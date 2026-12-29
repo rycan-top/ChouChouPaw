@@ -174,14 +174,58 @@ const _lastUpdateSnapshot = {
   updated_at: "",
 };
 
+/** Clear in-memory cached update check snapshot (useful after apply or in tests). */
+export function clearCachedUpdateStatus() {
+  _lastUpdateSnapshot.app = null;
+  _lastUpdateSnapshot.hot = null;
+  _lastUpdateSnapshot.updated_at = "";
+}
+
+/**
+ * When running inside a macOS .app bundle (`.../Contents/MacOS/node`), read live
+ * `CFBundleShortVersionString` and `GCBundledBuild` from `Contents/Info.plist`.
+ * This handles the case where `/Applications/Gemini Cooperation.app` is replaced
+ * in-place on disk while the embedded Node process has not yet restarted.
+ * Never reads arbitrary system paths when running under system/Homebrew Node (e.g. unit tests).
+ * @param {string} [plistPathOverride]
+ * @returns {{ shellVersion: string, bundledBuild: string } | null}
+ */
+export function readRunningBundleInfo(plistPathOverride) {
+  let plistPath = typeof plistPathOverride === "string" ? plistPathOverride : "";
+  if (!plistPath) {
+    // Only auto-probe the enclosing .app's Info.plist when actually running as the app's
+    // embedded server (src/index.js) and not inside a test harness overriding hot-meta path.
+    if (process.env.GEMINI_COOPERATION_HOT_META_PATH !== undefined) return null;
+    const entry = String(process.argv[1] || "");
+    if (!entry.endsWith("/src/index.js") && !entry.endsWith("\\src\\index.js")) return null;
+    const execPath = String(process.execPath || "");
+    const m = execPath.match(/^(.+\.app)\/Contents\/MacOS\/node$/);
+    if (!m) return null;
+    plistPath = path.join(m[1], "Contents", "Info.plist");
+  }
+  if (!plistPath) return null;
+  try {
+    if (!fs.existsSync(plistPath)) return null;
+    const xml = fs.readFileSync(plistPath, "utf8");
+    const verMatch = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i);
+    const buildMatch = xml.match(/<key>GCBundledBuild<\/key>\s*<string>([^<]+)<\/string>/i);
+    const shellVersion = verMatch ? verMatch[1].trim().replace(/^v/i, "") : "";
+    const bundledBuild = buildMatch ? buildMatch[1].trim() : "";
+    if (!shellVersion && !bundledBuild) return null;
+    return { shellVersion, bundledBuild };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Return cached update status from the latest shell/hot check (re-evaluated against live runtime/disk meta
  * so applied updates clear stale flags immediately without waiting for another network fetch).
- * @param {{ hotMetaPath?: string }} [options]
+ * @param {{ hotMetaPath?: string, bundleInfoPlistPath?: string }} [options]
  * @returns {Record<string, any>}
  */
-export function getCachedUpdateStatus({ hotMetaPath } = {}) {
-  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath });
+export function getCachedUpdateStatus({ hotMetaPath, bundleInfoPlistPath } = {}) {
+  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath });
   const app = _lastUpdateSnapshot.app;
   const hot = _lastUpdateSnapshot.hot;
 
@@ -197,13 +241,16 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
 
   const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
   const hotBuild = String(hot?.latest_build || "").trim();
+  const hotLatestVer = String(hot?.latest_version || "").replace(/^v/i, "").trim();
   const hotSha = String(hot?.sha256 || "").trim().toLowerCase();
   const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && Boolean(hotSha) && runtime.hot_sha256 === hotSha;
+  const hotVersionNotDowngrade = !hotLatestVer || compareSemver(hotLatestVer, effectiveVer) >= 0;
   const buildNewer = Boolean(hotBuild) && (
     effectiveBuild ? hotBuild > effectiveBuild : hotBuild !== runtime.hot_build
   );
-  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer;
+  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer && hotVersionNotDowngrade;
 
+  const targetShellVer = latestShellVer || hotLatestVer || minShell;
   const kind = hasShell ? "shell" : (hasHot ? "hot" : "none");
   return {
     ok: true,
@@ -212,15 +259,16 @@ export function getCachedUpdateStatus({ hotMetaPath } = {}) {
     has_shell_update: hasShell,
     has_hot_update: hasHot,
     needs_shell_upgrade: needsShellUpgrade,
+    min_shell_version: needsShellUpgrade ? minShell : "",
     shell_behind: shellBehind,
     hot_already_at_latest: hotAlreadyAtLatest,
     kind,
-    latest_version: (hasShell || hotAlreadyAtLatest)
-      ? (latestShellVer || String(hot?.latest_version || "").replace(/^v/i, "").trim())
-      : "",
+    latest_version: (hasShell || hotAlreadyAtLatest) ? targetShellVer : "",
     latest_build: hasHot ? hotBuild : "",
     message: hasShell
-      ? String(app?.message || hot?.message || "发现新版本")
+      ? (needsShellUpgrade
+          ? `应用外壳需升级至 v${targetShellVer || minShell}（当前外壳 v${runtime.shell_version}）`
+          : String(app?.message || hot?.message || "发现新版本"))
       : hasHot
         ? String(hot?.message || "发现可用热更新")
         : hotAlreadyAtLatest
@@ -260,12 +308,16 @@ function formatFetchError(err) {
   return msg;
 }
 
-/** @param {{ repo?: string, appcastUrl?: string, currentVersion?: string }} [options] @returns {Promise<Record<string, any>>} */
+/** @param {{ repo?: string, appcastUrl?: string, currentVersion?: string, hotMetaPath?: string, bundleInfoPlistPath?: string }} [options] @returns {Promise<Record<string, any>>} */
 export async function checkForUpdates({
   repo = process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO,
   appcastUrl = process.env.COOPERATION_APPCAST_URL || "",
-  currentVersion = getCurrentAppVersion(),
+  currentVersion,
+  hotMetaPath,
+  bundleInfoPlistPath,
 } = {}) {
+  const explicitCurrentVersion = String(currentVersion || "").trim().replace(/^v/i, "");
+  const fallbackCurrentVersion = explicitCurrentVersion || getCurrentAppVersion();
   const hasExplicitAppcast = Boolean(String(appcastUrl || "").trim());
   const effectiveAppcastUrl =
     appcastUrl || `https://github.com/${repo}/releases/latest/download/appcast.xml`;
@@ -371,7 +423,7 @@ export async function checkForUpdates({
   if (!latest) {
     return {
       ok: true,
-      current_version: currentVersion,
+      current_version: fallbackCurrentVersion,
       has_update: false,
       status: notPublishedYet ? "no_release" : "offline",
       message: notPublishedYet
@@ -383,11 +435,19 @@ export async function checkForUpdates({
     };
   }
 
-  const runtime = getHotUpdateRuntimeInfo();
-  const shellVersion = runtime.shell_version || currentVersion;
+  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath });
+  const hasEnvShell = Boolean(String(process.env.GEMINI_COOPERATION_SHELL_VERSION || "").trim());
+  const shellVersion = (!hasEnvShell && explicitCurrentVersion)
+    ? explicitCurrentVersion
+    : (runtime.shell_version || fallbackCurrentVersion);
   const hotActive = runtime.hot_active;
   const hotVersion = runtime.hot_version || "";
-  const effectiveVersion = runtime.effective_version || shellVersion;
+  let effectiveVersion = (hotVersion && compareSemver(hotVersion, shellVersion) > 0)
+    ? hotVersion
+    : shellVersion;
+  if (explicitCurrentVersion && compareSemver(explicitCurrentVersion, effectiveVersion) > 0) {
+    effectiveVersion = explicitCurrentVersion;
+  }
   // Distinguish two channels cleanly:
   // - shell_behind: native .app binary version < remote release version
   // - effective_behind: active effective version (max(shell, active hot bundle)) < remote release version
@@ -477,20 +537,29 @@ export function readDiskHotMeta(hotMetaPathOverride) {
 }
 
 /**
- * @param {{ hotMetaPath?: string }} [options]
+ * @param {{ hotMetaPath?: string, bundleInfoPlistPath?: string }} [options]
  * @returns {{ current_version: string, shell_version: string, effective_version: string, hot_version: string, hot_active: boolean, hot_build: string, hot_sha256: string, bundled_build: string, effective_build: string }}
  */
-export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
+export function getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath } = {}) {
   const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
   const envHotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
-  const bundledBuild = String(process.env.GEMINI_COOPERATION_BUNDLED_BUILD || "").trim();
+  let bundledBuild = String(process.env.GEMINI_COOPERATION_BUNDLED_BUILD || "").trim();
   const baseVersion = getCurrentAppVersion();
-  const shellVersion = String(process.env.GEMINI_COOPERATION_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
+  let shellVersion = String(process.env.GEMINI_COOPERATION_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
+  const liveBundle = readRunningBundleInfo(bundleInfoPlistPath);
+  if (liveBundle) {
+    if (liveBundle.shellVersion && compareSemver(liveBundle.shellVersion, shellVersion) > 0) {
+      shellVersion = liveBundle.shellVersion;
+    }
+    if (liveBundle.bundledBuild && (!bundledBuild || liveBundle.bundledBuild > bundledBuild)) {
+      bundledBuild = liveBundle.bundledBuild;
+    }
+  }
   let currentVersion = baseVersion;
   let hotVersion = "";
   let hotBuild = envHotBuild;
   let hotSha256 = "";
-  let effectiveBuild = (hotActive && hotBuild) ? hotBuild : bundledBuild;
+  let effectiveBuild = (hotActive && hotBuild && (!bundledBuild || hotBuild >= bundledBuild)) ? hotBuild : bundledBuild;
 
   // Decoupled from semver: hot bundles track build timestamps & sha256 directly.
   const diskMeta = readDiskHotMeta(hotMetaPath);
@@ -529,17 +598,17 @@ export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
 /**
  * Check rolling lightweight hot-update manifest (~400 KB JS/UI bundle, zero .app replacement).
  * Hot updates are decoupled from semver version comparisons and track build stamp + sha256 directly.
- * @param {{ manifestUrl?: string, repo?: string, hotMetaPath?: string | null }} [options]
+ * @param {{ manifestUrl?: string, repo?: string, hotMetaPath?: string | null, bundleInfoPlistPath?: string }} [options]
  * @returns {Promise<Record<string, any>>}
  */
-export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {}) {
+export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath, bundleInfoPlistPath } = {}) {
   const effectiveRepo = String(repo || process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO).trim();
   const effectiveManifestUrl = String(
     manifestUrl ||
       process.env.COOPERATION_HOT_MANIFEST_URL ||
       `https://github.com/${effectiveRepo}/releases/download/hot-latest/hot-manifest.json`
   ).trim();
-  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath });
+  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath });
   const checkedAt = new Date().toISOString();
 
   try {
@@ -587,14 +656,15 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {})
     }
 
     const needsShellUpgrade = compareSemver(minShell, runtime.shell_version) > 0;
-    // Decoupled from version numbers: compare strictly by build stamp (YYYYMMDDHHMMSS-<commit>) + sha256.
+    // Decoupled from version numbers for same-version hotfixes, but never downgrade below current effective version.
     // Still refuses older/equal builds vs bundled/active build to prevent reload loops.
     const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
     const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && runtime.hot_sha256 === sha256;
+    const versionNotDowngrade = !latestVersion || compareSemver(latestVersion, runtime.effective_version) >= 0;
     const buildNewer = Boolean(latestBuild) && (
       effectiveBuild ? latestBuild > effectiveBuild : latestBuild !== runtime.hot_build
     );
-    const hasHotUpdate = !needsShellUpgrade && !sameShaAlreadyApplied && buildNewer;
+    const hasHotUpdate = !needsShellUpgrade && !sameShaAlreadyApplied && buildNewer && versionNotDowngrade;
 
     const hotResult = {
       ok: true,

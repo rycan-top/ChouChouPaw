@@ -7,16 +7,21 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
 import { redactSecrets } from "./audit.js";
-import { getControlState } from "./control.js";
+import { getControlState, getEffectiveBudgetTier } from "./control.js";
 import { requestPinApproval } from "./pin_gate.js";
 import { homeDir } from "./platform.js";
+import { spillOversizedOutput } from "./response_guard.js";
 import { textResult } from "./utils.js";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const CIRCUIT_WINDOW_MS = 5 * 60 * 1000;
 const CIRCUIT_OPEN_MS = 5 * 60 * 1000;
 const CIRCUIT_MAX_CRASHES = 3;
-const MAX_EXTERNAL_OUTPUT_CHARS = 24_000;
+const MAX_EXTERNAL_OUTPUT_CHARS_BY_TIER = {
+  saver: 10_000,
+  balanced: 14_000,
+  full: 24_000,
+};
 
 const SENSITIVE_ENV_RE =
   /^(?:GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|MOONSHOT_API_KEY|AWS_SECRET.*|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|MAC_MCP_TOKEN|MAC_MCP_OAUTH.*|GEMINI_COOPERATION_TOKEN)$/i;
@@ -640,10 +645,21 @@ class ExternalMcpHubManager {
             .join("\n")
         : JSON.stringify(res);
       const safe = redactSecrets(text);
-      const capped = safe.length > MAX_EXTERNAL_OUTPUT_CHARS
-        ? `${safe.slice(0, MAX_EXTERNAL_OUTPUT_CHARS)}\n... [truncated ${safe.length - MAX_EXTERNAL_OUTPUT_CHARS} chars]`
-        : safe;
-      return { ok: !res?.isError, output: capped, transport: session.transportKind };
+      const tier = getEffectiveBudgetTier();
+      const maxChars = MAX_EXTERNAL_OUTPUT_CHARS_BY_TIER[tier] || 10_000;
+      let fullOutputPath = null;
+      let capped = safe;
+      if (safe.length > maxChars) {
+        fullOutputPath = spillOversizedOutput(`mcp_hub_${serverName}_${toolName}`, safe);
+        const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+        capped = `${safe.slice(0, maxChars)}\n... [truncated ${safe.length - maxChars} chars${pathHint}]`;
+      }
+      return {
+        ok: !res?.isError,
+        output: capped,
+        ...(fullOutputPath ? { truncated: true, full_output_path: fullOutputPath } : {}),
+        transport: session.transportKind,
+      };
     } catch (err) {
       this.recordCrash(serverName);
       await this.closeServer(serverName);

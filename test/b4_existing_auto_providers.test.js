@@ -77,7 +77,7 @@ try {
   );
   assert.equal(claudeOffReqs, 0);
   assert.equal(claudeOff.status, "disabled");
-  defaultQuotaEngine.setChannelEnabled("anthropic", true);
+  defaultQuotaEngine.setChannelEnabled("anthropic", true, "claude-b4");
   const claude401 = await fetchQuota(
     { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" },
     { id: "claude-b4", label: "work", authRef: "keychain:quota:claude-b4" },
@@ -106,7 +106,7 @@ try {
     async () => { throw new Error("must not call network when kimi-code unofficial channel is OFF"); },
   );
   assert.equal(kimiOffSnap.unifiedRecord?.status, "disabled");
-  defaultQuotaEngine.setChannelEnabled("kimi-code", true);
+  defaultQuotaEngine.setChannelEnabled("kimi-code", true, "kimi-b4");
   const kimiSnap = await fetchQuota(
     { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
     { id: "kimi-b4", label: "kimi", authRef: "keychain:quota:kimi-b4" },

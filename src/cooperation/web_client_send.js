@@ -5210,16 +5210,44 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   async function submitQueueInput() {
     const inputEl = document.getElementById("queueInput");
+    const skipMcpEl = document.getElementById("chkQueueSkipMcp");
+    const skipMcpFlag = Boolean(skipMcpEl?.checked);
     const rawVal = (inputEl?.value || "").trim();
-    const val = window.__COOPERATION_HUD__?.composeFinalMessage
+    let val = window.__COOPERATION_HUD__?.composeFinalMessage
       ? window.__COOPERATION_HUD__.composeFinalMessage(rawVal)
       : rawVal;
+    const SKIP_MCP_PREFIX = "[纯文本回答：本任务无需调用任何 MCP 工具，直接回答即可]";
+    // Seamless auto-handoff intercept: when handoffMode==="auto" and server-side context weight
+    // exceeded threshold on an existing session, generate/reuse structured summary, switch to a new
+    // chat, and only reset server budget AFTER summary is ready/saved (cancellable -> rolls back).
+    if (
+      val &&
+      !skipMcpFlag &&
+      selectedQueueTarget.mode !== "new" &&
+      typeof window.__COOPERATION_OPS__?.maybeRunAutoContextWeightHandoff === "function"
+    ) {
+      const autoRes = await window.__COOPERATION_OPS__.maybeRunAutoContextWeightHandoff({
+        target: resolveQueueTargetSession(),
+        userMessage: val,
+      });
+      if (autoRes?.cancelled) {
+        toast("已取消自动交接，保留原会话");
+        return;
+      }
+      if (autoRes?.handedOff && autoRes.composedText) {
+        val = autoRes.composedText;
+        selectedQueueTarget = { mode: "new", session_key: "", session_title: "", gemini_conv_id: "" };
+      }
+    }
     const imgsPayload = pendingImageAttachments.map((im) => ({ base64: im.base64, name: im.name }));
     const imgsB64 = imgsPayload.map((im) => im.base64);
     const filesPayload = pendingFileAttachments.map((f) => ({ name: f.name, size: f.size, text: f.text }));
     // Direct sends inline file contents into the message text; queued sends
     // store the files server-side and inline them at dispatch time.
-    const directText = composeWithFileAttachments(val, pendingFileAttachments);
+    const rawDirectText = composeWithFileAttachments(val, pendingFileAttachments);
+    const directText = skipMcpFlag && rawDirectText && !rawDirectText.startsWith(SKIP_MCP_PREFIX)
+      ? (SKIP_MCP_PREFIX + "\\n\\n" + rawDirectText)
+      : rawDirectText;
     if (!val && !imgsB64.length && !filesPayload.length) {
       toast("请输入内容，或直接 ⌘V 粘贴/拖入图片与文件");
       return;
@@ -5240,6 +5268,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         inputEl.value = rawVal;
         window.__gcSaveQueueDraft?.(rawVal);
       }
+      if (skipMcpEl && skipMcpFlag) skipMcpEl.checked = true;
       if (savedImgsSnap.length && pendingImageAttachments.length === 0) {
         pendingImageAttachments.push(...savedImgsSnap);
       }
@@ -5251,6 +5280,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     };
     inputEl.value = "";
+    if (skipMcpEl) skipMcpEl.checked = false;
     window.__gcClearQueueDraft?.();
     clearQueueImages();
     inputEl.focus();
@@ -5284,6 +5314,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         session_title: schedTarget.session_title || "默认会话",
         gemini_conv_id: schedTarget.gemini_conv_id || "",
         target_channel: queueSendChannel === "web" ? "web" : "app",
+        skip_mcp: skipMcpFlag,
         images: imgsPayload,
         attachments: filesPayload,
         scheduled_at: targetDate.toISOString(),
@@ -5367,6 +5398,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           session_title: targetInfo.session_title || "默认会话",
           gemini_conv_id: targetInfo.gemini_conv_id || "",
           target_channel: targetInfo.target_channel || (queueSendChannel === "web" ? "web" : "app"),
+          skip_mcp: skipMcpFlag,
           images: imgsPayload,
           attachments: filesPayload,
           verify_cmd: verifyCmdVal,
@@ -5390,6 +5422,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             session_title: targetInfo.session_title || "默认会话",
             gemini_conv_id: targetInfo.gemini_conv_id || "",
             target_channel: targetInfo.target_channel || (queueSendChannel === "web" ? "web" : "app"),
+            skip_mcp: skipMcpFlag,
             images: imgsPayload,
             attachments: filesPayload,
             verify_cmd: verifyCmd,

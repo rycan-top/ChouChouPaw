@@ -58,6 +58,7 @@ try {
     "minimax-plan-intl",
     "workbuddy",
     "workbuddy-intl",
+    "bailian-api",
   ];
 
   for (const pid of expectedUnofficialIds) {

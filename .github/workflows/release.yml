@@ -31,6 +31,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 env:
   SPARKLE_VERSION: "2.10.1"
   REPO_SLUG: ${{ github.repository }}
@@ -313,6 +317,29 @@ jobs:
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
           node scripts/sign-sparkle.mjs "${SIGN_BIN}" "${DMG_PATH}" >> "$GITHUB_OUTPUT"
 
+      - name: Check whether release version is latest (appcast downgrade guard)
+        id: appcast_guard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          LATEST_TAG="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name // ""' 2>/dev/null || true)"
+          IS_LATEST="$(node -e '
+            const cur = String(process.argv[1] || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+            const prevRaw = String(process.argv[2] || "").replace(/^v/i, "").trim();
+            if (!prevRaw) { console.log("true"); process.exit(0); }
+            const prev = prevRaw.split(".").map((n) => parseInt(n, 10) || 0);
+            for (let i = 0; i < Math.max(cur.length, prev.length); i++) {
+              const a = cur[i] || 0, b = prev[i] || 0;
+              if (a > b) { console.log("true"); process.exit(0); }
+              if (a < b) { console.log("false"); process.exit(0); }
+            }
+            console.log("true");
+          ' "${VER}" "${LATEST_TAG}")"
+          echo "latest_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "→ Current: v${VER}, Latest published: ${LATEST_TAG:-none}, publish appcast: ${IS_LATEST}"
+
       - name: Generate appcast.xml & SHA256SUMS.txt
         env:
           SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
@@ -321,13 +348,18 @@ jobs:
           node scripts/check-release-notes.mjs --version "${VER}"
           USER_NOTES="$(node scripts/check-release-notes.mjs --version "${VER}" --format plain)"
           DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
-          node scripts/generate-appcast.mjs \
-            --version "${VER}" \
-            --dmg "${DMG_PATH}" \
-            --repo "${{ github.repository }}" \
-            --output "dist/appcast.xml" \
-            --checksums "dist/SHA256SUMS.txt" \
-            --notes "${USER_NOTES}"
+          if [[ "${{ steps.appcast_guard.outputs.is_latest }}" == "true" ]]; then
+            node scripts/generate-appcast.mjs \
+              --version "${VER}" \
+              --dmg "${DMG_PATH}" \
+              --repo "${{ github.repository }}" \
+              --output "dist/appcast.xml" \
+              --checksums "dist/SHA256SUMS.txt" \
+              --notes "${USER_NOTES}"
+          else
+            echo "⚠ Skipping appcast.xml upload: v${VER} is older than latest release ${{ steps.appcast_guard.outputs.latest_tag }}"
+            rm -f "dist/appcast.xml"
+          fi
           (cd dist && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
 
       - name: Generate release notes body
@@ -360,6 +392,8 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Gemini Cooperation ${{ steps.meta.outputs.tag }}
           draft: ${{ inputs.draft || false }}
+          make_latest: ${{ steps.appcast_guard.outputs.is_latest == 'true' && 'true' || 'false' }}
+          fail_on_unmatched_files: false
           body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |

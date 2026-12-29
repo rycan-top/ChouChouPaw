@@ -295,6 +295,34 @@ function diceSimilarity(a, b) {
   return (2 * hits) / (a.length - 1 + (b.length - 1));
 }
 
+function formatContextSnippet(sourceLines, centerIdx, { radius = 4, maxChars = 600 } = {}) {
+  if (!Array.isArray(sourceLines) || centerIdx < 0 || centerIdx >= sourceLines.length) return "";
+  const start = Math.max(0, centerIdx - radius);
+  const end = Math.min(sourceLines.length - 1, centerIdx + radius);
+  const rows = [];
+  let len = 0;
+  for (let i = start; i <= end; i += 1) {
+    const row = `${i + 1}: ${String(sourceLines[i] ?? "").slice(0, 140)}`;
+    if (rows.length > 0 && len + row.length + 1 > maxChars) break;
+    rows.push(row);
+    len += row.length + 1;
+  }
+  return rows.length ? `\nActual file lines ${start + 1}-${start + rows.length}:\n${rows.join("\n")}` : "";
+}
+
+function collectExactOccurrenceLines(source, oldText, maxHits = 8) {
+  const lines = [];
+  if (!oldText) return lines;
+  let pos = 0;
+  while (lines.length < maxHits) {
+    const idx = source.indexOf(oldText, pos);
+    if (idx < 0) break;
+    lines.push(`L${lineOfIndex(source, idx)}`);
+    pos = idx + Math.max(1, oldText.length);
+  }
+  return lines;
+}
+
 /**
  * Match `oldText` in `content` with three tiers and produce the replaced
  * content. Only a unique hit ever lands (except exact + replaceAll).
@@ -307,7 +335,12 @@ export function matchEdit(content, oldText, newText, { replaceAll = false, fuzzy
   const parts = source.split(oldText);
   const exactCount = parts.length - 1;
   if (exactCount > 1 && !replaceAll) {
-    return { ok: false, reason: `found ${exactCount} occurrences; provide more surrounding context or set replace_all=true` };
+    const hitLines = collectExactOccurrenceLines(source, oldText, 8);
+    const lineInfo = hitLines.length ? ` at ${hitLines.join(", ")}${exactCount > hitLines.length ? ", ..." : ""}` : "";
+    return {
+      ok: false,
+      reason: `found ${exactCount} occurrences${lineInfo}; provide more surrounding context or set replace_all=true`,
+    };
   }
   if (exactCount >= 1) {
     const next = replaceAll ? parts.join(newText) : source.replace(oldText, () => newText);
@@ -361,7 +394,11 @@ export function matchEdit(content, oldText, newText, { replaceAll = false, fuzzy
     };
   }
   if (normalizedHits.length > 1) {
-    return { ok: false, reason: `found ${normalizedHits.length} whitespace-normalized occurrences; provide more surrounding context` };
+    const hitLines = normalizedHits.slice(0, 8).map((idx) => `L${idx + 1}`).join(", ");
+    return {
+      ok: false,
+      reason: `found ${normalizedHits.length} whitespace-normalized occurrences at ${hitLines}${normalizedHits.length > 8 ? ", ..." : ""}; provide more surrounding context`,
+    };
   }
 
   // Tier 3: fuzzy sliding window (≥3 lines), high threshold + unique winner.
@@ -396,6 +433,13 @@ export function matchEdit(content, oldText, newText, { replaceAll = false, fuzzy
       score: Number(best.score.toFixed(3)),
     };
   }
+  if (best.index >= 0 && best.score >= 0.35) {
+    const snippet = formatContextSnippet(sourceLines, best.index + Math.floor(width / 2), { radius: Math.max(4, Math.min(6, width)), maxChars: 600 });
+    return {
+      ok: false,
+      reason: `target text not found (closest block near line ${best.index + 1}, similarity ${best.score.toFixed(2)} < ${fuzzyThreshold} or not unique)${snippet}`,
+    };
+  }
   return {
     ok: false,
     reason: best.index >= 0
@@ -427,7 +471,8 @@ function findClosestLineHint(sourceLines, oldLines) {
   }
   if (bestIdx >= 0 && bestScore >= 0.4) {
     const preview = sourceLines[bestIdx].trim().slice(0, 90);
-    return ` (closest line ~${bestIdx + 1}: "${preview}")`;
+    const snippet = formatContextSnippet(sourceLines, bestIdx, { radius: 3, maxChars: 420 });
+    return ` (closest line ~${bestIdx + 1}: "${preview}")${snippet}`;
   }
   return "";
 }

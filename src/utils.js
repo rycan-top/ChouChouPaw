@@ -16,6 +16,28 @@ export function resolvePath(inputPath) {
 }
 
 /**
+ * Resolve a path against the active workspace when inputPath is relative
+ * (avoiding ENOENT when the MCP server's process.cwd() is ~/.gemini-cooperation).
+ */
+export function resolveWorkspacePath(inputPath, activeWorkspace = null, { preferExisting = true } = {}) {
+  if (!inputPath || typeof inputPath !== "string") {
+    throw new Error("Path must be a non-empty string.");
+  }
+  const trimmed = inputPath.trim();
+  const expanded = expandTilde(trimmed);
+  if (path.isAbsolute(expanded) || !activeWorkspace) {
+    return path.resolve(expanded);
+  }
+  const wsCandidate = path.resolve(expandTilde(activeWorkspace), expanded);
+  if (preferExisting) {
+    if (fs.existsSync(wsCandidate)) return wsCandidate;
+    const cwdCandidate = path.resolve(expanded);
+    if (fs.existsSync(cwdCandidate)) return cwdCandidate;
+  }
+  return wsCandidate;
+}
+
+/**
  * Resolve symlinks on an existing path, or on its nearest existing ancestor
  * when the target file/directory has not been created yet.
  */
@@ -312,6 +334,9 @@ export function classifyToolOutcome(toolName, result, err = null) {
       return { outcome: "error", error_kind: "shell_nonzero" };
     }
   }
+  if (toolName === "wait_for_task" && parsed?.kind === "shell" && parsed?.status === "failed") {
+    return { outcome: "error", error_kind: "shell_nonzero" };
+  }
   if (toolName === "edit_file" && /old_text|not found in|no match|ambiguous|multiple matches|mismatch/i.test(trimmed)) {
     return { outcome: "error", error_kind: "edit_mismatch" };
   }
@@ -347,7 +372,20 @@ function extractBatchMeta(toolName, result) {
       return Number.isFinite(polls) && polls > 0 ? { polls } : {};
     }
     const steps = Number(parsed?.executed_steps ?? parsed?.total_calls ?? parsed?.results?.length ?? 0);
-    return Number.isFinite(steps) && steps > 0 ? { batch_steps: steps } : {};
+    const stepTools = Array.isArray(parsed?.results)
+      ? (() => {
+          const counts = new Map();
+          for (const r of parsed.results) {
+            const t = String(r?.tool || "").trim();
+            if (t) counts.set(t, (counts.get(t) || 0) + 1);
+          }
+          return [...counts.entries()].map(([t, n]) => (n > 1 ? `${t}x${n}` : t)).slice(0, 8);
+        })()
+      : [];
+    return {
+      ...(Number.isFinite(steps) && steps > 0 ? { batch_steps: steps } : {}),
+      ...(stepTools.length ? { step_tools: stepTools } : {}),
+    };
   } catch {
     return {};
   }

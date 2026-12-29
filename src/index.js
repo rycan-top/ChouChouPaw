@@ -419,6 +419,11 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           if (initClientName) {
             if (mcpInitClientCache.size >= 100) mcpInitClientCache.delete(mcpInitClientCache.keys().next().value);
             mcpInitClientCache.set(cacheKey, initClientName);
+            if (oauthProvider && oauthRecord?.clientId && oauthRecord.clientId !== "static") {
+              try {
+                oauthProvider.updateClientDetectedName(oauthRecord.clientId, initClientName);
+              } catch {}
+            }
           }
         }
         if (rpcMethod === "tools/call" && typeof body.params?.name === "string") {
@@ -446,7 +451,9 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       const detectedClient = identifyMcpClient({
         headerClient,
         initClientName,
+        detectedClientName: oauthRecord?.detected_client_name || "",
         oauthClientName: oauthRecord?.client_name || "",
+        redirectUris: oauthRecord?.redirect_uris || [],
         userAgent: ua || "",
       });
       const caller = oauthRecord

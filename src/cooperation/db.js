@@ -258,6 +258,9 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "folder_id")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN folder_id TEXT NOT NULL DEFAULT '';");
   }
+  if (!queueCols.some((col) => col.name === "skip_mcp")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN skip_mcp INTEGER NOT NULL DEFAULT 0;");
+  }
   if (!queueCols.some((col) => col.name === "attachments_json")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';");
   }
@@ -449,6 +452,22 @@ export function getDb() {
   }
   if (!intelCols.some((col) => col.name === "summarized_at")) {
     db.exec("ALTER TABLE intel_items ADD COLUMN summarized_at TEXT;");
+  }
+  // Safe schema migrations for freebies / 羊毛精选 fields
+  if (!intelCols.some((col) => col.name === "expires_at")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN expires_at TEXT;");
+  }
+  if (!intelCols.some((col) => col.name === "quota_text")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN quota_text TEXT NOT NULL DEFAULT '';");
+  }
+  if (!intelCols.some((col) => col.name === "gate_text")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN gate_text TEXT NOT NULL DEFAULT '';");
+  }
+  if (!intelCols.some((col) => col.name === "quality_tier")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN quality_tier TEXT NOT NULL DEFAULT '';");
+  }
+  if (!intelCols.some((col) => col.name === "risk_note")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN risk_note TEXT NOT NULL DEFAULT '';");
   }
   db.exec(
     "CREATE INDEX IF NOT EXISTS idx_intel_items_process ON intel_items(tab_group, process_status, day_key DESC, published_at DESC);",
@@ -1551,10 +1570,16 @@ export function readQueueItemAttachmentSections(id) {
   return sections;
 }
 
-/** Compose the exact text delivered to Gemini for a queue item (content + file sections). */
+export const SKIP_MCP_SEND_PREFIX = "[纯文本回答：本任务无需调用任何 MCP 工具，直接回答即可]";
+
+/** Compose the exact text delivered to Gemini for a queue item (content + file sections + optional skip-MCP hint). */
 export function composeQueueItemSendText(item) {
   if (!item) return "";
-  return appendQueueAttachmentSections(item.content || "", readQueueItemAttachmentSections(item.id));
+  const base = appendQueueAttachmentSections(item.content || "", readQueueItemAttachmentSections(item.id));
+  if (item.skip_mcp && base && !base.startsWith(SKIP_MCP_SEND_PREFIX)) {
+    return `${SKIP_MCP_SEND_PREFIX}\n\n${base}`;
+  }
+  return base;
 }
 
 /**
@@ -1690,6 +1715,7 @@ function formatQueueRow(row) {
     delivery_status: row.delivery_status || "",
     delivery_error: row.delivery_error || "",
     is_paused: Boolean(row.is_paused),
+    skip_mcp: Boolean(row.skip_mcp),
     target_channel: row.target_channel === "web" || row.target_channel === "app" ? row.target_channel : "",
     scheduled_at: row.scheduled_at || "",
     schedule_status: row.schedule_status || "",
@@ -1771,6 +1797,7 @@ export function addQueueItem({
   verify_snapshot = "",
   verify_fingerprint = "",
   is_paused = false,
+  skip_mcp = false,
   target_channel = "",
   scheduled_at = "",
   schedule_status = "",
@@ -1829,8 +1856,8 @@ export function addQueueItem({
   const initialAttempts = Math.max(0, Math.round(Number(attempts) || 0));
   const initialFailureReason = String(failure_reason || "").trim().slice(0, 400);
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, scheduled_at, schedule_status, attempts, failure_reason, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, skip_mcp, target_channel, scheduled_at, schedule_status, attempts, failure_reason, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1853,6 +1880,7 @@ export function addQueueItem({
     String(verify_snapshot || "").trim(),
     String(verify_fingerprint || "").trim(),
     is_paused ? 1 : 0,
+    skip_mcp ? 1 : 0,
     initialChannel,
     cleanScheduledAt,
     initialScheduleStatus,
@@ -1927,7 +1955,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, scheduled_at, schedule_status, attempts, failure_reason },
+  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, skip_mcp, target_channel, scheduled_at, schedule_status, attempts, failure_reason },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -2055,6 +2083,7 @@ export function updateQueueItem(
   const nextVerifySnapshot = verify_snapshot !== undefined ? String(verify_snapshot || "").trim() : existing.verify_snapshot || "";
   const nextVerifyFingerprint = verify_fingerprint !== undefined ? String(verify_fingerprint || "").trim() : existing.verify_fingerprint || "";
   const nextPaused = is_paused !== undefined ? (is_paused ? 1 : 0) : (existing.is_paused ? 1 : 0);
+  const nextSkipMcp = skip_mcp !== undefined ? (skip_mcp ? 1 : 0) : (existing.skip_mcp ? 1 : 0);
   const nextChannel = target_channel !== undefined
     ? (target_channel === "web" || target_channel === "app" ? target_channel : "")
     : (existing.target_channel || "");
@@ -2071,7 +2100,7 @@ export function updateQueueItem(
     : (existing.failure_reason || "");
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, target_channel = ?, scheduled_at = ?, schedule_status = ?, attempts = ?, failure_reason = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, skip_mcp = ?, target_channel = ?, scheduled_at = ?, schedule_status = ?, attempts = ?, failure_reason = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -2092,6 +2121,7 @@ export function updateQueueItem(
     nextVerifySnapshot,
     nextVerifyFingerprint,
     nextPaused,
+    nextSkipMcp,
     nextChannel,
     nextScheduledAt,
     nextScheduleStatus,

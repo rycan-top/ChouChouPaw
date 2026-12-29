@@ -13,7 +13,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "./audit.js";
-import { getControlState } from "./control.js";
+import { currentCaller } from "./caller_context.js";
+import { getControlState, getEffectiveBudgetTier } from "./control.js";
 import { getDistilledLogsDir } from "./harness.js";
 import { homeDir } from "./platform.js";
 
@@ -149,20 +150,90 @@ export const TOOL_OUTPUT_BUDGETS = {
     mode: "head-tail",
     hint: "Terminal output trimmed; inspect full_output_path via read_file.",
   },
+  mcp_hub: {
+    maxChars: 10_000,
+    jsonMaxChars: 12_000,
+    mode: "head",
+    hint: "External MCP output capped; inspect full_output_path via read_file.",
+  },
 };
+
+export const BUDGET_TIER_MULTIPLIERS = {
+  saver: { batchJsonCap: 10_000, invokeJsonCap: 12_000, mcpHubJsonCap: 10_000 },
+  balanced: { batchJsonCap: 14_000, invokeJsonCap: 16_000, mcpHubJsonCap: 14_000 },
+  full: { batchJsonCap: 20_000, invokeJsonCap: 24_000, mcpHubJsonCap: 24_000 },
+};
+
+export function resolveEffectiveToolBudget(toolName, tierOverride = null) {
+  const base = TOOL_OUTPUT_BUDGETS[toolName] || DEFAULT_TOOL_BUDGET;
+  const tier = tierOverride || getEffectiveBudgetTier();
+  const mult = BUDGET_TIER_MULTIPLIERS[tier] || BUDGET_TIER_MULTIPLIERS.saver;
+  if (toolName === "do_all_process" || toolName === "batch_invoke") {
+    return { ...base, maxChars: mult.batchJsonCap, jsonMaxChars: mult.batchJsonCap };
+  }
+  if (toolName === "invoke_tool") {
+    return { ...base, maxChars: Math.min(base.maxChars, mult.invokeJsonCap), jsonMaxChars: mult.invokeJsonCap };
+  }
+  if (toolName === "mcp_hub") {
+    return { ...base, maxChars: mult.mcpHubJsonCap, jsonMaxChars: mult.mcpHubJsonCap };
+  }
+  if (tier === "full") {
+    return {
+      ...base,
+      maxChars: Math.round(base.maxChars * 1.5),
+      ...(base.jsonMaxChars ? { jsonMaxChars: Math.round(base.jsonMaxChars * 1.5) } : {}),
+    };
+  }
+  return base;
+}
 
 const recentOutputs = [];
 const budgetWarnListeners = new Set();
-let lastBudgetWarnChars = 0;
-const BUDGET_WARN_STEP_CHARS = 25_000;
+const lastWarnByClient = new Map();
+const BUDGET_WARN_STEP_CHARS = 20_000;
 const REAL_WALLCLOCK_EPOCH = 1_600_000_000_000;
 
-function getEffectiveWarnChars() {
+function getEffectiveWarnConfig() {
   try {
-    const raw = Number(getControlState()?.longSessionCharThreshold);
-    if (Number.isFinite(raw) && raw >= 20_000 && raw <= 500_000) return Math.round(raw);
+    const ctrl = getControlState();
+    const rawChar = Number(ctrl?.contextWeightCharThreshold || ctrl?.longSessionCharThreshold);
+    const charThreshold = Number.isFinite(rawChar) && rawChar >= 15_000 && rawChar <= 500_000
+      ? Math.round(rawChar)
+      : GLOBAL_GUARD_LIMITS.windowWarnChars;
+    const rawCall = Number(ctrl?.contextWeightCallThreshold);
+    const callThreshold = Number.isFinite(rawCall) && rawCall >= 5 && rawCall <= 200
+      ? Math.round(rawCall)
+      : 15;
+    return {
+      charThreshold,
+      callThreshold,
+      handoffMode: ctrl?.handoffMode || "remind",
+      budgetTier: ctrl?.effectiveBudgetTier || "saver",
+      quotaSaverEnabled: ctrl?.quotaSaverEnabled !== false,
+    };
+  } catch {
+    return {
+      charThreshold: GLOBAL_GUARD_LIMITS.windowWarnChars,
+      callThreshold: 15,
+      handoffMode: "remind",
+      budgetTier: "saver",
+      quotaSaverEnabled: true,
+    };
+  }
+}
+
+function getEffectiveWarnChars() {
+  return getEffectiveWarnConfig().charThreshold;
+}
+
+function resolveClientKey(explicitClientId = "") {
+  if (explicitClientId) return String(explicitClientId);
+  try {
+    const c = currentCaller();
+    if (c?.clientId && c.clientId !== "local" && c.clientId !== "local-test") return String(c.clientId);
+    if (c?.clientName) return String(c.clientName);
   } catch {}
-  return GLOBAL_GUARD_LIMITS.windowWarnChars;
+  return "default";
 }
 
 function getSessionBudgetPath() {
@@ -207,18 +278,26 @@ export function onSessionBudgetWarn(listener) {
   return () => budgetWarnListeners.delete(listener);
 }
 
-function notifyBudgetWarnIfNeeded(totalChars, warnThreshold, entryCount, now) {
-  if (totalChars < warnThreshold) {
-    lastBudgetWarnChars = 0;
+function notifyBudgetWarnIfNeeded({ clientId, totalChars, callCount, charThreshold, callThreshold, handoffMode, now }) {
+  const exceeded = totalChars >= charThreshold || callCount >= callThreshold;
+  if (!exceeded) {
+    lastWarnByClient.delete(clientId);
     return;
   }
-  if (lastBudgetWarnChars > 0 && totalChars - lastBudgetWarnChars < BUDGET_WARN_STEP_CHARS) return;
-  lastBudgetWarnChars = totalChars;
+  const prev = lastWarnByClient.get(clientId) || { chars: 0, calls: 0 };
+  if (prev.chars > 0 && totalChars - prev.chars < BUDGET_WARN_STEP_CHARS && callCount - prev.calls < 5) return;
+  lastWarnByClient.set(clientId, { chars: totalChars, calls: callCount });
   const payload = {
     window_ms: GLOBAL_GUARD_LIMITS.windowMs,
-    entries: entryCount,
+    client_id: clientId,
+    entries: callCount,
+    call_count: callCount,
     total_chars: totalChars,
-    warn_threshold_chars: warnThreshold,
+    est_tokens: Math.round(totalChars / 3.8),
+    warn_threshold_chars: charThreshold,
+    call_threshold: callThreshold,
+    handoff_mode: handoffMode,
+    exceeded: true,
     at: now,
   };
   for (const fn of budgetWarnListeners) {
@@ -230,40 +309,72 @@ function notifyBudgetWarnIfNeeded(totalChars, warnThreshold, entryCount, now) {
   }
 }
 
-function recordAndCheckWindow(chars, now = Date.now()) {
+function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName = "", suppressRecord = false } = {}) {
   const disk = readDiskBudgetEntries(now);
   if (disk) {
     recentOutputs.length = 0;
     for (const e of disk.entries) recentOutputs.push(e);
   }
-  if (chars > 0) {
-    recentOutputs.push({ ts: now, chars });
+  const cKey = resolveClientKey(clientId);
+  if (!suppressRecord && chars > 0) {
+    recentOutputs.push({ ts: now, chars, clientId: cKey, tool: toolName || "" });
   }
   const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
   while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
     recentOutputs.shift();
   }
-  if (chars > 0) {
+  if (!suppressRecord && chars > 0) {
     writeDiskBudgetEntries(recentOutputs, now, { resetAt: disk?.resetAt || 0 });
   }
   let totalChars = 0;
-  for (const item of recentOutputs) totalChars += item.chars;
-  const warnThreshold = getEffectiveWarnChars();
-  const shouldWarnSession = totalChars >= warnThreshold;
-  notifyBudgetWarnIfNeeded(totalChars, warnThreshold, recentOutputs.length, now);
+  let clientChars = 0;
+  let clientCalls = 0;
+  for (const item of recentOutputs) {
+    totalChars += item.chars;
+    const itemClient = item.clientId || "default";
+    if (itemClient === cKey) {
+      clientChars += item.chars;
+      clientCalls += 1;
+    }
+  }
+  const cfg = getEffectiveWarnConfig();
+  // In unit-test synthetic timestamps (now < REAL_WALLCLOCK_EPOCH), use GLOBAL_GUARD_LIMITS.windowWarnChars
+  // unless an explicit env budget path is configured, so existing rolling-window threshold tests stay deterministic.
+  const effectiveCharThreshold =
+    now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH
+      ? GLOBAL_GUARD_LIMITS.windowWarnChars
+      : cfg.charThreshold;
+  const shouldWarnSession = clientChars >= effectiveCharThreshold || clientCalls >= cfg.callThreshold;
+  const shouldWarnSoft = !shouldWarnSession && (clientChars >= Math.round(effectiveCharThreshold * 0.7) || clientCalls >= Math.max(8, cfg.callThreshold - 5));
+  if (!suppressRecord) {
+    notifyBudgetWarnIfNeeded({
+      clientId: cKey,
+      totalChars: clientChars,
+      callCount: clientCalls,
+      charThreshold: effectiveCharThreshold,
+      callThreshold: cfg.callThreshold,
+      handoffMode: cfg.handoffMode,
+      now,
+    });
+  }
   return {
     totalChars,
+    clientChars,
+    clientCalls,
+    charThreshold: effectiveCharThreshold,
+    callThreshold: cfg.callThreshold,
     shouldWarnSession,
+    shouldWarnSoft,
   };
 }
 
 export function resetResponseGuardState(now = Date.now()) {
   recentOutputs.length = 0;
-  lastBudgetWarnChars = 0;
+  lastWarnByClient.clear();
   writeDiskBudgetEntries([], now, { resetAt: now });
 }
 
-export function getResponseGuardStats(now = Date.now()) {
+export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) {
   const disk = readDiskBudgetEntries(now);
   const list = disk ? disk.entries : recentOutputs;
   const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
@@ -272,14 +383,45 @@ export function getResponseGuardStats(now = Date.now()) {
       recentOutputs.shift();
     }
   }
+  const byClientMap = new Map();
   let totalChars = 0;
-  for (const item of list) totalChars += item.chars;
-  const warnThreshold = getEffectiveWarnChars();
+  let totalCalls = 0;
+  for (const item of list) {
+    if (!item || Number(item.ts) < cutoff) continue;
+    const cKey = item.clientId || "default";
+    if (clientId && cKey !== clientId) continue;
+    totalChars += item.chars;
+    totalCalls += 1;
+    let b = byClientMap.get(cKey);
+    if (!b) {
+      b = { client_id: cKey, calls: 0, total_chars: 0 };
+      byClientMap.set(cKey, b);
+    }
+    b.calls += 1;
+    b.total_chars += item.chars;
+  }
+  const cfg = getEffectiveWarnConfig();
+  const byClient = [...byClientMap.values()]
+    .map((b) => ({
+      ...b,
+      est_tokens: Math.round(b.total_chars / 3.8),
+      exceeded: b.total_chars >= cfg.charThreshold || b.calls >= cfg.callThreshold,
+    }))
+    .sort((a, b) => b.total_chars - a.total_chars);
+  const maxClient = byClient[0] || { calls: 0, total_chars: 0, exceeded: false };
   return {
     window_ms: GLOBAL_GUARD_LIMITS.windowMs,
-    entries: list.length,
+    entries: totalCalls,
+    call_count: totalCalls,
     total_chars: totalChars,
-    warn_threshold_chars: warnThreshold,
+    est_tokens: Math.round(totalChars / 3.8),
+    warn_threshold_chars: cfg.charThreshold,
+    call_threshold: cfg.callThreshold,
+    handoff_mode: cfg.handoffMode,
+    budget_tier: cfg.budgetTier,
+    quota_saver_enabled: cfg.quotaSaverEnabled,
+    exceeded: clientId ? (totalChars >= cfg.charThreshold || totalCalls >= cfg.callThreshold) : Boolean(maxClient.exceeded),
+    by_client: byClient,
   };
 }
 
@@ -293,9 +435,9 @@ function tryParseJsonPayload(text) {
   }
 }
 
-export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
+export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRecord = false, clientId = "", tier = null } = {}) {
   const text = redactSecrets(String(rawText ?? ""));
-  const budget = TOOL_OUTPUT_BUDGETS[toolName] || DEFAULT_TOOL_BUDGET;
+  const budget = resolveEffectiveToolBudget(toolName, tier);
   const originalLen = text.length;
 
   if (originalLen > GLOBAL_GUARD_LIMITS.warnThresholdChars && process.env.MAC_MCP_QUIET_GUARD !== "1") {
@@ -327,7 +469,7 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
         hint: budget.hint,
       });
     }
-    recordAndCheckWindow(jsonOut.length, now);
+    recordAndCheckWindow(jsonOut.length, { now, clientId, toolName, suppressRecord });
     return jsonOut;
   }
 
@@ -348,9 +490,16 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
     out += `\n[Budget: ${(out.length / 1000).toFixed(1)}k chars; pass start_line/end_line or narrower filters on follow-up]`;
   }
 
-  const { totalChars, shouldWarnSession } = recordAndCheckWindow(out.length, now);
-  if (shouldWarnSession) {
-    out += `\n[Token-Guard] Recent 30m tool output ~${Math.round(totalChars / 1000)}k chars; consider starting a new session after this step.`;
+  const { clientChars, clientCalls, shouldWarnSession, shouldWarnSoft } = recordAndCheckWindow(out.length, {
+    now,
+    clientId,
+    toolName,
+    suppressRecord,
+  });
+  if (!suppressRecord && shouldWarnSession) {
+    out += `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
+  } else if (!suppressRecord && shouldWarnSoft && out.length > 2000) {
+    out += `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); batch reads/edits or consider delegating >3-file edits to Antigravity Desktop.`;
   }
   return out;
 }

@@ -29,7 +29,7 @@ import {
 import { deliverQueueItemToGeminiApp } from "../cooperation/gemini_auto_deliver.js";
 import { isQueueAutoForwardOn, resolveQueueForwardChannel } from "../cooperation/forward_channel.js";
 import { openGeminiConversation } from "../cooperation/launcher.js";
-import { spillOversizedOutput } from "../response_guard.js";
+import { resetResponseGuardState, spillOversizedOutput } from "../response_guard.js";
 import { textResult } from "../utils.js";
 
 const READ_ONLY = {
@@ -62,15 +62,16 @@ export function registerCooperationTools(server) {
     async (args) => {
       const prompt = upsertPrompt(args);
       return textResult(
-        JSON.stringify(
-          {
-            ok: true,
-            db_path: getCooperationDbPath(),
-            prompt,
-          },
-          null,
-          2,
-        ),
+        JSON.stringify({
+          ok: true,
+          db_path: getCooperationDbPath(),
+          id: prompt?.id || null,
+          slug: prompt?.slug || null,
+          title: prompt?.title || args.title,
+          category: prompt?.category || args.category || "通用",
+          content_chars: String(prompt?.content ?? args.content ?? "").length,
+          updated_at: prompt?.updated_at || null,
+        }),
       );
     },
   );
@@ -209,7 +210,24 @@ export function registerCooperationTools(server) {
     WRITE_SAFE,
     async (args) => {
       const conversation = organizeConversation(args);
-      return textResult(JSON.stringify({ ok: true, conversation }, null, 2));
+      const savedSummaryChars = String(args?.summary || "").trim().length;
+      // Reset server context-weight counter ONLY after a structured handoff summary is saved successfully
+      if (savedSummaryChars >= 40) {
+        resetResponseGuardState();
+      }
+      return textResult(
+        JSON.stringify({
+          ok: true,
+          id: conversation?.id || null,
+          title: conversation?.title || args.title || "",
+          gemini_conv_id: conversation?.gemini_conv_id || "",
+          folder_name: conversation?.folder_name || "",
+          is_starred: Boolean(conversation?.is_starred),
+          summary_chars: String(conversation?.summary || "").length,
+          ...(savedSummaryChars >= 40 ? { context_weight_reset: true } : {}),
+          updated_at: conversation?.updated_at || null,
+        }),
+      );
     },
   );
 
@@ -405,9 +423,10 @@ export function registerCooperationTools(server) {
       max_retries: z.number().int().min(0).max(10).optional().default(3).describe("Max auto-fix retries before circuit-break pauses the queue (default 3)"),
       session_key: z.string().optional().describe("Target Gemini session key (defaults to sess_default)"),
       session_title: z.string().optional().describe("Target Gemini session title"),
+      skip_mcp: z.boolean().optional().default(false).describe("Hint Gemini to answer directly without invoking MCP tools (for pure chat tasks)"),
     },
     WRITE_SAFE,
-    async ({ items, verify_cmd, verify_cwd, max_retries, session_key, session_title }) => {
+    async ({ items, verify_cmd, verify_cwd, max_retries, session_key, session_title, skip_mcp = false }) => {
       const forwardOn = isQueueAutoForwardOn(getSetting)
         && process.env.GC_DISABLE_AUTO_DELIVER !== "1";
       const resolved = resolveQueueForwardChannel({ explicit: "", getSetting });
@@ -422,6 +441,7 @@ export function registerCooperationTools(server) {
           max_retries: max_retries ?? 3,
           session_key: session_key || "",
           session_title: session_title || "",
+          skip_mcp: Boolean(skip_mcp),
         }));
       }
       // Schedule auto-delivery to Gemini.app for the newly enqueued item(s), matching the panel web POST /api/cooperation/queue entry point.
@@ -460,11 +480,12 @@ export function registerCooperationTools(server) {
       return textResult(JSON.stringify({
         ok: true,
         added: created.length,
+        item_ids: created.map((c) => c.id),
+        skip_mcp: Boolean(skip_mcp),
         auto_delivery_scheduled: autoDeliveryScheduled,
         forward_channel: forwardOn ? resolved.channel : "",
         forward_fallback: resolved.fallback || "",
-        items: created,
-      }, null, 2));
+      }));
     },
   );
 

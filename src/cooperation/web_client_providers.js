@@ -180,8 +180,120 @@ export const CLIENT_SCRIPT_PART = `
     return entry.ledgers.find((x) => x.id === savedPid) || entry.ledgers[0];
   }
   let provEditModalPid = "";
+  let provEditModalMode = "edit"; // "edit" | "add"
+  let provEditModalAuthMode = "api_key"; // "account" | "api_key"
+  let provEditModalReturn = null; // { type: "quota" | "vendor" | "drawer" | "step1", vendorId?, vendorRegion? }
+  let provEditModalRegionChoice = null;
+  let provEditModalSubmitting = false;
   let provEditAlertDraftPoolKey = "";
   let provEditAlertDraftPct = {};
+
+  function provFindVendorLineMeta(pid) {
+    const id = String(pid || "").trim();
+    if (!id) return null;
+    for (const v of PROV_VENDOR_CATALOG) {
+      const line = (v.lines || []).find((l) => l.pid === id);
+      if (line) return { vendor: v, line };
+    }
+    return null;
+  }
+
+  function provResolveProviderForPanel(pid, extProviders = null, extraPresets = null) {
+    const id = String(pid || "").trim();
+    if (!id) return null;
+    const extList = Array.isArray(extProviders) ? extProviders : provExternalProviders();
+    const existing = extList.find((x) => x && x.id === id);
+    if (existing) return existing;
+    const extraList = Array.isArray(extraPresets) ? extraPresets : (Array.isArray(provCfg?.extraPresets) ? provCfg.extraPresets : []);
+    const presetList = Array.isArray(provCfg?.presets) ? provCfg.presets : [];
+    const presetDef = extraList.find((x) => x && x.id === id) || presetList.find((x) => x && x.id === id) || null;
+    const vMeta = provFindVendorLineMeta(id);
+    const bDef = provFindBrandDef(presetDef?.brand || id);
+    const isIntl = Boolean((bDef && bDef.intl?.providerId === id) || /-intl$|^zai$/.test(id) || vMeta?.line?.region === "国际");
+    const slot = bDef ? (isIntl ? bDef.intl : bDef.cn) : null;
+    const lineName = vMeta?.line?.name || "";
+    const vendorName = vMeta?.vendor?.name || "";
+    const fallbackName = presetDef?.name || (vendorName && lineName && !lineName.includes(vendorName) ? (vendorName + " " + lineName) : (lineName || id));
+    const cap = provAuthCapFor({ id, adapter: presetDef?.adapter, baseUrl: presetDef?.baseUrl || slot?.baseUrl || "" });
+    const adapter = presetDef?.adapter || (cap.def === "api_key" ? "balance_api" : "local_auto");
+    return {
+      id,
+      name: fallbackName,
+      adapter,
+      baseUrl: presetDef?.baseUrl || slot?.baseUrl || "",
+      enabled: false,
+      activeAccountId: id + "-main",
+      accounts: [{ id: id + "-main", label: "主账号", plan: id === "muse" ? "免费版" : "", hasKey: false }],
+      ...(bDef ? { brand: bDef.brand, region: isIntl ? "intl" : "cn" } : {}),
+      _virtual: true,
+    };
+  }
+
+  function provOpenAccountPanel(pid, opts = {}) {
+    const id = String(pid || "").trim();
+    if (!id) return;
+    const resolved = provResolveProviderForPanel(id);
+    if (!resolved) return;
+    const cap = provAuthCapFor(resolved);
+    const hasReal = !resolved._virtual && provHasRealAccountData(resolved);
+    const mode = opts.mode || (hasReal ? "edit" : "add");
+    const acct = (resolved.accounts || []).find((a) => a.id === resolved.activeAccountId) || (resolved.accounts || [])[0] || null;
+    let nextAuth = opts.authMode && cap.modes.includes(opts.authMode) ? opts.authMode : "";
+    if (!nextAuth) {
+      if (hasReal && acct?.hasKey && cap.modes.includes("api_key")) nextAuth = "api_key";
+      else nextAuth = cap.def || cap.modes[0] || "api_key";
+    }
+    provOpenMenuPid = "";
+    provOpenAcctPopPid = "";
+    provVendorModalId = "";
+    provAddModalOpen = false;
+    provEditModalPid = id;
+    provEditModalMode = mode;
+    provEditModalAuthMode = nextAuth;
+    provEditModalSubmitting = false;
+    provEditModalRegionChoice = null;
+    provAddModalScanError = "";
+    provAddModalSelectedCands = new Set();
+    if (opts.returnTo !== undefined) {
+      provEditModalReturn = opts.returnTo;
+    } else if (opts.source === "vendor" && opts.vendorId) {
+      provEditModalReturn = { type: "vendor", vendorId: opts.vendorId, vendorRegion: opts.vendorRegion || "" };
+    } else if (opts.source === "step1") {
+      provEditModalReturn = { type: "step1" };
+    } else {
+      provEditModalReturn = { type: opts.source || "quota" };
+    }
+    provRender();
+    const portalEl = document.getElementById("provDrawerPortal");
+    if (nextAuth === "account") {
+      provModalRefreshScan(resolved, { silent: true });
+    } else if (opts.focusNewAcct) {
+      requestAnimationFrame(() => portalEl?.querySelector("#provEditNewAcctLabel")?.focus());
+    } else if (mode === "add") {
+      requestAnimationFrame(() => portalEl?.querySelector('[data-prov-key-input="__edit__"]')?.focus());
+    }
+  }
+
+  function provCloseAccountPanel({ returnToSource = false } = {}) {
+    if (!provEditModalPid) return;
+    const ret = provEditModalReturn;
+    provEditModalPid = "";
+    provEditModalMode = "edit";
+    provEditModalSubmitting = false;
+    provEditModalRegionChoice = null;
+    provEditModalReturn = null;
+    if (returnToSource && ret) {
+      if (ret.type === "vendor" && ret.vendorId) {
+        provVendorModalId = ret.vendorId;
+        provVendorRegion = ret.vendorRegion || "";
+      } else if (ret.type === "step1") {
+        provAddModalOpen = true;
+        provAddModalStep = 1;
+        provAddModalPreset = null;
+      }
+    }
+    provRender();
+  }
   let provImportableItems = null;
   let provImportPanelActive = false;
   let provImportSelected = new Set();
@@ -259,7 +371,10 @@ export const CLIENT_SCRIPT_PART = `
     "minimax-plan", "minimax-plan-intl", "windsurf",
     "command-code", "supergrok", "opencode-zen",
     "workbuddy", "workbuddy-intl",
+    "bailian-api",
   ]);
+  const provFreeTierExpandedKeys = new Set();
+  const provFreeTierShowInactiveKeys = new Set();
   const PROV_APP_DOWNLOADS = {
     zcode: { appName: "ZCode", url: "https://zcode.bigmodel.cn/", remindText: "安装 ZCode 后可自动显示 GLM 套餐额度" },
     "zhipu-coding": { appName: "ZCode", url: "https://zcode.bigmodel.cn/", remindText: "安装 ZCode 后可自动显示 GLM 套餐额度" },
@@ -444,10 +559,8 @@ export const CLIENT_SCRIPT_PART = `
     if (openEditBtn) {
       ev.preventDefault();
       ev.stopPropagation();
-      provOpenMenuPid = "";
-      provOpenAcctPopPid = "";
-      provEditModalPid = openEditBtn.dataset.provOpenEdit || "";
-      provRender();
+      const pid = openEditBtn.dataset.provOpenEdit || "";
+      if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota" });
       return;
     }
     const vendorCloseBtn = ev.target?.closest?.("#provVendorModalClose, #provVendorModalDone");
@@ -496,9 +609,9 @@ export const CLIENT_SCRIPT_PART = `
       ev.stopPropagation();
       const pid = vlineEdit.dataset.provVlineEdit || "";
       if (!pid) return;
-      provVendorModalId = "";
-      provEditModalPid = pid;
-      provRender();
+      const fromVendorId = provVendorModalId;
+      const fromVendorRegion = provVendorRegion;
+      provOpenAccountPanel(pid, { mode: "edit", source: "vendor", vendorId: fromVendorId, vendorRegion: fromVendorRegion });
       return;
     }
     const vlineDel = ev.target?.closest?.("[data-prov-vline-del]");
@@ -543,33 +656,15 @@ export const CLIENT_SCRIPT_PART = `
       const pid = vlineAdd.dataset.provVlineAdd || "";
       const authMode = vlineAdd.dataset.provVlineAuth || "account";
       if (!pid || !provCfg) return;
-      const presets = (Array.isArray(provCfg.presets) ? provCfg.presets : []).filter(pr => pr.id !== "gemini");
-      const extraPresets = Array.isArray(provCfg.extraPresets) ? provCfg.extraPresets : [];
-      const target = provCfg.providers.find((y) => y.id === pid);
-      const presetDef = target || extraPresets.find((e) => e.id === pid) || presets.find((e) => e.id === pid);
-      const cap = provAuthCapFor(presetDef || { id: pid });
-      provVendorModalId = "";
-      provAddModalOpen = true;
-      provAddModalStep = 2;
-      provAddModalRegionChoice = null;
-      provAddModalScanError = "";
-      provAddModalSelectedCands = new Set();
-      provAddModalPreset = {
-        id: pid,
-        name: presetDef?.name || pid,
-        adapter: presetDef?.adapter || "balance_api",
-        baseUrl: presetDef?.baseUrl || "",
-        modeLabel: cap.modeLabel || "官方通道",
-      };
-      const wantedMode = authMode === "account" ? "account" : "api_key";
-      provAddModalAuthMode = cap.modes.includes(wantedMode) ? wantedMode : cap.def;
-      provRender();
-      const portalEl = document.getElementById("provDrawerPortal");
-      if (provAddModalAuthMode === "api_key") {
-        requestAnimationFrame(() => portalEl?.querySelector("#provKeyInput___modal__")?.focus());
-      } else {
-        provModalRefreshScan(provAddModalPreset, { silent: true });
-      }
+      const fromVendorId = provVendorModalId;
+      const fromVendorRegion = provVendorRegion;
+      provOpenAccountPanel(pid, {
+        mode: "add",
+        authMode: authMode === "account" ? "account" : "api_key",
+        source: "vendor",
+        vendorId: fromVendorId,
+        vendorRegion: fromVendorRegion,
+      });
       return;
     }
     const modalDelCandBtn = ev.target?.closest?.("[data-prov-modal-del-cand]");
@@ -633,7 +728,10 @@ export const CLIENT_SCRIPT_PART = `
           p.activeAccountId = p.accounts[0].id;
         }
         await provSave();
-        if (provAddModalPreset) {
+        if (provEditModalPid) {
+          const curP = provResolveProviderForPanel(provEditModalPid);
+          if (curP) await provModalRefreshScan(curP, { silent: true });
+        } else if (provAddModalPreset) {
           await provModalRefreshScan(provAddModalPreset, { silent: true });
         }
         provRender();
@@ -664,13 +762,34 @@ export const CLIENT_SCRIPT_PART = `
       const p = provCfg?.providers?.find(x => x.id === pid);
       if (!p) return;
       if (!provHasRealAccountData(p)) {
-        provVendorModalId = "";
-        provOpenAddModalForLine(pid, "account", false);
+        provOpenAccountPanel(pid, { mode: "add", authMode: "account", source: "drawer" });
         return;
       }
       p.enabled = true;
       await provSave();
       toast("✓ 已恢复显示");
+      return;
+    }
+    const ftToggleBtn = ev.target?.closest?.("[data-prov-ft-toggle]");
+    if (ftToggleBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const k = ftToggleBtn.dataset.provFtToggle || "";
+      if (!k) return;
+      if (provFreeTierExpandedKeys.has(k)) provFreeTierExpandedKeys.delete(k);
+      else provFreeTierExpandedKeys.add(k);
+      provRender();
+      return;
+    }
+    const ftInactiveBtn = ev.target?.closest?.("[data-prov-ft-inactive]");
+    if (ftInactiveBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const k = ftInactiveBtn.dataset.provFtInactive || "";
+      if (!k) return;
+      if (provFreeTierShowInactiveKeys.has(k)) provFreeTierShowInactiveKeys.delete(k);
+      else provFreeTierShowInactiveKeys.add(k);
+      provRender();
       return;
     }
     const toggleCard = ev.target?.closest?.("[data-prov-toggle-card]");
@@ -821,7 +940,8 @@ export const CLIENT_SCRIPT_PART = `
     const agyPools = Array.isArray(d.agy_pools) && d.agy_pools.length
       ? d.agy_pools
       : (Array.isArray(d.pools) ? d.pools.filter((p) => p.pool === "agy_gemini_weekly" || p.pool === "agy_claude_5h") : []);
-    if (provIsBuiltinVisible("builtin_antigravity") && (agyPools.length || agyAcct.id)) {
+    const agyStatus = d.agy_status && typeof d.agy_status === "object" ? d.agy_status : null;
+    if (provIsBuiltinVisible("builtin_antigravity") && (agyPools.length || agyAcct.id || (agyStatus && agyStatus.state && agyStatus.state !== "ok"))) {
       const mergedWins = [];
       const mergedFamilies = [];
       let agyGem5hIdle = false;
@@ -853,6 +973,9 @@ export const CLIENT_SCRIPT_PART = `
           }
         }
       }
+      const agyEmptyNote = !mergedWins.length
+        ? (agyStatus?.message || (!agyAcct.is_live ? "该账号暂无 Antigravity 额度快照，点击上方 ⇄ 可切回当前登录账号" : ""))
+        : "";
       cards.push({
         id: "builtin_antigravity",
         switchScope: "antigravity",
@@ -862,9 +985,9 @@ export const CLIENT_SCRIPT_PART = `
         updatedAt: d.fetched_at || "",
         windows: mergedWins,
         families: mergedFamilies,
-        emptyNote: !mergedWins.length && !agyAcct.is_live
-          ? "该账号暂无 Antigravity 额度快照，点击上方 ⇄ 可切回当前登录账号"
-          : "",
+        emptyNote: agyEmptyNote,
+        installUrl: agyStatus?.state === "not_installed" ? (agyStatus.install_url || "https://antigravity.google/") : "",
+        statusNotice: mergedWins.length && agyStatus?.state && agyStatus.state !== "ok" ? (agyStatus.message || "") : "",
         account: agyAcct,
         accounts: agyAccounts,
         isStale,
@@ -1018,8 +1141,10 @@ export const CLIENT_SCRIPT_PART = `
               ((cdText || paceSpan) ? '<div class="prov-win-sub">' + esc(cdText) + paceSpan + '</div>' : '') +
             '</div>';
           }).join("") +
+        (item.statusNotice ? '<div class="card-meta" style="color:var(--warn,#b45309);margin-top:4px;">' + esc(item.statusNotice) + '</div>' : '') +
         '</div>'
-      : '<div class="card-meta">' + esc(item.emptyNote || "正在等待后台自动同步官方双周期百分比…") + '</div>';
+      : '<div class="card-meta">' + esc(item.emptyNote || "正在等待后台自动同步官方双周期百分比…") + '</div>' +
+        (item.installUrl ? '<div class="prov-empty-actions"><button type="button" class="btn xs primary" data-prov-open-url="' + esc(item.installUrl) + '">安装 Antigravity ↗</button></div>' : '');
 
     const trendHtml = wins.length ? provRenderWindowsTrendHtml(hist, wins) : "";
     const extraHtml = item.turns
@@ -1125,12 +1250,12 @@ export const CLIENT_SCRIPT_PART = `
     "minimax-intl": "minimax-color.svg",
     "minimax-plan": "minimax-color.svg",
     "minimax-plan-intl": "minimax-color.svg",
-    qwen: "bailian-plan.svg",
-    bailian: "bailian-plan.svg",
-    "bailian-plan": "bailian-plan.svg",
-    "bailian-token": "bailian-plan.svg",
-    "bailian-api": "bailian-plan.svg",
-    "bailian-intl": "bailian-plan.svg",
+    qwen: "alibabacloud-color.svg",
+    bailian: "alibabacloud-color.svg",
+    "bailian-plan": "alibabacloud-color.svg",
+    "bailian-token": "alibabacloud-color.svg",
+    "bailian-api": "alibabacloud-color.svg",
+    "bailian-intl": "alibabacloud-color.svg",
     openrouter: "openrouter.svg",
     xai: "xai.svg",
     grok: "xai.svg",
@@ -1640,14 +1765,139 @@ export const CLIENT_SCRIPT_PART = `
     }
   }
 
-  function provAcctDisplayName(p, acct) {
+  function provAcctDisplayName(p, acct, snap = null) {
+    const isPlaceholder = (s) => !s || s === "主账号";
     const lbl = String(acct?.label || "").trim();
-    if (lbl && lbl !== "主账号") return lbl;
+    if (!isPlaceholder(lbl)) return lbl;
+    const snapLbl = String(snap?.accountLabel || snap?.unifiedRecord?.accountLabel || "").trim();
+    if (!isPlaceholder(snapLbl) && snapLbl !== "本机已登录") return snapLbl;
     const ident = String(acct?.identity || acct?.email || acct?.username || acct?.accountName || acct?.workbuddySync?.accountName || "").trim();
-    if (ident) return ident;
-    if (p?.id === "workbuddy" || p?.id === "workbuddy-intl") return "微信已登录";
+    if (!isPlaceholder(ident)) return ident;
+    const rawId = String(acct?.id || "").trim();
+    const pid = String(p?.id || "").trim();
+    if (rawId && pid && rawId !== pid + "-main" && rawId.startsWith(pid + "-") && rawId.length > pid.length + 5) {
+      const tail = rawId.slice(-4);
+      if (pid === "bailian-plan" || pid === "bailian-intl") return "百炼账号 ···" + tail;
+      return "账号 ···" + tail;
+    }
+    if (pid === "workbuddy" || pid === "workbuddy-intl") return "微信已登录";
+    if (pid === "bailian-plan" || pid === "bailian-intl") return acct?.hasKey ? "套餐 Key 账号" : "百炼 CLI 账号";
+    if (pid === "bailian-api") return acct?.hasKey ? "百炼按量 Key 账号" : "百炼 CLI 账号";
     if (acct?.slotRef || acct?.fingerprint) return "本机已登录";
     return acct?.hasKey ? "API Key 账号" : "本机已登录";
+  }
+
+  function provFormatTokensCompact(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num < 0) return "0";
+    if (num >= 100_000_000) return (Math.round((num / 100_000_000) * 100) / 100).toLocaleString() + " 亿";
+    if (num >= 10_000) {
+      const wan = num / 10_000;
+      return (wan >= 100 ? Math.round(wan) : Math.round(wan * 10) / 10).toLocaleString() + " 万";
+    }
+    return Math.round(num).toLocaleString();
+  }
+
+  function provRenderFreeTierTrendHtml(hist, ft) {
+    const pts = (Array.isArray(hist) ? hist : [])
+      .filter((p) => p && Number.isFinite(Number(p.freeTierRemaining)))
+      .map((p) => ({ ts: Number(p.ts), rem: Number(p.freeTierRemaining) }));
+    if (pts.length < 2) return "";
+    const curRem = Number(ft?.totalRemainingTokens || 0);
+    const maxVal = Math.max(Number(ft?.totalGrantTokens || 0), curRem, ...pts.map((p) => p.rem), 1);
+    const t0 = pts[0].ts;
+    const t1 = Math.max(pts[pts.length - 1].ts, t0 + 1);
+    const yOf = (v) => Math.round(66 - (Math.min(1, Math.max(0, v / maxVal)) * 60));
+    const coords = pts.map((p) => {
+      const x = Math.round(2 + ((p.ts - t0) / (t1 - t0)) * 396);
+      return x + "," + yOf(p.rem);
+    }).join(" ");
+    const curPct = Math.round((curRem / maxVal) * 100);
+    return '<div class="prov-trend-box" style="margin-top:6px;">' +
+      '<div class="prov-trend-head">' +
+        '<div class="prov-trend-legend"><span><i style="background:var(--q-ok,#2563eb)"></i>免费额度剩余 ' + curPct + '%</span></div>' +
+        '<span class="prov-trend-note">' + esc(provFormatTokensCompact(curRem)) + ' tokens</span>' +
+      '</div>' +
+      '<div class="prov-trend-plot">' +
+        '<svg class="prov-trend-svg" viewBox="0 0 400 72" preserveAspectRatio="none">' +
+          '<line x1="0" y1="6" x2="400" y2="6" class="prov-grid-line"/>' +
+          '<line x1="0" y1="36" x2="400" y2="36" class="prov-grid-line"/>' +
+          '<line x1="0" y1="66" x2="400" y2="66" class="prov-grid-line"/>' +
+          '<polyline fill="none" stroke="var(--q-ok,#2563eb)" stroke-width="2" points="' + coords + '"/>' +
+        '</svg>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function provRenderFreeTierSectionHtml(key, ft, hist, hasPlanWindows) {
+    if (!ft || !Number(ft.totalModels)) return "";
+    const models = Array.isArray(ft.models) ? ft.models : [];
+    const activeModels = models.filter((m) => m && m.active);
+    const inactiveModels = models.filter((m) => m && !m.active);
+    const isExpanded = provFreeTierExpandedKeys.has(key);
+    const showInactive = provFreeTierShowInactiveKeys.has(key);
+    const expCd = ft.earliestExpiresAt ? provCountdown(ft.earliestExpiresAt, "后到期") : "";
+    const expDate = ft.earliestExpiresAt ? String(ft.earliestExpiresAt).slice(0, 10) : "";
+    const expTxt = expCd ? (expCd + (expDate ? (" (" + expDate + ")") : "")) : (expDate || "未标明");
+    const grantTxt = Number(ft.totalGrantTokens) > 0 ? (" / " + provFormatTokensCompact(ft.totalGrantTokens)) : "";
+    const stopTag = ft.stopOnExhaust === true
+      ? '<span class="tag-quiet" style="color:var(--ok,#15803d);border-color:rgba(21,128,61,0.3);background:rgba(21,128,61,0.08);">用完即停·不走按量扣费</span>'
+      : '<span class="tag-quiet">用完即停·不混算按量</span>';
+    let html = '<div class="prov-ft-box" data-stop-toggle="1">' +
+      '<div class="prov-ft-head">' +
+        '<span class="prov-ft-title">免费额度</span>' +
+        '<span class="tag-quiet">独立池</span>' +
+        stopTag +
+        '<span class="tag-quiet">非官方通道</span>' +
+      '</div>' +
+      '<div class="prov-ft-summary">' +
+        '<div class="prov-ft-stat"><span class="prov-ft-k">有额度模型</span><strong class="prov-ft-v">' + esc(String(ft.activeModels || 0) + ' / ' + String(ft.totalModels || 0)) + ' 个</strong></div>' +
+        '<div class="prov-ft-stat"><span class="prov-ft-k">总剩余</span><strong class="prov-ft-v">' + esc(provFormatTokensCompact(ft.totalRemainingTokens) + grantTxt) + ' tok</strong></div>' +
+        '<div class="prov-ft-stat"><span class="prov-ft-k">最快到期</span><strong class="prov-ft-v">' + esc(expTxt) + '</strong></div>' +
+      '</div>';
+    if (models.length) {
+      const btnLabel = isExpanded
+        ? ("收起模型明细 ▾")
+        : ("展开模型明细（" + (activeModels.length ? (activeModels.length + " 个有额度") : (models.length + " 个模型")) + "）▸");
+      html += '<div class="prov-ft-actions">' +
+        '<button type="button" class="btn xs ghost" data-prov-ft-toggle="' + esc(key) + '">' + esc(btnLabel) + '</button>' +
+        (inactiveModels.length > 0 && !isExpanded ? '<span class="card-meta">已隐藏 ' + inactiveModels.length + ' 个已用完/已过期</span>' : '') +
+      '</div>';
+      if (isExpanded) {
+        const renderModelRow = (m) => {
+          const pct = (m.total && m.total > 0) ? Math.max(0, Math.min(100, Math.round((m.remaining / m.total) * 100))) : null;
+          const mExp = m.expiresAt ? (provCountdown(m.expiresAt, "后到期") || String(m.expiresAt).slice(0, 10)) : "";
+          const badge = m.expired ? '<span class="tag-quiet">已过期</span>' : (m.exhausted ? '<span class="tag-quiet">已用完</span>' : '');
+          return '<div class="prov-ft-row' + (m.active ? '' : ' is-inactive') + '">' +
+            '<span class="prov-ft-model" title="' + esc(m.model) + '">' + esc(m.model) + '</span>' +
+            '<span class="prov-ft-rem">' + esc(provFormatTokensCompact(m.remaining) + (m.total ? (' / ' + provFormatTokensCompact(m.total)) : '') + (pct !== null ? (' (' + pct + '%)') : '')) + '</span>' +
+            '<span class="prov-ft-exp">' + (badge || esc(mExp || "—")) + '</span>' +
+          '</div>';
+        };
+        html += '<div class="prov-ft-list">';
+        if (activeModels.length) {
+          html += activeModels.map(renderModelRow).join("");
+        } else {
+          html += '<div class="card-meta" style="padding:4px 0;">当前无剩余可用免费额度模型</div>';
+        }
+        if (inactiveModels.length) {
+          html += '<div class="prov-ft-inactive-bar">' +
+            '<button type="button" class="btn xs ghost" data-prov-ft-inactive="' + esc(key) + '">' +
+              (showInactive ? ('收起已用完/已过期（' + inactiveModels.length + ' 个）▾') : ('查看已用完/已过期（' + inactiveModels.length + ' 个）▸')) +
+            '</button>' +
+          '</div>';
+          if (showInactive) {
+            html += inactiveModels.map(renderModelRow).join("");
+          }
+        }
+        html += '</div>';
+      }
+    }
+    if (!hasPlanWindows) {
+      html += provRenderFreeTierTrendHtml(hist, ft);
+    }
+    html += '</div>';
+    return html;
   }
 
   function provBuildAlertModels() {
@@ -2616,7 +2866,7 @@ export const CLIENT_SCRIPT_PART = `
     const isDisabled = (isToggleableUnoff && provChannelSwitches && !provIsAccountChannelEnabled(p?.id, acct?.id))
       || uStatus === "disabled" || snap?.status === "disabled" || snap?.errorCode === "channel_disabled";
     if (isDisabled) {
-      const hasPrev = Boolean((Array.isArray(snap?.windows) && snap.windows.length > 0) || snap?.balance || snap?.credits || snap?.updatedAt);
+      const hasPrev = Boolean((Array.isArray(snap?.windows) && snap.windows.length > 0) || snap?.balance || snap?.credits || (snap?.freeTier && Number(snap.freeTier.totalModels) > 0) || snap?.updatedAt);
       return '<span class="prov-auth-pill"><span class="ink-dot"></span>' + (hasPrev ? '已关闭' : '未开启') + '</span>';
     }
     if (p?.adapter === "unavailable" || uStatus === "unavailable") {
@@ -2911,17 +3161,38 @@ export const CLIENT_SCRIPT_PART = `
       || snap?.status === "disabled"
       || snap?.unifiedRecord?.status === "disabled"
       || snap?.errorCode === "channel_disabled";
+    const freeTierObj = (snap?.freeTier && Number(snap.freeTier.totalModels) > 0) ? snap.freeTier : null;
     const hasPreservedNumbers = Boolean(
       wins.length > 0
       || (creditsObj && Number.isFinite(Number(creditsObj.remaining)))
       || (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined)
+      || Boolean(freeTierObj)
     );
     if (isCollapsed && !addAcctOpen && !keyEditOpen) {
       let rightVisual = '<span class="card-meta">' + (isNoPublicBalanceApi ? "查不到" : "未配置") + '</span>';
       let subText = provSourceLabel(snap, p);
       let ringCount = 0;
       let isBalanceCard = false;
-      if (isChannelDisabled && !hasPreservedNumbers) {
+      if (pid === "bailian-api") {
+        if (freeTierObj) {
+          isBalanceCard = true;
+          rightVisual = '<strong class="prov-ring-bal prov-ring-credits">' + esc("剩 " + provFormatTokensCompact(freeTierObj.totalRemainingTokens) + " tok") + '</strong>';
+          const ftExp = freeTierObj.earliestExpiresAt ? provCountdown(freeTierObj.earliestExpiresAt, "后到期") : "";
+          const keyBadge = (snap?.keyConnected || acct.hasKey) ? "Key 连通" : "";
+          subText = ["免费额度（独立池）", freeTierObj.activeModels + " 模型有额度", ftExp, keyBadge].filter(Boolean).join(" · ");
+        } else if (snap?.keyConnected || acct.hasKey) {
+          rightVisual = '<span class="prov-auth-pill is-ok"><span class="ink-dot ok"></span>Key 连通</span>';
+          subText = isChannelDisabled
+            ? "按量 API Key 已连通 · 免费额度通道未开启（点开管理开启）"
+            : (snap?.freeTierNote || snap?.keyNote || "按量 API Key 已连通");
+        } else if (isChannelDisabled) {
+          rightVisual = '<span class="card-meta">未开启</span>';
+          subText = "按量 API 未配 Key · 免费额度非官方通道未开启";
+        } else {
+          rightVisual = '<span class="card-meta">' + (snap?.freeTierStatus === "not_installed" ? "未装 CLI" : "未登录") + '</span>';
+          subText = snap?.freeTierNote || "请安装登录 bl CLI 读取免费额度，或配置按量 API Key";
+        }
+      } else if (isChannelDisabled && !hasPreservedNumbers) {
         rightVisual = '<span class="card-meta">未开启</span>';
         subText = "非官方通道未开启 · 点击卡片进入管理开启";
       } else if (snap?.error && !isChannelDisabled) {
@@ -2984,6 +3255,14 @@ export const CLIENT_SCRIPT_PART = `
         }).join("") + '</div>';
         const rs = Array.from(new Set(wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean))).slice(0, 2).join(" · ");
         if (rs) subText = rs;
+        if (freeTierObj) {
+          subText = (subText ? (subText + " · ") : "") + "免费额度 剩 " + provFormatTokensCompact(freeTierObj.totalRemainingTokens) + " (" + freeTierObj.activeModels + "模型)";
+        }
+      } else if (freeTierObj) {
+        isBalanceCard = true;
+        rightVisual = '<strong class="prov-ring-bal prov-ring-credits">' + esc("剩 " + provFormatTokensCompact(freeTierObj.totalRemainingTokens) + " tok") + '</strong>';
+        const ftExp = freeTierObj.earliestExpiresAt ? provCountdown(freeTierObj.earliestExpiresAt, "后到期") : "";
+        subText = ["免费额度（独立池）", freeTierObj.activeModels + " 模型有额度", ftExp, freeTierObj.stopOnExhaust === true ? "用完即停" : ""].filter(Boolean).join(" · ");
       } else if (isMuseApp) {
         rightVisual = '<span class="card-meta">待同步</span>';
         subText = museFailReason || "未同步 · 点击卡片展开查看同步入口";
@@ -3025,9 +3304,10 @@ export const CLIENT_SCRIPT_PART = `
     }
 
     const fmtAcctLabel = (a) => {
-      const lbl = String(a.label || "").trim();
+      const aSnap = a.id === acct.id ? snap : (provSnapCache[provCacheKey(p, a)] || null);
+      const lbl = provAcctDisplayName(p, a, aSnap);
       const pln = provCleanPlanLabel(a.plan || "");
-      if (!pln || pln.toLowerCase() === lbl.toLowerCase()) return provMaskHtml(lbl || pln || "主账号");
+      if (!pln || pln.toLowerCase() === lbl.toLowerCase()) return provMaskHtml(lbl || pln || "本机已登录");
       return provMaskHtml(lbl) + " · " + esc(pln);
     };
 
@@ -3104,7 +3384,6 @@ export const CLIENT_SCRIPT_PART = `
         card += '<div class="card-meta" style="color:var(--warn,#b45309);margin-bottom:4px;">连续失败退避中 · 约 ' + retryMins + ' 分钟后自动重试（手动刷新不受限）</div>';
       }
       const errCap = provAuthCapFor(p);
-      const isZcodeEncryptedLocal = (pid === "zcode" || pid === "zhipu-coding" || pid === "zai") && !acct.hasKey && !wins.length && snap?.zcodeDegraded === "encrypted_local";
       if (isChannelDisabled) {
         const disabledMsg = hasPreservedNumbers
           ? ("已关闭" + (snap?.updatedAt ? ("（更新于 " + provFormatLocalHm(snap.updatedAt) + "）") : "") + " · 已保留上次同步数据与趋势")
@@ -3115,7 +3394,7 @@ export const CLIENT_SCRIPT_PART = `
             '<button type="button" class="btn xs primary" data-prov-enable-unofficial="' + esc(pid) + '" data-prov-enable-account="' + esc(acct.id) + '" title="' + esc(PROV_UNOFFICIAL_RISK_COPY) + '">' + (hasPreservedNumbers ? "重新开启" : "一键开启") + '</button>' +
           '</span>' +
         '</div>';
-      } else if (!isZcodeEncryptedLocal && (uRec?.status === "login_expired" || uRec?.status === "channel_invalid")) {
+      } else if (uRec?.status === "login_expired" || uRec?.status === "channel_invalid") {
         card += '<div class="prov-err-box">' +
           '<span>' + esc(uRec.statusMessage || snap?.error || "暂时无法获取额度") + (snap?.updatedAt ? ('（更新于 ' + esc(provFormatLocalHm(snap.updatedAt)) + '）') : '') + '</span>' +
           (errCap.homeUrl
@@ -3131,7 +3410,43 @@ export const CLIENT_SCRIPT_PART = `
         '</div>';
       }
 
-      if (isPureBalance) {
+      if (pid === "bailian-api") {
+        // Bailian Pay-as-you-go API card: two strictly separated blocks — (1) Free Tier (bl CLI unofficial channel) + (2) Key Connectivity
+        const keyCap = provAuthCapFor(p);
+        const ftSt = snap?.freeTierStatus || (isChannelDisabled ? "disabled" : "");
+        const ftTime = snap?.freeTierUpdatedAt || snap?.updatedAt || "";
+        if (freeTierObj) {
+          card += provRenderFreeTierSectionHtml(key, freeTierObj, hist, false);
+        } else if (!isChannelDisabled && snap?.freeTierNote && ftSt !== "login_expired") {
+          card += '<div class="prov-ft-box" data-stop-toggle="1">' +
+            '<div class="prov-ft-head"><span class="prov-ft-title">免费额度</span><span class="tag-quiet">独立池</span><span class="tag-quiet">非官方通道</span></div>' +
+            '<div class="card-meta">' + esc(snap.freeTierNote) + '</div>' +
+          '</div>';
+        }
+        // Block 2: Pay-as-you-go API Key connectivity (existing display preserved, never mixed with free tier)
+        card += '<div class="prov-ft-box" style="margin-top:6px;" data-stop-toggle="1">' +
+          '<div class="prov-ft-head">' +
+            '<span class="prov-ft-title">按量 API · Key 连通状态</span>' +
+            (snap?.keyConnected
+              ? '<span class="tag-quiet" style="color:var(--ok,#15803d);border-color:rgba(21,128,61,0.3);background:rgba(21,128,61,0.08);">已连通</span>'
+              : (acct.hasKey ? '<span class="tag-quiet">已配 Key</span>' : '<span class="tag-quiet">未配置</span>')) +
+          '</div>';
+        if (!acct.hasKey && !keyEditOpen) {
+          card += '<div class="prov-key-inline">' +
+            provKeyInputHtml(pid, "粘贴百炼通用按量 API Key") +
+            '<button type="button" class="btn xs primary" data-prov-key-save="' + esc(pid) + '">保存</button>' +
+            (keyCap.apiKeyUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(keyCap.apiKeyUrl) + '">获取密钥 ↗</button>' : '') +
+          '</div>';
+        } else {
+          const kNote = snap?.keyNote || (acct.hasKey ? "Key 连通有效（按量余额官方未开放 API 查询，请去百炼控制台查看）" : "");
+          card += '<div class="card-meta">' + esc(kNote) + '</div>' +
+            '<div class="prov-empty-actions">' +
+              '<button type="button" class="btn xs ghost" data-prov-toggle-key="' + esc(pid) + '">修改 Key</button>' +
+              (keyCap.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(keyCap.homeUrl) + '">百炼控制台 ↗</button>' : '') +
+            '</div>';
+        }
+        card += '</div>';
+      } else if (isPureBalance) {
         if (!acct.hasKey) {
           const keyCap = provAuthCapFor(p);
           card += '<div class="prov-key-inline">' +
@@ -3246,7 +3561,7 @@ export const CLIENT_SCRIPT_PART = `
             provKeyInputHtml(pid, "粘贴 OpenCode Go API Key（或本地 opencode auth login）") +
             '<button type="button" class="btn xs primary" data-prov-key-save="' + esc(pid) + '">保存</button>' +
           '</div>';
-        } else if (!isChannelDisabled && !snap?.error && !(creditsObj && Number.isFinite(Number(creditsObj.remaining)))) {
+        } else if (!isChannelDisabled && !snap?.error && !(creditsObj && Number.isFinite(Number(creditsObj.remaining))) && !freeTierObj) {
           const isLocallyDetected = snap?.source === "codex_local" || snap?.source === "claude_local" || snap?.source === "opencode_local";
           const keyCap = provAuthCapFor(p);
           let emptyActs = "";
@@ -3260,16 +3575,16 @@ export const CLIENT_SCRIPT_PART = `
               + (keyCap.apiKeyUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(keyCap.apiKeyUrl) + '">获取密钥 ↗</button>' : '');
           }
           const isZcodeProvider = pid === "zcode" || pid === "zhipu-coding";
-          const isZcodeLocal = snap?.source === "zcode_local" || snap?.status === "local_logged_in" || snap?.zcodeDegraded || (isZcodeProvider && Boolean(acct?.slotRef) && !acct?.hasKey);
           if (isZcodeProvider && !acct.hasKey && !wins.length && !isChannelDisabled) {
-            const zcReason = snap?.note || uRec?.statusMessage || "未在 ~/.zcode/v2/config.json 读取到可用登录凭据（凭据受保护或未登录）。";
-            const zcAppBtnLbl = (snap?.localLoggedIn || snap?.zcodeDegraded === "encrypted_local") ? "打开 ZCode 查看" : "去 ZCode 登录";
+            const zcReason = snap?.note || uRec?.statusMessage || "暂未在 ZCode 本地日志中读取到额度，请打开 ZCode 刷新一次，或配置官方 API Key。";
+            const zcAppBtnLbl = snap?.localLoggedIn ? "打开 ZCode 查看" : "去 ZCode 登录";
             const zcActs = '<button type="button" class="btn xs primary" data-prov-open-app="zcode">' + zcAppBtnLbl + '</button>' +
               '<button type="button" class="btn xs" data-prov-toggle-key="' + esc(pid) + '">配置套餐 Key</button>' +
               (keyCap.apiKeyUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(keyCap.apiKeyUrl) + '">获取密钥 ↗</button>' : '');
             card += '<div class="card-meta">' + esc(zcReason) + '</div>' +
               '<div class="prov-empty-actions">' + zcActs + '</div>';
           } else {
+            const isZcodeLocal = Boolean(isZcodeProvider && snap?.localLoggedIn);
             const emptyNote = isMuseApp && museFailReason
               ? museFailReason
               : (isWorkBuddy && wbFailReason
@@ -3302,6 +3617,9 @@ export const CLIENT_SCRIPT_PART = `
             card += provRenderCreditsTrendHtml(hist, creditsObj, snap);
           }
         }
+        if (freeTierObj) {
+          card += provRenderFreeTierSectionHtml(key, freeTierObj, hist, wins.length > 0);
+        }
         if (snap && snap.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
           card += '<div class="prov-balance-row" style="padding-top:4px;">' +
             '<span class="prov-balance-lbl">API 余额</span>' +
@@ -3330,7 +3648,10 @@ export const CLIENT_SCRIPT_PART = `
 
     // Quiet single-line footer
     const footSrc = esc(provSourceLabel(snap, p) || vaultLabel);
-    const footAcct = acct.label && acct.label !== "主账号" ? (' · ' + provMaskHtml(acct.label)) : "";
+    const resolvedFootAcct = provAcctDisplayName(p, acct, snap);
+    const footAcct = resolvedFootAcct && resolvedFootAcct !== "主账号" && resolvedFootAcct !== "本机已登录" && resolvedFootAcct !== "API Key 账号"
+      ? (' · ' + provMaskHtml(resolvedFootAcct))
+      : "";
     card += '<div class="prov-card-foot">' +
       '<span class="prov-foot-src">' + footSrc + footAcct + '</span>' +
       '<span class="prov-foot-time">' + (snap?.updatedAt ? ((isChannelDisabled ? '已关闭 · 更新 ' : '更新 ') + esc(provFormatLocalHm(snap.updatedAt))) : (isChannelDisabled ? '已关闭' : '')) + '</span>' +
@@ -3398,7 +3719,8 @@ export const CLIENT_SCRIPT_PART = `
         || snap?.status === "disabled" || snap?.unifiedRecord?.status === "disabled" || snap?.errorCode === "channel_disabled";
       const isWbRow = p.id === "workbuddy" || p.id === "workbuddy-intl";
       const displayWins = isWbRow ? provFilterActiveWbWindows(wins) : wins;
-      const hasRowNumbers = Boolean(displayWins.length || (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined));
+      const rowFreeTier = (snap?.freeTier && Number(snap.freeTier.totalModels) > 0) ? snap.freeTier : null;
+      const hasRowNumbers = Boolean(displayWins.length || rowFreeTier || (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined));
       if (isRowDisabled && !hasRowNumbers) {
         metricHtml = '<span class="card-meta">非官方通道未开启</span>';
       } else if (snap?.error && !isRowDisabled) {
@@ -3418,6 +3740,8 @@ export const CLIENT_SCRIPT_PART = `
           const cd = provCountdownText(w.resetAt || w.expiresAt, w.resetLabel, (isWbRow && !isPlan) ? "后到期" : "后重置");
           return '<span class="prov-tbl-chip">' + esc(lbl) + ' <b style="color:' + col + ';">剩余 ' + rem + '%</b>' + (cd ? (' <span class="card-meta">(' + esc(cd) + ')</span>') : '') + '</span>';
         }).join("") + '</div>';
+      } else if (rowFreeTier) {
+        metricHtml = '<div class="prov-tbl-chips"><span class="prov-tbl-chip">免费额度 <b style="color:var(--q-ok,#2563eb);">剩 ' + esc(provFormatTokensCompact(rowFreeTier.totalRemainingTokens)) + ' tok</b> <span class="card-meta">(' + esc(String(rowFreeTier.activeModels)) + '模型)</span></span></div>';
       } else if (p.id === "muse" || p.adapter === "muse_app") {
         metricHtml = '<span class="prov-tbl-empty">待同步</span>';
       }
@@ -3426,7 +3750,7 @@ export const CLIENT_SCRIPT_PART = `
       const isPureBalRow = p.id === "deepseek" || p.id === "moonshot" || p.id === "moonshot-intl" || p.id === "openrouter" || p.id === "siliconflow-intl";
       const pCleanPlan = provCleanPlanLabel(snap?.plan || acct?.plan || "", { isPureBalance: isPureBalRow });
       const pPlan = provMergeRegionAndPlanPill(tblRegionTxt, pCleanPlan);
-      const pLbl = String(acct?.label || "").trim();
+      const pLbl = provAcctDisplayName(p, acct, snap);
       const showLbl = pLbl && pLbl !== "主账号" && pLbl.toLowerCase() !== pCleanPlan.toLowerCase();
       const pAcctCount = p.accounts.length > 1 ? (' (' + p.accounts.length + ')') : "";
       const extPlanAcctCell = (pPlan ? esc(pPlan) : "") +
@@ -3472,7 +3796,7 @@ export const CLIENT_SCRIPT_PART = `
     "minimax-plan-intl": { modes: ["api_key"], def: "api_key", modeLabel: "MiniMax M Plan 订阅（国际）", cliHint: "订阅 Key 与按量 API Key 不通用，请粘贴国际站 M Plan 专属 Key", apiKeyUrl: "https://platform.minimax.io/", homeUrl: "https://platform.minimax.io/", homeLabel: "platform.minimax.io" },
     "bailian-plan": { modes: ["account", "api_key"], def: "account", modeLabel: "阿里云百炼 Coding Plan（专属 Key 与通用 Key 不互通）", cliHint: "安装 bailian-cli 并运行 bl auth login --console 自动读取额度，或粘贴 Coding Plan 专属 Key", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "专属 Key 与按量通用 Key 不互通", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
     "bailian-token": { modes: ["api_key"], def: "api_key", modeLabel: "阿里云百炼 Token Plan（专属 Key）", cliHint: "粘贴百炼 Token Plan 专属 Key（与按量通用 Key 不互通）", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "专属 Key 与按量通用 Key 不互通", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
-    "bailian-api": { modes: ["api_key"], def: "api_key", modeLabel: "阿里云百炼 按量 API", cliHint: "粘贴百炼通用 API Key（与 Coding/Token Plan 专属 Key 不互通）", apiKeyUrl: "https://bailian.console.aliyun.com/", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
+    "bailian-api": { modes: ["api_key"], def: "api_key", modeLabel: "阿里云百炼 按量 API + 免费额度", cliHint: "粘贴百炼通用 API Key 校验连通；开启非官方通道后可经本机 bl CLI（npm i -g bailian-cli && bl auth login --oauth）读取免费额度（独立池，用完即停不走按量扣费）", apiKeyUrl: "https://bailian.console.aliyun.com/", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
     "doubao-coding": { modes: ["api_key"], def: "api_key", modeLabel: "豆包方舟 Coding Plan", cliHint: "粘贴火山方舟 Coding Plan 专属 Key", apiKeyUrl: "https://console.volcengine.com/ark", homeUrl: "https://console.volcengine.com/ark", homeLabel: "volcengine.com" },
     "doubao-agent": { modes: ["api_key"], def: "api_key", modeLabel: "豆包方舟 Agent Plan", cliHint: "粘贴火山方舟 Agent Plan 专属 Key", apiKeyUrl: "https://console.volcengine.com/ark", homeUrl: "https://console.volcengine.com/ark", homeLabel: "volcengine.com" },
     "doubao-api": { modes: ["api_key"], def: "api_key", modeLabel: "豆包方舟 按量 API", cliHint: "粘贴火山方舟按量 API Key", apiKeyUrl: "https://console.volcengine.com/ark", homeUrl: "https://console.volcengine.com/ark", homeLabel: "volcengine.com" },
@@ -3526,6 +3850,7 @@ export const CLIENT_SCRIPT_PART = `
       "kimi-code-intl": { cliCmd: "kimi login", tip: "在终端登录 Kimi Code 国际站后点击「刷新检测」，或切到 API Key 登录粘贴 kimi.ai 套餐 Key。" },
       "bailian-plan": { cliCmd: "bl auth login --console", tip: "在终端安装 bailian-cli 并执行 bl auth login --console 后点击「刷新检测」。" },
       "bailian-intl": { cliCmd: "bl auth login --console", tip: "在终端完成百炼国际站登录后点击「刷新检测」，或切到 API Key 登录。" },
+      "bailian-api": { cliCmd: "bl auth login --oauth", tip: "在终端执行 npm i -g bailian-cli 安装，再运行 bl auth login --oauth（或 --console）登录，开启非官方通道后即可在按量 API 卡片查看免费额度。" },
       opencode: { cliCmd: "opencode auth login", tip: "在终端运行 opencode auth login 完成后点击「刷新检测」，即可自动读取 5h / 7天 / 本月窗口。" },
       "opencode-zen": { cliCmd: "opencode auth login", tip: "先在终端登录 OpenCode（opencode auth login）后点击「刷新检测」。" },
       muse: { appId: "muse", appLabel: "Muse", tip: "打开 Muse.app 完成登录后点击「刷新检测」；接入后可在卡片通过「打开 Muse 设置同步」读取周限额。" },
@@ -4101,36 +4426,63 @@ export const CLIENT_SCRIPT_PART = `
     };
   }
 
-  function provRenderEditModalHtml(extProviders) {
+  function provRenderEditModalHtml(extProviders, extraPresets) {
     if (!provEditModalPid) return "";
-    const p = (Array.isArray(extProviders) ? extProviders : []).find(x => x.id === provEditModalPid);
+    const p = provResolveProviderForPanel(provEditModalPid, extProviders, extraPresets);
     if (!p) return "";
     const pid = p.id;
-    const acct = p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0] || { id: "main", label: "", plan: "", hasKey: false };
+    const accounts = Array.isArray(p.accounts) && p.accounts.length
+      ? p.accounts
+      : [{ id: pid + "-main", label: "主账号", plan: "", hasKey: false }];
+    const acct = accounts.find((a) => a.id === p.activeAccountId) || accounts[0];
     const snap = provSnapCache[provCacheKey(p, acct)] || null;
-    const isSubscriptionAcct = !acct.hasKey || /free|pro|plus|订阅|套餐|体验|标准|专业|codex|claude|gemini/i.test(String(acct.plan || ""));
-    const isPureBalance = p.adapter === "balance_api" && acct.hasKey && !isSubscriptionAcct;
+    const cap = provAuthCapFor(p);
+    const modes = Array.isArray(cap.modes) && cap.modes.length ? cap.modes : ["api_key"];
+    const curAuthMode = modes.includes(provEditModalAuthMode) ? provEditModalAuthMode : (cap.def || modes[0]);
+    const isKeyMode = curAuthMode === "api_key";
+    const supportsKey = modes.includes("api_key") || p.adapter === "balance_api" || p.adapter === "opencode_go";
+    const supportsAccount = modes.includes("account");
+    const isTokenProvider = pid === "workbuddy" || pid === "workbuddy-intl" || pid === "cursor" || pid === "github-copilot" || pid === "qoder";
+    const keyLbl = cap.tokenLabel || (isTokenProvider ? "Access Token" : "API Key");
+    const hasRealAcct = !p._virtual && provHasRealAccountData(p);
+    const isAddFlow = provEditModalMode === "add" || !hasRealAcct;
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
-    const supportsKey = isPureBalance || isOpenCode || pid === "workbuddy" || pid === "workbuddy-intl" || pid === "bailian-plan" || pid === "bailian-intl" || pid === "cursor" || pid === "github-copilot" || pid === "zcode" || pid === "zhipu-coding" || pid === "zai" || pid === "zhipu" || pid === "kimi-code" || pid === "kimi-code-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl" || pid === "minimax" || pid === "deepseek" || pid === "moonshot" || pid === "moonshot-intl" || pid === "openrouter" || pid === "doubao-coding" || pid === "doubao-agent" || pid === "doubao-api" || pid === "gemini-api" || pid === "anthropic-api" || pid === "openai-api" || pid === "xai" || pid === "ollama-cloud";
-    const isTokenProvider = pid === "workbuddy" || pid === "workbuddy-intl" || pid === "cursor" || pid === "github-copilot";
     const dualBrandDef = provFindBrandDef(p.brand || pid);
-    const canBindCli = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode;
+    const canBindCli = !isAddFlow && (pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode);
     const isUnofficialChannel = provIsUnofficialToggleable(pid, acct);
     const isChannelEnabled = isUnofficialChannel ? provIsAccountChannelEnabled(pid, acct.id) : false;
     const curAcctDisplay = provAcctDisplayName(p, acct);
     const planDisp = String(acct.plan || snap?.plan || "").trim();
-    const acctPillsHtml = p.accounts.map((a) => {
+    const matchedDisc = supportsAccount ? provModalMatchDiscovery(p) : { candidates: [], existing: [] };
+    const scanGuide = supportsAccount ? provAccountGuideFor(pid) : null;
+    const selectableCands = matchedDisc.candidates.filter((c) => c.status !== "discontinued");
+    const selectedModalIds = selectableCands.filter((c) => provAddModalSelectedCands.has(c.candidateId)).map((c) => c.candidateId);
+    const discDisabled = provDiscovery && provDiscovery.enabled === false;
+    const canReturnVendor = Boolean(provEditModalReturn && provEditModalReturn.type === "vendor" && provEditModalReturn.vendorId);
+    const canReturnStep1 = Boolean(provEditModalReturn && provEditModalReturn.type === "step1");
+
+    const acctPillsHtml = accounts.map((a) => {
       const isAct = a.id === acct.id;
       const lbl = provAcctDisplayName(p, a);
       const pln = String(a.plan || "").trim();
       const disp = (!pln || pln.toLowerCase() === lbl.toLowerCase()) ? provMaskHtml(lbl) : (provMaskHtml(lbl) + " · " + esc(pln));
-      return '<span style="display:inline-flex;align-items:center;gap:2px;"><button type="button" class="prov-acct-pill' + (isAct ? ' is-active' : '') + '" data-prov-edit-acct="' + esc(a.id) + '">' + disp + '</button>' +
-        '<button type="button" class="btn xs danger" data-prov-del-acct="' + esc(a.id) + '" title="删除该账号" aria-label="删除该账号">删除</button></span>';
+      return '<button type="button" class="prov-acct-pill' + (isAct ? ' is-active' : '') + '" data-prov-edit-acct="' + esc(a.id) + '">' + disp + '</button>';
     }).join("");
 
     let bodyHtml = "";
-    // 0. Dual-region switcher (CN / INTL) directly inside Edit modal for all dual-region brands
-    if (dualBrandDef && dualBrandDef.cn?.providerId && dualBrandDef.intl?.providerId) {
+
+    // Optional compact step bar when entering from product-line add flow
+    if (isAddFlow) {
+      bodyHtml +=
+        '<div class="prov-add-step-bar">' +
+          '<span class="prov-step-pill is-done">1. ' + (canReturnVendor ? '选择产品线' : '选择模型 / 供应商') + '</span>' +
+          '<span class="prov-step-sep">›</span>' +
+          '<span class="prov-step-pill is-active">2. ' + (isKeyMode ? ('配置 ' + keyLbl) : '自动扫描登录账号') + '</span>' +
+        '</div>';
+    }
+
+    // 0. Dual-region switcher (CN / INTL) directly inside unified account panel
+    if (dualBrandDef && dualBrandDef.cn?.providerId && dualBrandDef.intl?.providerId && dualBrandDef.cn.providerId !== dualBrandDef.intl.providerId) {
       const isCurIntl = pid === dualBrandDef.intl.providerId || p.region === "intl";
       const cnLabel = dualBrandDef.cn.tabLabel || dualBrandDef.cn.badgeLabel || "国内版";
       const intlLabel = dualBrandDef.intl.tabLabel || dualBrandDef.intl.badgeLabel || "国际版";
@@ -4138,7 +4490,7 @@ export const CLIENT_SCRIPT_PART = `
         '<div class="prov-edit-inline-act">' +
           '<div style="min-width:0;">' +
             '<strong>服务区域</strong>' +
-            '<div class="card-meta" style="font-size:11px;margin-top:2px;">国内 / 国际独立账本与凭证，点击即时切换</div>' +
+            '<div class="card-meta" style="font-size:11px;margin-top:2px;">国内 / 国际独立账本与凭据，点击即时切换</div>' +
           '</div>' +
           '<div class="prov-seg" role="tablist" aria-label="服务区域切换">' +
             '<button type="button" class="prov-seg-btn' + (!isCurIntl ? ' active' : '') + '" data-prov-edit-region-pid="' + esc(dualBrandDef.cn.providerId) + '" data-prov-edit-region-brand="' + esc(dualBrandDef.brand) + '" role="tab" aria-selected="' + (!isCurIntl ? 'true' : 'false') + '">' + esc(cnLabel) + '</button>' +
@@ -4147,35 +4499,213 @@ export const CLIENT_SCRIPT_PART = `
         '</div>' +
       '</div>';
     }
-    // 1. Account management (switch, rename current account, direct clear/delete at top, add new account)
-    bodyHtml += '<div class="prov-edit-sec">' +
-      '<div class="prov-edit-sec-head">' +
-        '<strong>账号管理</strong>' +
-        '<div style="display:flex;align-items:center;gap:6px;">' +
-          '<span class="card-meta">' + p.accounts.length + ' 个账号</span>' +
-          (supportsKey && acct.hasKey ? '<button type="button" class="btn xs danger" id="provEditKeyClearTopBtn">' + (isTokenProvider ? "清除 Token" : "清除 Key") + '</button>' : '') +
-          '<button type="button" class="btn xs danger" id="provEditHideBtn">从面板隐藏</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="prov-edit-accts">' + acctPillsHtml + '</div>' +
-      '<div class="prov-inline-form">' +
-        '<input id="provEditRenameAcctInput" class="acct-maskable-input" type="text" maxlength="40" value="' + esc(acct.label && acct.label !== "主账号" ? acct.label : "") + '" placeholder="当前账号名称 / 邮箱" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
-        '<button type="button" class="btn xs" id="provEditRenameAcctBtn">保存名称</button>' +
-      '</div>' +
-      '<div class="prov-inline-form">' +
-        '<input id="provEditNewAcctLabel" type="text" maxlength="40" placeholder="新增账号名称（如 个人号）" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
-        '<button type="button" class="btn xs primary" id="provEditAddAcctBtn">＋ 添加账号</button>' +
-      '</div>' +
-    '</div>';
 
-    // 1.5 Per-account unofficial channel switch (directly below Account Management, single source of truth)
+    // 1. Account list & rename (shared across API & subscription lines once configured)
+    if (hasRealAcct) {
+      bodyHtml += '<div class="prov-edit-sec" id="provEditAcctSec">' +
+        '<div class="prov-edit-sec-head">' +
+          '<strong>账号管理</strong>' +
+          '<span class="card-meta">' + accounts.length + ' 个账号</span>' +
+        '</div>' +
+        '<div class="prov-edit-accts">' + acctPillsHtml + '</div>' +
+        '<div class="prov-inline-form">' +
+          '<input id="provEditRenameAcctInput" class="acct-maskable-input" type="text" maxlength="40" value="' + esc(acct.label && acct.label !== "主账号" ? acct.label : "") + '" placeholder="当前账号名称 / 备注" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
+          '<button type="button" class="btn xs" id="provEditRenameAcctBtn">保存名称</button>' +
+        '</div>' +
+        (isKeyMode
+          ? '<div class="prov-inline-form">' +
+              '<input id="provEditNewAcctLabel" type="text" maxlength="40" placeholder="新增账号名称（如 个人号）" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px;" />' +
+              '<button type="button" class="btn xs primary" id="provEditAddAcctBtn">＋ 添加账号</button>' +
+            '</div>'
+          : '') +
+      '</div>';
+    }
+
+    // 2. Unified Credential Section (switches cleanly between Subscription Auto-Scan and API Key)
+    const modeSwitchInlineHtml = modes.length > 1
+      ? '<div class="prov-seg" role="group" aria-label="凭据方式">' +
+          modes.map((m) =>
+            '<button type="button" class="prov-seg-btn' + (curAuthMode === m ? ' active' : '') + '" data-prov-edit-auth="' + m + '">' +
+              (m === "account" ? "订阅账号登录" : (keyLbl + " 登录")) +
+            '</button>'
+          ).join("") +
+        '</div>'
+      : '';
+
+    if (!isKeyMode) {
+      const refreshBtn =
+        '<button type="button" class="btn xs ghost" id="provAddModalRefreshScan"' + (provAddModalScanning ? ' disabled' : '') + '>' +
+          (provAddModalScanning ? '扫描中…' : '↻ 刷新检测') +
+        '</button>';
+      const guideActionsHtml =
+        '<div class="prov-scan-actions">' +
+          (scanGuide?.cliCmd
+            ? '<code class="prov-scan-cmd">' + esc(scanGuide.cliCmd) + '</code>' +
+              '<button type="button" class="btn xs ghost" data-prov-copy-cmd="' + esc(scanGuide.cliCmd) + '">复制命令</button>'
+            : '') +
+          (scanGuide?.appId
+            ? '<button type="button" class="btn xs primary" data-prov-open-app="' + esc(scanGuide.appId) + '">打开 ' + esc(scanGuide.appLabel || p.name) + ' 去登录</button>'
+            : '') +
+          (cap.homeUrl
+            ? '<button type="button" class="prov-getkey-link" data-prov-open-url="' + esc(cap.homeUrl) + '">官网 ↗</button>'
+            : '') +
+        '</div>';
+      let scanInner = "";
+      if (discDisabled) {
+        scanInner =
+          '<div class="prov-scan-empty">' +
+            '<div class="prov-scan-empty-title">本机账号自动扫描已在设置中关闭</div>' +
+            '<div class="card-meta">请先开启「自动发现本机已登录账号」，再点击刷新检测。</div>' +
+          '</div>';
+      } else if (provAddModalScanning && !matchedDisc.candidates.length && !matchedDisc.existing.length) {
+        scanInner =
+          '<div class="prov-scan-empty">' +
+            '<div class="prov-scan-empty-title">正在扫描本机登录状态…</div>' +
+            '<div class="card-meta">只读识别本机已登录账号元数据，不上传凭据、不解密系统加密内容。</div>' +
+          '</div>';
+      } else if (matchedDisc.candidates.length || matchedDisc.existing.length) {
+        const newRows = matchedDisc.candidates.map((c) => {
+          const isDiscont = c.status === "discontinued";
+          const isChecked = !isDiscont && provAddModalSelectedCands.has(c.candidateId);
+          const tagText = c.status === "changed"
+            ? "账号已切换"
+            : (c.status === "expired"
+              ? "登录已过期"
+              : (c.status === "encrypted_local"
+                ? "本机已登录"
+                : (c.status === "discontinued" ? "已停用" : "可接入")));
+          const tagCls = (c.status === "expired" || c.status === "discontinued") ? " is-warn" : (c.status === "changed" ? " is-info" : " is-ok");
+          return '<label class="prov-scan-item' + (isChecked ? ' is-selected' : '') + (isDiscont ? ' is-disabled' : '') + '">' +
+            '<input type="checkbox" data-prov-modal-cand="' + esc(c.candidateId) + '"' + (isChecked ? ' checked' : '') + (isDiscont ? ' disabled' : '') + ' />' +
+            '<div class="prov-scan-item-body">' +
+              '<div class="prov-scan-item-top">' +
+                '<strong class="prov-scan-item-label">' + esc(c.identityLabel) + '</strong>' +
+                '<div class="prov-scan-item-right">' +
+                  '<span class="prov-scan-badge' + tagCls + '">' + esc(tagText) + '</span>' +
+                  '<button type="button" class="prov-scan-del-btn" data-prov-modal-del-cand="' + esc(c.candidateId) + '" data-prov-modal-del-label="' + esc(c.identityLabel) + '" title="从列表移除（不动原工具登录）" aria-label="移除该账号">' +
+                    '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h7M4.5 3.5V2.4c0-.3.2-.5.5-.5h2c.3 0 .5.2.5.5v1.1M3.5 3.5l.4 6.1c0 .3.2.5.5.5h3.2c.3 0 .5-.2.5-.5l.4-6.1"/></svg>' +
+                    '<span>移除</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="prov-scan-item-meta">' +
+                esc([c.sourceTool, c.plan, c.region === "intl" ? "国际版" : (c.region === "cn" ? "国内版" : "")].filter(Boolean).join(" · ")) +
+              '</div>' +
+              (c.statusNote ? '<div class="prov-scan-item-note">' + esc(c.statusNote) + '</div>' : '') +
+            '</div>' +
+          '</label>';
+        }).join("");
+        const exRows = matchedDisc.existing.map((c) =>
+          '<div class="prov-scan-item is-added">' +
+            '<span class="prov-scan-check-done" aria-hidden="true">✓</span>' +
+            '<div class="prov-scan-item-body">' +
+              '<div class="prov-scan-item-top">' +
+                '<strong class="prov-scan-item-label">' + esc(c.identityLabel) + '</strong>' +
+                '<div class="prov-scan-item-right">' +
+                  '<span class="prov-scan-badge is-ok">已接入</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="prov-scan-item-meta">' +
+                esc([c.sourceTool, c.plan, c.region === "intl" ? "国际版" : (c.region === "cn" ? "国内版" : "")].filter(Boolean).join(" · ")) +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        ).join("");
+        scanInner =
+          '<div class="prov-scan-list">' + newRows + exRows + '</div>' +
+          (!isAddFlow && selectedModalIds.length > 0
+            ? '<div class="prov-edit-key-foot is-end"><button type="button" class="btn xs primary" id="provEditInlineAdoptBtn"' + (provEditModalSubmitting ? ' disabled' : '') + '>' + (provEditModalSubmitting ? '正在接入…' : ('接入选中账号 (' + selectedModalIds.length + ')')) + '</button></div>'
+            : '') +
+          '<div class="prov-scan-switch-hint">' +
+            '<span class="card-meta">需要登录或切换其他账号？登录后点「刷新检测」即可同步。</span>' +
+            guideActionsHtml +
+          '</div>';
+      } else {
+        scanInner =
+          '<div class="prov-scan-empty">' +
+            '<div class="prov-scan-empty-title">未检测到 ' + esc(p.name) + ' 本机登录</div>' +
+            '<div class="prov-scan-guide-tip">' + esc(scanGuide?.tip || cap.cliHint || "请先完成本机登录，再点击刷新检测。") + '</div>' +
+            guideActionsHtml +
+            '<div class="card-meta" style="margin-top:4px;">完成登录后，点击上方「↻ 刷新检测」即可自动同步账号名并读取额度。</div>' +
+          '</div>';
+      }
+
+      bodyHtml += '<div class="prov-edit-sec" id="provEditCredSec">' +
+        '<div class="prov-edit-sec-head">' +
+          '<strong>本机登录与凭据</strong>' +
+          (modeSwitchInlineHtml || refreshBtn) +
+        '</div>' +
+        (cap.keyHint ? '<div class="card-meta" style="font-size:11px;">' + esc(cap.keyHint) + '</div>' : '') +
+        '<div class="prov-scan-box prov-scan-box-flat">' +
+          '<div class="prov-scan-head">' +
+            '<span class="prov-scan-title">本机已登录账号</span>' +
+            (modeSwitchInlineHtml ? refreshBtn : '') +
+          '</div>' +
+          (provAddModalScanError ? '<div class="prov-scan-err">扫描异常：' + esc(provAddModalScanError) + '</div>' : '') +
+          scanInner +
+        '</div>' +
+        '<div class="prov-add-sec-note">订阅账号由本机客户端或 CLI 自动扫描识别，无需手填邮箱或密码；凭据仅在本机使用、绝不上传。</div>' +
+      '</div>';
+    } else if (supportsKey) {
+      const isWbIntl = pid === "workbuddy-intl";
+      const keyPlaceholder = (pid === "workbuddy" || pid === "workbuddy-intl")
+        ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : (isWbIntl ? "粘贴国际版 (workbuddy.ai) Access Token" : "粘贴国内版 (codebuddy.cn) Access Token"))
+        : (isTokenProvider
+          ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : ("粘贴 " + p.name + " " + keyLbl))
+          : (acct.hasKey ? "留空不变，粘贴新 API Key 替换" : ("粘贴 " + p.name + " " + keyLbl)));
+      bodyHtml += '<div class="prov-edit-sec" id="provEditCredSec">' +
+        '<div class="prov-edit-sec-head">' +
+          '<strong>' + (isTokenProvider ? keyLbl : (acct.hasKey ? ("修改 " + keyLbl) : ("配置 " + keyLbl))) + '</strong>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">' +
+            modeSwitchInlineHtml +
+            (cap.apiKeyUrl
+              ? '<button type="button" class="prov-getkey-link" data-prov-open-url="' + esc(cap.apiKeyUrl) + '" title="' + esc(cap.keyHint || ("在新窗口打开 " + cap.apiKeyUrl)) + '">获取密钥 ↗</button>'
+              : '') +
+            '<span class="prov-auth-pill' + (acct.hasKey ? ' is-ok' : '') + '">' + (acct.hasKey ? '已保存（不回显明文）' : '未配置') + '</span>' +
+          '</div>' +
+        '</div>' +
+        ((cap.keyHint || cap.cliHint) ? '<div class="card-meta" style="font-size:11px;">' + esc(cap.keyHint || cap.cliHint) + '</div>' : '') +
+        '<div class="prov-edit-key-row">' +
+          provKeyInputHtml("__edit__", keyPlaceholder) +
+        '</div>' +
+        (isAddFlow
+          ? '<label class="prov-add-field">' +
+              '<span>账号名称（选填，留空自动生成）</span>' +
+              '<input id="provEditAddLabel" type="text" maxlength="40" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="' + esc("默认：" + p.name + " ···尾号") + '" />' +
+            '</label>'
+          : '<div class="prov-edit-key-foot is-end">' +
+              '<button type="button" class="btn xs primary" id="provEditKeySaveBtn">' + (isTokenProvider ? "保存 Token" : "保存 Key") + '</button>' +
+            '</div>') +
+        ((p.brand === "workbuddy" || pid === "workbuddy" || pid === "workbuddy-intl")
+          ? '<div class="prov-wb-guide">' +
+              '<div><strong>WorkBuddy 兜底引导（仅标准版以上可用）</strong></div>' +
+              '<div>① 打开 WorkBuddy 管理中心（<button type="button" class="prov-getkey-link" data-prov-open-url="https://www.codebuddy.cn/">国内版 ↗</button> / <button type="button" class="prov-getkey-link" data-prov-open-url="https://www.workbuddy.ai/">国际版 ↗</button>）</div>' +
+              '<div>② 生成并复制 Access Token（<strong>不是微信密码</strong>）</div>' +
+              '<div>③ 粘贴到上方输入框，自动识别国内/国际版并仅存钥匙串。<em>个人/免费版无法创建访问密钥，请直接去官网查看，无需为此升级付费。</em></div>' +
+            '</div>'
+          : '') +
+        (provEditModalRegionChoice && provEditModalRegionChoice.brand === (p.brand || dualBrandDef?.brand)
+          ? '<div class="prov-region-choice-box">' +
+              '<div style="font-size:12px;font-weight:600;">无法自动判定该 Key 所属区域，请选择一次（后续会记住）：</div>' +
+              '<div style="display:flex;gap:8px;">' +
+                provEditModalRegionChoice.choices.map((ch) =>
+                  '<button type="button" class="btn xs primary" data-prov-edit-pick-region="' + esc(ch.region) + '">' + esc(ch.label) + '</button>'
+                ).join("") +
+              '</div>' +
+            '</div>'
+          : '') +
+        '<div class="prov-add-sec-note">凭据仅保存在本机 macOS 钥匙串（隔离加密），不上传、不回显明文。</div>' +
+      '</div>';
+    }
+
+    // 2.2 Per-account unofficial channel switch (only for opt-in unofficial providers)
     if (isUnofficialChannel) {
       bodyHtml += '<div class="prov-edit-sec" id="provEditUnofficialSec">' +
         '<div class="prov-edit-inline-act">' +
           '<div style="min-width:0;flex:1;padding-right:10px;">' +
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<strong>非官方通道</strong>' +
-              '<span class="card-meta acct-maskable">· ' + esc(curAcctDisplay) + '</span>' +
+              (hasRealAcct ? '<span class="card-meta acct-maskable">· ' + esc(curAcctDisplay) + '</span>' : '') +
               '<button type="button" class="prov-getkey-link" id="provEditUnofficialRefreshLink" title="前往刷新频率设置调整具体间隔">2 倍频率刷新 ↗</button>' +
             '</div>' +
             '<div class="card-meta" style="font-size:11px;margin-top:3px;line-height:1.45;">' + esc(PROV_UNOFFICIAL_RISK_COPY) + '</div>' +
@@ -4189,52 +4719,7 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 1.6 Per-model 5h One-Click Wakeup entry inside Edit modal (kept off the card face for clean display)
-    if (provHas5hWindow(p, snap)) {
-      const wg = provWakeupGuideFor(pid, p, acct);
-      const editWakeKey = pid + ":" + (acct?.id || "default");
-      const editWakeSt = provExtWakeStates.get(editWakeKey) || null;
-      const editWakeRunning = Boolean(editWakeSt && editWakeSt.status === "running" && (Date.now() - editWakeSt.startedAt) < 35_000);
-      bodyHtml += '<div class="prov-edit-sec" id="provEditWakeupSec">' +
-        '<div class="prov-edit-inline-act">' +
-          '<div style="min-width:0;flex:1;padding-right:10px;">' +
-            '<strong>5h 窗口唤醒</strong>' +
-            '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint.replace("开启后卡片显示「一键唤醒」，点击", "点击右侧「立即唤醒」可")) + '</div>' +
-          '</div>' +
-          '<button type="button" class="btn xs primary" id="provEditWakeupNowBtn" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(provCleanCardTitle(p.name, pid)) + '"' + (editWakeRunning ? ' disabled' : '') + '>' + (editWakeRunning ? '唤醒中…' : '立即唤醒') + '</button>' +
-        '</div>' +
-      '</div>';
-    }
-
-    // 2. API Key / Access Token (wide input, never echoes plaintext)
-    if (supportsKey) {
-      const editCap = provAuthCapFor(p);
-      const isWbIntl = pid === "workbuddy-intl";
-      bodyHtml += '<div class="prov-edit-sec">' +
-        '<div class="prov-edit-sec-head">' +
-          '<strong>' + (isTokenProvider ? "Access Token" : (acct.hasKey ? "修改 API Key" : "配置 API Key")) + '</strong>' +
-          '<div style="display:flex;align-items:center;gap:8px;">' +
-            (editCap.apiKeyUrl
-              ? '<button type="button" class="prov-getkey-link" data-prov-open-url="' + esc(editCap.apiKeyUrl) + '" title="' + esc(editCap.keyHint || ("在新窗口打开 " + editCap.apiKeyUrl)) + '">获取 ' + esc(p.name) + ' 密钥 ↗</button>'
-              : '') +
-            '<span class="prov-auth-pill' + (acct.hasKey ? ' is-ok' : '') + '">' + (acct.hasKey ? '已保存（不回显明文）' : '未配置') + '</span>' +
-          '</div>' +
-        '</div>' +
-        (editCap.keyHint ? '<div class="card-meta" style="font-size:11px;">' + esc(editCap.keyHint) + '</div>' : '') +
-        '<div class="prov-edit-key-row">' +
-          provKeyInputHtml("__edit__", (pid === "workbuddy" || pid === "workbuddy-intl")
-            ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : (isWbIntl ? "粘贴国际版 (workbuddy.ai) Access Token" : "粘贴国内版 (codebuddy.cn) Access Token"))
-            : (isTokenProvider
-              ? (acct.hasKey ? "留空不变，粘贴新 Token 替换" : ("粘贴 " + p.name + " Access Token"))
-              : (acct.hasKey ? "留空不变，粘贴新 API Key 替换" : ("粘贴 " + p.name + " API Key")))) +
-        '</div>' +
-        '<div class="prov-edit-key-foot is-end">' +
-          '<button type="button" class="btn xs primary" id="provEditKeySaveBtn">' + (isTokenProvider ? "保存 Token" : "保存 Key") + '</button>' +
-        '</div>' +
-      '</div>';
-    }
-
-    // 2.6 WorkBuddy & Muse quick panel sync & official portal inside Edit modal
+    // 2.4 WorkBuddy & Muse quick panel sync & official portal
     if (pid === "workbuddy" || pid === "workbuddy-intl") {
       const wbHome = pid === "workbuddy-intl" ? "https://www.workbuddy.ai/" : "https://www.codebuddy.cn/";
       bodyHtml += '<div class="prov-edit-sec">' +
@@ -4258,7 +4743,7 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 3. Local CLI session bind
+    // 2.6 Local CLI session bind
     if (canBindCli) {
       bodyHtml += '<div class="prov-edit-sec">' +
         '<div class="prov-edit-inline-act">' +
@@ -4268,8 +4753,27 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 3.5 Account-scoped usage alert configuration
-    if (p.adapter !== "unavailable") {
+    // 3. Per-model 5h Window Wakeup (visible for all 5h-window lines, both add & edit)
+    if (provHas5hWindow(p, snap)) {
+      const wg = provWakeupGuideFor(pid, p, acct);
+      const editWakeKey = pid + ":" + (acct?.id || "default");
+      const editWakeSt = provExtWakeStates.get(editWakeKey) || null;
+      const editWakeRunning = Boolean(editWakeSt && editWakeSt.status === "running" && (Date.now() - editWakeSt.startedAt) < 35_000);
+      bodyHtml += '<div class="prov-edit-sec" id="provEditWakeupSec">' +
+        '<div class="prov-edit-inline-act">' +
+          '<div style="min-width:0;flex:1;padding-right:10px;">' +
+            '<strong>5h 窗口唤醒</strong>' +
+            '<div class="card-meta" style="font-size:11px;margin-top:2px;line-height:1.45;">' + esc(wg.hint.replace("开启后卡片显示「一键唤醒」，点击", "点击右侧「立即唤醒」可")) + '</div>' +
+          '</div>' +
+          (hasRealAcct && wg.autoCapable
+            ? '<button type="button" class="btn xs primary" id="provEditWakeupNowBtn" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(provCleanCardTitle(p.name, pid)) + '"' + (editWakeRunning ? ' disabled' : '') + '>' + (editWakeRunning ? '唤醒中…' : '立即唤醒') + '</button>'
+            : '<span class="tag-quiet">' + (wg.autoCapable ? '接入后可用' : '暂不支持自动') + '</span>') +
+        '</div>' +
+      '</div>';
+    }
+
+    // 4. Account-scoped usage alert configuration (only once an account exists)
+    if (hasRealAcct && p.adapter !== "unavailable") {
       const alertApi = window.__gcQuotaAlertApi;
       const poolKey = "prov:" + pid + ":" + acct.id;
       if (provEditAlertDraftPoolKey !== poolKey) {
@@ -4312,18 +4816,18 @@ export const CLIENT_SCRIPT_PART = `
           '</div>' +
           (alertSchema.note ? '<div class="card-meta" style="font-size:11px;margin-top:4px;opacity:0.85;">' + esc(alertSchema.note) + '</div>' : '');
       } else {
-        const modes = alertSchema.modes || [];
-        const isSingleMode = modes.length <= 1;
+        const modesList = alertSchema.modes || [];
+        const isSingleMode = modesList.length <= 1;
         const segHtml = !isSingleMode
           ? '<div class="style-seg quota-alert-win-seg" role="group" aria-label="监控窗口">' +
-              modes.map((m) =>
+              modesList.map((m) =>
                 '<button type="button" class="style-seg-btn' + (curWinMode === m.key ? ' active' : '') + '" data-prov-edit-alert-win="' + esc(m.key) + '">' + esc(m.label) + '</button>'
               ).join("") +
             '</div>'
-          : '<span class="card-meta">' + esc(alertSchema.singleLabel || ((modes[0]?.label || "余量") + " ≤")) + '</span>';
+          : '<span class="card-meta">' + esc(alertSchema.singleLabel || ((modesList[0]?.label || "余量") + " ≤")) + '</span>';
         const summaryHtml = !isSingleMode
           ? '<div class="card-meta" id="provEditAlertTierSummary" style="font-size:11px;margin-top:4px;opacity:' + (acctAlertOn ? '0.9' : '0.5') + ';">' +
-              modes.map((m) =>
+              modesList.map((m) =>
                 '<span' + (curWinMode === m.key ? ' style="color:var(--text);font-weight:600;"' : '') + '>' + esc(m.label) + ' ≤ ' + esc(getEditModePct(m.key)) + '%</span>'
               ).join(" · ") +
             '</div>'
@@ -4344,9 +4848,8 @@ export const CLIENT_SCRIPT_PART = `
       }
       bodyHtml += '<div class="prov-edit-sec" id="provEditAlertSec">' +
         '<div class="prov-edit-sec-head">' +
-          '<strong>用量告警 · <span class="acct-maskable">' + esc(provAcctDisplayName(p, acct)) + '</span></strong>' +
+          '<strong>用量告警 · <span class="acct-maskable">' + esc(curAcctDisplay) + '</span></strong>' +
           '<div style="display:flex;align-items:center;gap:8px;">' +
-            '<span class="card-meta acct-maskable">' + esc(provAcctDisplayName(p, acct)) + '</span>' +
             (alertSchema.kind !== "none"
               ? '<label class="hig-switch" aria-label="开启当前账号用量告警" style="transform:scale(0.86);transform-origin:right center;">' +
                   '<input type="checkbox" id="provEditAlertEnabled"' + (acctAlertOn ? ' checked' : '') + ' />' +
@@ -4359,13 +4862,85 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 4. Direct account action buttons (no red danger-zone header/container)
-    bodyHtml += '<div class="prov-edit-danger-row prov-edit-actions-row">' +
-      (supportsKey && acct.hasKey ? '<button type="button" class="btn xs danger" id="provEditKeyClearBtn">' + (isTokenProvider ? "清除 Token" : "清除 API Key") + '</button>' : '') +
-    '</div>';
+    // 5. Grouped Account & Visibility Operations (single consolidated location, clear semantic hierarchy)
+    const showClearKeyOp = Boolean(supportsKey && acct.hasKey);
+    const showHideOp = Boolean(!p._virtual && p.enabled !== false && hasRealAcct);
+    const showDeleteOp = Boolean(hasRealAcct);
+    if (showClearKeyOp || showHideOp || showDeleteOp) {
+      const opRows = [];
+      if (showHideOp) {
+        opRows.push(
+          '<div class="prov-edit-op-row">' +
+            '<div class="prov-edit-op-info">' +
+              '<strong>从面板隐藏</strong>' +
+              '<div class="card-meta">仅在额度总览隐藏此卡片，不删除账号与凭据，随时可在「管理模型」恢复。</div>' +
+            '</div>' +
+            '<button type="button" class="btn xs ghost" id="provEditHideBtn">从面板隐藏</button>' +
+          '</div>'
+        );
+      }
+      if (showClearKeyOp) {
+        opRows.push(
+          '<div class="prov-edit-op-row">' +
+            '<div class="prov-edit-op-info">' +
+              '<strong>' + (isTokenProvider ? '清除 Token' : '清除 API Key') + '</strong>' +
+              '<div class="card-meta">只删除本机钥匙串中的密钥，清除后该账号将无法查询额度；账号档案保留，可随时重新粘贴。</div>' +
+            '</div>' +
+            '<button type="button" class="btn xs danger" id="provEditKeyClearBtn">' + (isTokenProvider ? '清除 Token' : '清除 Key') + '</button>' +
+          '</div>'
+        );
+      }
+      if (showDeleteOp) {
+        opRows.push(
+          '<div class="prov-edit-op-row">' +
+            '<div class="prov-edit-op-info">' +
+              '<strong>删除当前账号</strong>' +
+              '<div class="card-meta">删除「<span class="acct-maskable">' + esc(curAcctDisplay) + '</span>」的本地档案并清除其凭据引用（不影响原工具本身登录）。</div>' +
+            '</div>' +
+            '<button type="button" class="btn xs danger" data-prov-del-acct="' + esc(acct.id) + '">删除账号</button>' +
+          '</div>'
+        );
+      }
+      bodyHtml += '<div class="prov-edit-sec prov-edit-ops-sec" id="provEditOpsSec">' +
+        '<div class="prov-edit-sec-head">' +
+          '<strong>账号与显示操作</strong>' +
+          '<span class="card-meta">隐藏 / 清除凭据 / 删除账号分开管理</span>' +
+        '</div>' +
+        opRows.join("") +
+      '</div>';
+    }
+
+    const headLinkHtml = (cap.homeUrl || cap.apiKeyUrl) && cap.homeLabel
+      ? '<button type="button" class="prov-getkey-link prov-add-head-link" data-prov-open-url="' + esc(cap.homeUrl || cap.apiKeyUrl) + '">' + esc(cap.homeLabel) + ' ↗</button>'
+      : '';
+
+    let footHtml = "";
+    if (isAddFlow) {
+      const acctSubmitDisabled = !isKeyMode && selectedModalIds.length === 0 && matchedDisc.existing.length === 0;
+      const acctSubmitLabel = selectedModalIds.length > 0
+        ? ('接入选中账号并查额度 (' + selectedModalIds.length + ')')
+        : (matchedDisc.existing.length > 0 ? '已接入 · 刷新额度' : '请先登录后刷新检测');
+      const backBtnHtml = (canReturnVendor || canReturnStep1)
+        ? '<button type="button" class="btn xs ghost" id="provEditModalBack">' + (canReturnVendor ? '← 返回产品线' : '← 上一步') + '</button>'
+        : '<span class="card-meta" style="font-size:11.5px;">凭据仅存本机钥匙串，不上传</span>';
+      footHtml =
+        backBtnHtml +
+        '<span style="flex:1;"></span>' +
+        '<button type="button" class="btn xs ghost" id="provEditModalCancel">取消</button>' +
+        '<button type="button" class="btn xs primary" id="provEditModalSubmit"' + ((provEditModalSubmitting || acctSubmitDisabled) ? ' disabled' : '') + '>' +
+          (provEditModalSubmitting ? '正在连接…' : (isKeyMode ? '添加并查额度' : acctSubmitLabel)) +
+        '</button>';
+    } else {
+      const leftHtml = canReturnVendor
+        ? '<button type="button" class="btn xs ghost" id="provEditModalBack">← 返回产品线</button>'
+        : '<span class="card-meta" style="font-size:11.5px;">凭据仅存本机钥匙串，不上传</span>';
+      footHtml =
+        leftHtml +
+        '<button type="button" class="btn xs primary" id="provEditModalDone">完成</button>';
+    }
 
     return '<div class="prov-add-mask" id="provEditModalMask">' +
-      '<div class="prov-add-dialog prov-edit-dialog" role="dialog" aria-modal="true" aria-label="编辑 ' + esc(p.name) + '">' +
+      '<div class="prov-add-dialog prov-edit-dialog" role="dialog" aria-modal="true" aria-label="' + esc(p.name) + ' 账号管理">' +
         '<div class="prov-add-head">' +
           '<div style="display:flex;align-items:center;gap:8px;min-width:0;">' +
             provBrandIconHtml(pid, p.name, "sm") +
@@ -4373,13 +4948,13 @@ export const CLIENT_SCRIPT_PART = `
             (planDisp ? '<span class="prov-plan-pill">' + esc(planDisp) + '</span>' : '') +
             provAuthStatusBadgeHtml(p, acct, snap, supportsKey) +
           '</div>' +
-          '<button type="button" class="btn xs ghost" id="provEditModalClose" aria-label="关闭">✕</button>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
+            headLinkHtml +
+            '<button type="button" class="btn xs ghost" id="provEditModalClose" aria-label="关闭">✕</button>' +
+          '</div>' +
         '</div>' +
         '<div class="prov-add-body prov-edit-body">' + bodyHtml + '</div>' +
-        '<div class="prov-add-foot">' +
-          '<span class="card-meta" style="font-size:11.5px;">管理账号、API Key 与显示状态</span>' +
-          '<button type="button" class="btn xs primary" id="provEditModalDone">完成</button>' +
-        '</div>' +
+        '<div class="prov-add-foot">' + footHtml + '</div>' +
       '</div>' +
     '</div>';
   }
@@ -5271,7 +5846,7 @@ export const CLIENT_SCRIPT_PART = `
       '<div id="provModalLayer">' +
         provRenderVendorModalHtml(extProviders, extraPresets, detectedById) +
         provRenderAddModalHtml(extProviders, extraPresets) +
-        provRenderEditModalHtml(extProviders) +
+        provRenderEditModalHtml(extProviders, extraPresets) +
       '</div>';
     if (provDrawerOpen && provDrawerScrollToSettings) {
       provDrawerScrollToSettings = false;
@@ -5749,25 +6324,7 @@ export const CLIENT_SCRIPT_PART = `
         const pid = btn.dataset.provModalPick;
         const found = [...extProviders, ...extraPresets].find((x) => x && x.id === pid);
         if (!found) return;
-        const cap = provAuthCapFor(found);
-        provAddModalPreset = {
-          id: found.id,
-          name: found.name || found.id,
-          adapter: found.adapter || "local_auto",
-          baseUrl: found.baseUrl || "",
-          modeLabel: cap.modeLabel,
-        };
-        provAddModalAuthMode = cap.def;
-        provAddModalStep = 2;
-        provAddModalRegionChoice = null;
-        provAddModalScanError = "";
-        provAddModalSelectedCands = new Set();
-        provRender();
-        if (cap.def === "api_key") {
-          portal.querySelector('[data-prov-key-input="__modal__"]')?.focus();
-        } else {
-          provModalRefreshScan(provAddModalPreset, { silent: true });
-        }
+        provOpenAccountPanel(found.id, { mode: "add", source: "step1" });
       };
     });
     const goBackStep1 = () => {
@@ -5839,7 +6396,12 @@ export const CLIENT_SCRIPT_PART = `
       };
     });
     document.getElementById("provAddModalRefreshScan")?.addEventListener("click", () => {
-      if (provAddModalPreset) provModalRefreshScan(provAddModalPreset, { silent: false });
+      if (provEditModalPid) {
+        const curP = provResolveProviderForPanel(provEditModalPid);
+        if (curP) provModalRefreshScan(curP, { silent: false });
+      } else if (provAddModalPreset) {
+        provModalRefreshScan(provAddModalPreset, { silent: false });
+      }
     });
     portal.querySelectorAll("[data-prov-modal-cand]").forEach((chk) => {
       chk.onchange = () => {
@@ -6279,67 +6841,184 @@ export const CLIENT_SCRIPT_PART = `
     });
     root.querySelectorAll("[data-prov-open-edit]").forEach(b => b.onclick = (ev) => {
       ev.stopPropagation();
-      provOpenMenuPid = "";
-      provOpenAcctPopPid = "";
-      provEditModalPid = b.dataset.provOpenEdit || "";
-      provRender();
+      const pid = b.dataset.provOpenEdit || "";
+      if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota" });
     });
-    const closeEditModal = () => {
-      if (!provEditModalPid) return;
-      provEditModalPid = "";
-      provRender();
+    const closeEditModal = (returnToSource = false) => {
+      provCloseAccountPanel({ returnToSource });
     };
-    portal.querySelector("#provEditModalClose")?.addEventListener("click", closeEditModal);
-    portal.querySelector("#provEditModalDone")?.addEventListener("click", closeEditModal);
+    portal.querySelector("#provEditModalClose")?.addEventListener("click", () => closeEditModal(false));
+    portal.querySelector("#provEditModalDone")?.addEventListener("click", () => closeEditModal(Boolean(provEditModalReturn?.type === "vendor")));
+    portal.querySelector("#provEditModalCancel")?.addEventListener("click", () => closeEditModal(true));
+    portal.querySelector("#provEditModalBack")?.addEventListener("click", () => closeEditModal(true));
     portal.querySelector("#provEditModalMask")?.addEventListener("click", (ev) => {
-      if (ev.target && ev.target.id === "provEditModalMask") closeEditModal();
+      if (ev.target && ev.target.id === "provEditModalMask") closeEditModal(false);
+    });
+    portal.querySelectorAll("[data-prov-edit-auth]").forEach((b) => {
+      b.onclick = () => {
+        const mode = b.dataset.provEditAuth;
+        if (mode !== "account" && mode !== "api_key") return;
+        provEditModalAuthMode = mode;
+        provAddModalScanError = "";
+        provEditModalRegionChoice = null;
+        provRender();
+        if (mode === "api_key") {
+          requestAnimationFrame(() => portal.querySelector('[data-prov-key-input="__edit__"]')?.focus());
+        } else if (provEditModalPid) {
+          const curP = provResolveProviderForPanel(provEditModalPid);
+          if (curP) provModalRefreshScan(curP, { silent: true });
+        }
+      };
+    });
+    const submitUnifiedAccountPanel = async (explicitRegion = "") => {
+      if (!provEditModalPid || provEditModalSubmitting) return;
+      const p = provResolveProviderForPanel(provEditModalPid);
+      if (!p) return;
+      const cap = provAuthCapFor(p);
+      const modes = Array.isArray(cap.modes) && cap.modes.length ? cap.modes : ["api_key"];
+      const curMode = modes.includes(provEditModalAuthMode) ? provEditModalAuthMode : (cap.def || modes[0]);
+      const isKeyMode = curMode === "api_key";
+      const retAfter = provEditModalReturn;
+
+      if (!isKeyMode) {
+        const matched = provModalMatchDiscovery(p);
+        const selectable = matched.candidates.filter((c) => c.status !== "discontinued");
+        const picked = selectable.filter((c) => provAddModalSelectedCands.has(c.candidateId));
+        if (!picked.length && matched.existing.length > 0) {
+          const targetPid = matched.existing[0].providerId || p.id;
+          const targetAcctId = matched.existing[0].accountId || "";
+          const targetProv = provCfg?.providers?.find((x) => x.id === targetPid);
+          let needSave = false;
+          if (targetProv) {
+            if (!targetProv.enabled) { targetProv.enabled = true; needSave = true; }
+            if (targetAcctId && targetProv.activeAccountId !== targetAcctId && (targetProv.accounts || []).some((a) => a.id === targetAcctId)) {
+              targetProv.activeAccountId = targetAcctId;
+              needSave = true;
+            }
+          }
+          const bDef = provFindBrandDef(p.brand || targetPid);
+          if (bDef) { provBrandActiveTab[bDef.brand] = targetPid; provSaveBrandTabs(); }
+          provExpandedOverrides.set(targetPid, true);
+          if (needSave) await provSave();
+          closeEditModal(Boolean(retAfter?.type === "vendor"));
+          await provFetchOne(targetPid, true);
+          toast("✓ 已接入并展示 " + p.name + " 额度");
+          return;
+        }
+        if (!picked.length) {
+          toast("未检测到本机登录账号，请先去登录后点击「刷新检测」");
+          return;
+        }
+        provEditModalSubmitting = true;
+        provRender();
+        try {
+          const hasChanged = picked.some((c) => c.status === "changed");
+          const r = await api("/api/cooperation/providers/confirm-discovered", {
+            method: "POST",
+            body: JSON.stringify({
+              candidateIds: picked.map((c) => c.candidateId),
+              mode: hasChanged ? "update" : "add",
+            }),
+          });
+          if (r?.config) provCfg = r.config;
+          if (r?.discovery) provDiscovery = r.discovery;
+          const addedPids = [...new Set((r?.added || []).map((x) => x.providerId).filter((x) => x && x !== "gemini"))];
+          const primaryPid = addedPids[0] || picked[0].providerId || p.id;
+          const bDef = provFindBrandDef(p.brand || primaryPid);
+          if (bDef) { provBrandActiveTab[bDef.brand] = primaryPid; provSaveBrandTabs(); }
+          provExpandedOverrides.set(primaryPid, true);
+          provEditModalSubmitting = false;
+          provEditModalRegionChoice = null;
+          provAddModalSelectedCands = new Set();
+          provSaveLocalCache();
+          closeEditModal(Boolean(retAfter?.type === "vendor"));
+          for (const ap of addedPids) await provFetchOne(ap, true);
+          toast("✓ 已自动接入 " + picked.length + " 个本机登录账号");
+          if (typeof window.__gcRefreshQuotaAlertPanel === "function") window.__gcRefreshQuotaAlertPanel();
+        } catch (err) {
+          provEditModalSubmitting = false;
+          toast("接入失败：" + (err?.message || err));
+          provRender();
+        }
+        return;
+      }
+
+      const key = explicitRegion && provEditModalRegionChoice?.key
+        ? provEditModalRegionChoice.key
+        : (portal.querySelector('[data-prov-key-input="__edit__"]')?.value || "").trim();
+      const label = explicitRegion && provEditModalRegionChoice?.label !== undefined
+        ? provEditModalRegionChoice.label
+        : (portal.querySelector("#provEditAddLabel")?.value || "").trim();
+      if (!key) {
+        toast("请粘贴 " + (cap.tokenLabel || "API Key"));
+        portal.querySelector('[data-prov-key-input="__edit__"]')?.focus();
+        return;
+      }
+      provEditModalSubmitting = true;
+      provRender();
+      try {
+        const bDef = provFindBrandDef(p.brand || p.id);
+        const payload = {
+          providerId: p.id,
+          ...(bDef ? { brand: bDef.brand } : {}),
+          ...(explicitRegion ? { region: explicitRegion } : {}),
+          key,
+          label,
+        };
+        const r = await api("/api/cooperation/providers/quick-add-key", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        if (r && r.needsRegionChoice && Array.isArray(r.choices)) {
+          provEditModalSubmitting = false;
+          provEditModalRegionChoice = {
+            brand: r.brand,
+            brandName: r.brandName || p.name,
+            choices: r.choices,
+            key,
+            label,
+          };
+          provRender();
+          return;
+        }
+        const finalPid = r?.providerId || p.id;
+        if (r?.config) provCfg = r.config;
+        if (r?.snapshot && r?.accountId) provSnapCache[finalPid + ":" + r.accountId] = r.snapshot;
+        if (Array.isArray(r?.history) && r?.accountId) provHistCache[finalPid + ":" + r.accountId] = r.history;
+        if (bDef) { provBrandActiveTab[bDef.brand] = finalPid; provSaveBrandTabs(); }
+        provExpandedOverrides.set(finalPid, true);
+        provEditModalSubmitting = false;
+        provEditModalRegionChoice = null;
+        provSaveLocalCache();
+        closeEditModal(Boolean(retAfter?.type === "vendor"));
+        toast("✓ 已添加 " + p.name + " 并查询额度");
+        if (typeof window.__gcRefreshQuotaAlertPanel === "function") window.__gcRefreshQuotaAlertPanel();
+      } catch (err) {
+        provEditModalSubmitting = false;
+        toast("添加失败：" + (err?.message || err));
+        provRender();
+      }
+    };
+    portal.querySelector("#provEditModalSubmit")?.addEventListener("click", () => submitUnifiedAccountPanel(""));
+    portal.querySelector("#provEditInlineAdoptBtn")?.addEventListener("click", () => submitUnifiedAccountPanel(""));
+    portal.querySelectorAll("[data-prov-edit-pick-region]").forEach((btn) => {
+      btn.onclick = () => submitUnifiedAccountPanel(btn.dataset.provEditPickRegion || "");
     });
     portal.querySelectorAll("[data-prov-edit-region-pid]").forEach(b => b.onclick = async () => {
       const targetPid = b.dataset.provEditRegionPid;
       const brand = b.dataset.provEditRegionBrand || "";
       if (!targetPid || targetPid === provEditModalPid) return;
-      let target = provCfg.providers.find(x => x.id === targetPid);
-      let mutated = false;
-      if (!target) {
-        const allPresets = [...(provCfg.presets || []), ...(provCfg.extraPresets || [])];
-        const preset = allPresets.find(x => x.id === targetPid);
-        const bDef = provFindBrandDef(brand || targetPid);
-        const isIntl = targetPid === bDef?.intl?.providerId || /-intl$|^zai$/.test(targetPid);
-        const slot = isIntl ? bDef?.intl : bDef?.cn;
-        const name = preset?.name || (bDef ? (bDef.name + (isIntl ? "（国际版）" : "")) : targetPid);
-        const adapter = preset?.adapter || ((targetPid === "workbuddy" || targetPid === "workbuddy-intl" || targetPid === "bailian-plan" || targetPid === "bailian-intl") ? "local_auto" : "balance_api");
-        const baseUrl = preset?.baseUrl || slot?.baseUrl || "";
-        const needsKey = adapter === "balance_api" || targetPid === "workbuddy" || targetPid === "workbuddy-intl";
-        target = {
-          id: targetPid,
-          name,
-          adapter,
-          baseUrl,
-          enabled: true,
-          order: provCfg.providers.length + 1,
-          activeAccountId: targetPid + "-main",
-          accounts: [{ id: targetPid + "-main", label: "主账号", plan: "", authType: needsKey ? "api_key" : "session_ref", authRef: "keychain:quota:" + targetPid + "-main" }],
-          ...(bDef ? { brand: bDef.brand, region: isIntl ? "intl" : "cn" } : {}),
-        };
-        provCfg.providers.push(target);
-        mutated = true;
-      } else if (!target.enabled) {
-        target.enabled = true;
-        mutated = true;
-      }
-      if (brand) {
+      const existingTarget = provCfg.providers.find(x => x.id === targetPid);
+      if (brand && existingTarget && provHasRealAccountData(existingTarget)) {
         provBrandActiveTab[brand] = targetPid;
         provSaveBrandTabs();
       }
-      provEditModalPid = targetPid;
-      if (mutated) {
-        await provSave();
-      } else {
-        provRender();
-      }
-      const targetAcct = target.accounts.find(a => a.id === target.activeAccountId) || target.accounts[0];
-      if (targetAcct && !provSnapCache[provCacheKey(target, targetAcct)]) {
-        await provFetchOne(targetPid, false);
+      provOpenAccountPanel(targetPid, { returnTo: provEditModalReturn });
+      if (existingTarget && provHasRealAccountData(existingTarget)) {
+        const targetAcct = existingTarget.accounts.find(a => a.id === existingTarget.activeAccountId) || existingTarget.accounts[0];
+        if (targetAcct && !provSnapCache[provCacheKey(existingTarget, targetAcct)]) {
+          await provFetchOne(targetPid, false);
+        }
       }
     });
     portal.querySelectorAll("[data-prov-edit-acct]").forEach(b => b.onclick = async () => {
@@ -6406,16 +7085,24 @@ export const CLIENT_SCRIPT_PART = `
     const handleEditKeyClear = async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
+      const acct = (p.accounts || []).find(a => a.id === p.activeAccountId) || (p.accounts || [])[0];
+      const acctName = provAcctDisplayName(p, acct || {});
+      const isTok = p.id === "workbuddy" || p.id === "workbuddy-intl" || p.id === "cursor" || p.id === "github-copilot" || p.id === "qoder";
+      const credWord = isTok ? "Token" : "API Key";
+      const okClear = await window.__gcConfirm(
+        "确认清除「" + acctName + "」的 " + credWord + "？仅删除本机钥匙串中的密钥，清除后该账号将无法查询额度；账号档案保留，可随时重新粘贴。",
+        { title: "清除 " + credWord, confirmText: "确认清除", danger: true },
+      );
+      if (!okClear) return;
       const r = await api("/api/cooperation/providers/key", { method: "POST", body: JSON.stringify({ providerId: p.id, accountId: p.activeAccountId, key: "" }) });
       if (r?.config) provCfg = r.config;
       delete provSnapCache[p.id + ":" + p.activeAccountId];
       provSaveLocalCache();
-      toast("已清除该账号 API Key");
+      toast("已清除该账号 " + credWord + "（账号档案保留）");
       provRender();
       await provFetchOne(p.id, true);
     };
     portal.querySelector("#provEditKeyClearBtn")?.addEventListener("click", handleEditKeyClear);
-    portal.querySelector("#provEditKeyClearTopBtn")?.addEventListener("click", handleEditKeyClear);
     portal.querySelector("#provEditUnofficialRefreshLink")?.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -6620,8 +7307,7 @@ export const CLIENT_SCRIPT_PART = `
       const p = provCfg.providers.find(x => x.id === pid);
       if (!p) return;
       if (!provHasRealAccountData(p)) {
-        provVendorModalId = "";
-        provOpenAddModalForLine(pid, "account", false);
+        provOpenAccountPanel(pid, { mode: "add", authMode: "account", source: "drawer" });
         return;
       }
       p.enabled = true;
@@ -7067,13 +7753,7 @@ export const CLIENT_SCRIPT_PART = `
     });
     root.querySelectorAll("[data-prov-add-acct]").forEach(b => b.onclick = () => {
       const pid = b.dataset.provAddAcct;
-      provOpenMenuPid = "";
-      provOpenAcctPopPid = "";
-      provEditModalPid = pid;
-      provRender();
-      requestAnimationFrame(() => {
-        portal.querySelector("#provEditNewAcctLabel")?.focus();
-      });
+      if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota", focusNewAcct: true });
     });
     root.querySelectorAll("[data-prov-cancel-acct]").forEach(b => b.onclick = () => {
       provAddAcctOpenSet.delete(b.dataset.provCancelAcct);
@@ -7184,8 +7864,7 @@ export const CLIENT_SCRIPT_PART = `
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && provEditModalPid) {
-      provEditModalPid = "";
-      provRender();
+      provCloseAccountPanel({ returnToSource: true });
       return;
     }
     if (e.key === "Escape" && provAddModalOpen) {

@@ -383,15 +383,15 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "get_git_review_summary",
-    "Read-only git status/diff/history review (workspace or worktree). Defaults to compact stats (include_diff=false) and excludes lock/minified/map/svg noise; pass include_diff=true (+ files) or recent_commits/commit_ref for details.",
+    "Git status/diff/history review (compact stats by default; pass include_diff=true + files for patch).",
     {
       workspace_dir: z.string().optional(),
-      worktree_path: z.string().optional().describe("Isolated worktree path (takes precedence)"),
-      include_diff: z.boolean().optional().default(false).describe("Include patch diff (default false)"),
-      files: z.array(z.string()).max(50).optional().describe("Filter diff to specific paths"),
-      exclude_noisy: z.boolean().optional().default(true).describe("Exclude lock/min/map/svg from diff"),
-      recent_commits: z.number().int().min(0).max(20).optional().default(0).describe("Show last N commits (--oneline)"),
-      commit_ref: z.string().optional().describe("Read-only git show for a commit/range (e.g. HEAD~1)"),
+      worktree_path: z.string().optional(),
+      include_diff: z.boolean().optional().default(false),
+      files: z.array(z.string()).max(50).optional(),
+      exclude_noisy: z.boolean().optional().default(true),
+      recent_commits: z.number().int().min(0).max(20).optional().default(0),
+      commit_ref: z.string().optional(),
       max_diff_chars: z.number().int().min(1000).max(80_000).optional().default(12_000),
     },
     READ_ONLY_ANNOTATIONS,
@@ -417,11 +417,11 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "project_bootstrap",
-    "One-shot workspace orientation: returns active workspace, git branch/status/recent commits, top-level entries, package.json scripts, and 60/40 head-tail summaries of HANDOFF.md & PLAN.md in a SINGLE call. Call this first instead of chaining 4-5 discovery calls.",
+    "One-shot workspace orientation: git branch/status/commits, top entries, scripts, HANDOFF/PLAN summary.",
     {
-      workspace_dir: z.string().optional().describe("Optional workspace path (defaults to active workspace)"),
-      include_plan: z.boolean().optional().default(true).describe("Include PLAN.md summary if present"),
-      max_doc_chars: z.number().int().min(400).max(8000).optional().default(1800).describe("Max chars per doc summary"),
+      workspace_dir: z.string().optional(),
+      include_plan: z.boolean().optional().default(true),
+      max_doc_chars: z.number().int().min(400).max(8000).optional().default(1800),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ workspace_dir, include_plan = true, max_doc_chars = 1800 }) => {

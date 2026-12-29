@@ -61,7 +61,8 @@ try {
   assert.equal(parseOpenCodeZenBilling({ availableMicroCents: 5000000000 }), null, "availableMicroCents must NOT substitute balanceMicroCents");
 
   // 4. Switch ON -> sends x-org-id, handles success & 401 without leaking token
-  defaultQuotaEngine.setChannelEnabled("opencode-zen", true);
+  defaultQuotaEngine.setChannelEnabled("opencode-zen", true, "zen-1");
+  defaultQuotaEngine.setChannelEnabled("opencode-zen", true, "zen-2");
   let seenHeaders = null;
   const onSnap = await fetchQuota(
     { id: "opencode-zen", name: "OpenCode Zen", adapter: "local_auto", baseUrl: "https://opencode.ai" },
@@ -85,7 +86,8 @@ try {
   );
   assert.equal(expiredSnap.unifiedRecord?.status, "login_expired");
   assert.equal(JSON.stringify(expiredSnap).includes("sk-zen-supersecret"), false, "token must never appear in snapshot/notes");
-  defaultQuotaEngine.setChannelEnabled("opencode-zen", false);
+  defaultQuotaEngine.setChannelEnabled("opencode-zen", false, "zen-1");
+  defaultQuotaEngine.setChannelEnabled("opencode-zen", false, "zen-2");
 
   // 5. UI must never contain the word "实验层"
   const uiBundle = `${BODY_HTML}\n${PROV_JS}\n${SET_JS}`;

@@ -230,7 +230,7 @@ try {
   assert.equal(JSON.stringify(disc).includes(FAKE_ENC_ENVELOPE), false);
 
   // 7. WorkBuddy intl ledger fetchQuota + dual-region alert titles
-  defaultQuotaEngine.setChannelEnabled("workbuddy-intl", true);
+  defaultQuotaEngine.setChannelEnabled("workbuddy-intl", true, "wb-intl-1");
   setAccountSecret("keychain:quota:wb-intl-1", "wb-intl-token-xyz");
   const intlSnap = await fetchQuota(
     { id: "workbuddy-intl", name: "WorkBuddy", region: "intl", adapter: "local_auto", baseUrl: "https://www.workbuddy.ai" },

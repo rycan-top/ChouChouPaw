@@ -5,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 
 import {
-  readZCodeLocalConfigAuth,
   readZCodeLocalLogQuota,
   parseZhipuPlanQuota,
   fetchQuota,
 } from "../src/cooperation/providers.js";
+import * as providersMod from "../src/cooperation/providers.js";
 import {
   PROVIDER_CHANNEL_META,
   legacySnapshotToUnifiedRecord,
@@ -20,50 +20,63 @@ function makeTempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "gc-zcode-test-"));
 }
 
-describe("ZCode local config auth & quota integration", () => {
-  it("reads ~/.zcode/v2/config.json on demand and auto-selects CN vs INTL endpoint", () => {
-    const homeCn = makeTempHome();
-    const homeIntl = makeTempHome();
+describe("ZCode local log quota & official key integration", () => {
+  it("removes readZCodeLocalConfigAuth and never makes direct HTTP calls even if config.json has a fake plaintext token", async () => {
+    assert.equal("readZCodeLocalConfigAuth" in providersMod, false, "readZCodeLocalConfigAuth must be removed");
+    const home = makeTempHome();
     try {
-      fs.mkdirSync(path.join(homeCn, ".zcode", "v2"), { recursive: true });
+      fs.mkdirSync(path.join(home, ".zcode", "v2", "logs"), { recursive: true });
       fs.writeFileSync(
-        path.join(homeCn, ".zcode", "v2", "config.json"),
+        path.join(home, ".zcode", "v2", "config.json"),
         JSON.stringify({
           baseUrl: "https://open.bigmodel.cn",
-          accessToken: "zcode-cn-test-token",
+          accessToken: "fake-expired-plaintext-token-should-be-ignored",
           email: "user@example.cn",
-          loginMethod: "email",
         }),
         "utf8"
       );
-      const cn = readZCodeLocalConfigAuth({ homeOverride: homeCn });
-      assert.equal(cn.found, true);
-      assert.equal(cn.hasToken, true);
-      assert.equal(cn.region, "cn");
-      assert.equal(cn.baseUrl, "https://open.bigmodel.cn");
-      assert.equal(cn.accountLabel, "user@example.cn");
-      assert.equal(cn.reason, "ok");
-
-      fs.mkdirSync(path.join(homeIntl, ".zcode", "v2"), { recursive: true });
+      const balancePayload = {
+        code: 0,
+        payload: {
+          code: 0,
+          data: {
+            server_time: 1798391926,
+            plans: [{ name: "ZCode Start Plan", status: "active" }],
+            balances: [
+              { show_name: "GLM-5.4", unit_type: "token", total_units: 3000000, used_units: 1500000, remaining_units: 1500000, period_end: 1798473599 },
+            ],
+          },
+        },
+      };
       fs.writeFileSync(
-        path.join(homeIntl, ".zcode", "v2", "config.json"),
-        JSON.stringify({
-          baseUrl: "https://api.z.ai",
-          token: "zcode-intl-test-token",
-          loginMethod: "wechat",
-        }),
+        path.join(home, ".zcode", "v2", "logs", "2026-12-28.log"),
+        `[2026-12-28 01:18:46.189] [info] [coding-plan-availability] billing/balance 请求完成 ${JSON.stringify(balancePayload)}\n`,
         "utf8"
       );
-      const intl = readZCodeLocalConfigAuth({ homeOverride: homeIntl });
-      assert.equal(intl.found, true);
-      assert.equal(intl.hasToken, true);
-      assert.equal(intl.region, "intl");
-      assert.equal(intl.baseUrl, "https://api.z.ai");
-      assert.equal(intl.accountLabel, "微信登录");
-      assert.equal(intl.loginMethod, "微信登录");
+      defaultQuotaEngine.setChannelEnabled("zcode", true, "zc-fake-tok");
+      let netCalls = 0;
+      try {
+        const snap = await fetchQuota(
+          { id: "zcode", name: "ZCode", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
+          { id: "zc-fake-tok", label: "主账号", authRef: "" },
+          async () => {
+            netCalls += 1;
+            throw new Error("must not call direct HTTP endpoint with config.json token");
+          },
+          undefined,
+          { homeOverride: home, force: true }
+        );
+        assert.equal(netCalls, 0, "Fake plaintext token in config.json must never trigger HTTP direct call");
+        assert.equal(snap.error, undefined);
+        assert.equal(snap.plan, "ZCode Start Plan");
+        assert.equal(snap.windows.length, 1);
+        assert.equal(snap.windows[0].label, "GLM-5.4");
+        assert.equal(snap.windows[0].usedPct, 50);
+      } finally {
+        defaultQuotaEngine.clearAccountChannelSwitch("zcode", "zc-fake-tok");
+      }
     } finally {
-      fs.rmSync(homeCn, { recursive: true, force: true });
-      fs.rmSync(homeIntl, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
@@ -97,8 +110,8 @@ describe("ZCode local config auth & quota integration", () => {
     assert.equal(PROVIDER_CHANNEL_META.zcode.toggleable, true);
     assert.equal(PROVIDER_CHANNEL_META.zcode.defaultEnabled, false);
 
-    const prevSwitch = defaultQuotaEngine.isChannelEnabled("zcode");
-    defaultQuotaEngine.setChannelEnabled("zcode", false);
+    const prevSwitch = defaultQuotaEngine.isChannelEnabled("zcode", "zc-main");
+    defaultQuotaEngine.setChannelEnabled("zcode", false, "zc-main");
     let fetchCalls = 0;
     try {
       const snap = await fetchQuota(
@@ -115,46 +128,29 @@ describe("ZCode local config auth & quota integration", () => {
       assert.equal(snap.status, "disabled");
       assert.equal(snap.errorCode, "channel_disabled");
     } finally {
-      defaultQuotaEngine.setChannelEnabled("zcode", prevSwitch);
+      defaultQuotaEngine.setChannelEnabled("zcode", prevSwitch, "zc-main");
     }
   });
 
-  it("degrades cleanly on encrypted credentials without fake numbers and keeps single-source status", () => {
-    const home = makeTempHome();
-    try {
-      fs.mkdirSync(path.join(home, ".zcode", "v2"), { recursive: true });
-      fs.writeFileSync(path.join(home, ".zcode", "v2", "credential-source"), "os\n", "utf8");
-      fs.writeFileSync(
-        path.join(home, ".zcode", "v2", "config.json"),
-        JSON.stringify({ accessToken: "enc:v1:ciphertext", baseUrl: "https://open.bigmodel.cn" }),
-        "utf8"
-      );
-      const auth = readZCodeLocalConfigAuth({ homeOverride: home });
-      assert.equal(auth.hasToken, false);
-      assert.equal(auth.encrypted, true);
-      assert.equal(auth.reason, "encrypted_local");
-
-      const rec = legacySnapshotToUnifiedRecord(
-        { id: "zcode", name: "ZCode", baseUrl: "https://open.bigmodel.cn" },
-        { id: "zc-main", label: "主账号", hasKey: false },
-        {
-          providerId: "zcode",
-          accountId: "zc-main",
-          source: "unofficial",
-          status: "channel_invalid",
-          errorCode: "channel_broken",
-          region: "cn",
-          windows: [{ label: "5 小时", usedPercent: 99 }],
-          note: "已检测到本机 ZCode 登录，但凭据受系统加密保护（不解密、不弹钥匙串）",
-        },
-        { channelEnabled: true }
-      );
-      assert.equal(rec.status, "channel_invalid");
-      assert.deepEqual(rec.windows, []);
-      assert.ok(rec.statusMessage.includes("加密"));
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
+  it("degrades cleanly when local logs are empty without fake numbers and keeps single-source status", () => {
+    const rec = legacySnapshotToUnifiedRecord(
+      { id: "zcode", name: "ZCode", baseUrl: "https://open.bigmodel.cn" },
+      { id: "zc-main", label: "主账号", hasKey: false },
+      {
+        providerId: "zcode",
+        accountId: "zc-main",
+        source: "unofficial",
+        status: "channel_invalid",
+        errorCode: "channel_broken",
+        region: "cn",
+        windows: [{ label: "5 小时", usedPercent: 99 }],
+        note: "已检测到本机 ZCode 登录，暂未在本地日志中读取到额度；请打开 ZCode 刷新一次，或配置官方 API Key。",
+      },
+      { channelEnabled: true }
+    );
+    assert.equal(rec.status, "channel_invalid");
+    assert.deepEqual(rec.windows, []);
+    assert.ok(rec.statusMessage.includes("本地日志"));
   });
 
   it("reads ZCode v2 local log billing/balance & MCP usage when credentials are OS-encrypted", async () => {
@@ -208,8 +204,8 @@ describe("ZCode local config auth & quota integration", () => {
       assert.equal(parsed.windows[2].label, "MCP");
       assert.equal(parsed.windows[2].usedPct, 12);
 
-      const prevEnabled = defaultQuotaEngine.isChannelEnabled("zcode");
-      defaultQuotaEngine.setChannelEnabled("zcode", true);
+      const prevEnabled = defaultQuotaEngine.isChannelEnabled("zcode", "zc-log");
+      defaultQuotaEngine.setChannelEnabled("zcode", true, "zc-log");
       try {
         const snap = await fetchQuota(
           { id: "zcode", name: "ZCode", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
@@ -224,7 +220,7 @@ describe("ZCode local config auth & quota integration", () => {
         assert.equal(snap.windows[0].usedPct, 100);
         assert.equal(snap.windows[0].usedPercent, 100);
       } finally {
-        defaultQuotaEngine.setChannelEnabled("zcode", prevEnabled);
+        defaultQuotaEngine.setChannelEnabled("zcode", prevEnabled, "zc-log");
       }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

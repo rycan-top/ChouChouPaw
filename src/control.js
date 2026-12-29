@@ -21,6 +21,19 @@ function clampInt(val, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+const VALID_BUDGET_TIERS = new Set(["saver", "balanced", "full"]);
+const VALID_HANDOFF_MODES = new Set(["remind", "auto", "off"]);
+
+function normalizeBudgetTier(raw, fallback = "saver") {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return VALID_BUDGET_TIERS.has(v) ? v : fallback;
+}
+
+function normalizeHandoffMode(raw, fallback = "remind") {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return VALID_HANDOFF_MODES.has(v) ? v : fallback;
+}
+
 /**
  * Read current local pause/emergency-stop control state and custom MCP server name.
  */
@@ -30,6 +43,9 @@ export function getControlState(overridePath) {
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     const savedName = typeof raw?.serverName === "string" ? sanitizeServerName(raw.serverName) : "";
+    const quotaSaverEnabled = raw?.quotaSaverEnabled !== undefined ? Boolean(raw.quotaSaverEnabled) : true;
+    const budgetTier = normalizeBudgetTier(raw?.budgetTier, "saver");
+    const handoffMode = normalizeHandoffMode(raw?.handoffMode, "remind");
     return {
       paused: Boolean(raw?.paused),
       reason: typeof raw?.reason === "string" ? raw.reason : "",
@@ -40,6 +56,12 @@ export function getControlState(overridePath) {
       longSessionRemindEnabled: false,
       longSessionTurnThreshold: clampInt(raw?.longSessionTurnThreshold, 5, 200, 20),
       longSessionCharThreshold: clampInt(raw?.longSessionCharThreshold, 20_000, 500_000, 70_000),
+      quotaSaverEnabled,
+      budgetTier,
+      effectiveBudgetTier: quotaSaverEnabled ? budgetTier : "full",
+      handoffMode,
+      contextWeightCharThreshold: clampInt(raw?.contextWeightCharThreshold, 15_000, 500_000, 50_000),
+      contextWeightCallThreshold: clampInt(raw?.contextWeightCallThreshold, 5, 200, 15),
       transportTraceEnabled: typeof raw?.transportTraceEnabled === "boolean" ? raw.transportTraceEnabled : null,
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
@@ -55,11 +77,23 @@ export function getControlState(overridePath) {
       longSessionRemindEnabled: false,
       longSessionTurnThreshold: 20,
       longSessionCharThreshold: 70_000,
+      quotaSaverEnabled: true,
+      budgetTier: "saver",
+      effectiveBudgetTier: "saver",
+      handoffMode: "remind",
+      contextWeightCharThreshold: 50_000,
+      contextWeightCallThreshold: 15,
       transportTraceEnabled: null,
       updatedAt: null,
       statePath: filePath,
     };
   }
+}
+
+export function getEffectiveBudgetTier(overridePath) {
+  const envTier = String(process.env.MAC_MCP_BUDGET_TIER || "").trim().toLowerCase();
+  if (VALID_BUDGET_TIERS.has(envTier)) return envTier;
+  return getControlState(overridePath).effectiveBudgetTier;
 }
 
 export function getEffectiveServerName(overridePath) {
@@ -74,6 +108,25 @@ function writeControlStateAtomic(filePath, next) {
   fs.renameSync(tmpPath, filePath);
 }
 
+function basePersistedState(prev) {
+  return {
+    paused: Boolean(prev.paused),
+    reason: prev.reason || "",
+    serverName: prev.serverName || "",
+    replyNotifyEnabled: prev.replyNotifyEnabled,
+    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
+    longSessionRemindEnabled: prev.longSessionRemindEnabled,
+    longSessionTurnThreshold: prev.longSessionTurnThreshold,
+    longSessionCharThreshold: prev.longSessionCharThreshold,
+    quotaSaverEnabled: prev.quotaSaverEnabled !== undefined ? Boolean(prev.quotaSaverEnabled) : true,
+    budgetTier: normalizeBudgetTier(prev.budgetTier, "saver"),
+    handoffMode: normalizeHandoffMode(prev.handoffMode, "remind"),
+    contextWeightCharThreshold: clampInt(prev.contextWeightCharThreshold, 15_000, 500_000, 50_000),
+    contextWeightCallThreshold: clampInt(prev.contextWeightCallThreshold, 5, 200, 15),
+    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
+  };
+}
+
 /**
  * Update local pause/emergency-stop control state atomically.
  */
@@ -81,15 +134,9 @@ export function setControlPaused(paused, reason = "", overridePath) {
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
+    ...basePersistedState(prev),
     paused: Boolean(paused),
     reason: String(reason || "").trim(),
-    serverName: prev.serverName || "",
-    replyNotifyEnabled: prev.replyNotifyEnabled,
-    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
-    longSessionRemindEnabled: prev.longSessionRemindEnabled,
-    longSessionTurnThreshold: prev.longSessionTurnThreshold,
-    longSessionCharThreshold: prev.longSessionCharThreshold,
-    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -103,15 +150,8 @@ export function setControlServerName(serverName = "", overridePath) {
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
-    paused: Boolean(prev.paused),
-    reason: prev.reason || "",
+    ...basePersistedState(prev),
     serverName: sanitizeServerName(serverName),
-    replyNotifyEnabled: prev.replyNotifyEnabled,
-    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
-    longSessionRemindEnabled: prev.longSessionRemindEnabled,
-    longSessionTurnThreshold: prev.longSessionTurnThreshold,
-    longSessionCharThreshold: prev.longSessionCharThreshold,
-    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -125,14 +165,7 @@ export function setControlTransportTrace(enabled, overridePath) {
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
-    paused: Boolean(prev.paused),
-    reason: prev.reason || "",
-    serverName: prev.serverName || "",
-    replyNotifyEnabled: prev.replyNotifyEnabled,
-    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
-    longSessionRemindEnabled: prev.longSessionRemindEnabled,
-    longSessionTurnThreshold: prev.longSessionTurnThreshold,
-    longSessionCharThreshold: prev.longSessionCharThreshold,
+    ...basePersistedState(prev),
     transportTraceEnabled: Boolean(enabled),
     updatedAt: new Date().toISOString(),
   };
@@ -153,9 +186,7 @@ export function setControlReplyNotify({
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
-    paused: Boolean(prev.paused),
-    reason: prev.reason || "",
-    serverName: prev.serverName || "",
+    ...basePersistedState(prev),
     replyNotifyEnabled: enabled !== undefined ? Boolean(enabled) : prev.replyNotifyEnabled,
     replyNotifySkipFrontmost: skipFrontmost !== undefined ? Boolean(skipFrontmost) : prev.replyNotifySkipFrontmost,
     longSessionRemindEnabled:
@@ -168,7 +199,35 @@ export function setControlReplyNotify({
       longSessionCharThreshold !== undefined
         ? clampInt(longSessionCharThreshold, 20_000, 500_000, prev.longSessionCharThreshold)
         : prev.longSessionCharThreshold,
-    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  writeControlStateAtomic(filePath, next);
+  return getControlState(overridePath);
+}
+
+/**
+ * Persist quota-saver mode, response budget tier, and server-side context-weight handoff settings.
+ */
+export function setControlQuotaSaver({
+  quotaSaverEnabled,
+  budgetTier,
+  handoffMode,
+  contextWeightCharThreshold,
+  contextWeightCallThreshold,
+} = {}, overridePath) {
+  const prev = getControlState(overridePath);
+  const filePath = prev.statePath;
+  const next = {
+    ...basePersistedState(prev),
+    ...(quotaSaverEnabled !== undefined ? { quotaSaverEnabled: Boolean(quotaSaverEnabled) } : {}),
+    ...(budgetTier !== undefined ? { budgetTier: normalizeBudgetTier(budgetTier, prev.budgetTier) } : {}),
+    ...(handoffMode !== undefined ? { handoffMode: normalizeHandoffMode(handoffMode, prev.handoffMode) } : {}),
+    ...(contextWeightCharThreshold !== undefined
+      ? { contextWeightCharThreshold: clampInt(contextWeightCharThreshold, 15_000, 500_000, prev.contextWeightCharThreshold) }
+      : {}),
+    ...(contextWeightCallThreshold !== undefined
+      ? { contextWeightCallThreshold: clampInt(contextWeightCallThreshold, 5, 200, prev.contextWeightCallThreshold) }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);

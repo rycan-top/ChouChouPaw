@@ -102,6 +102,7 @@
   const CORE_TABS = [
     { key: "hot", label: "今日精华" },
     { key: "official", label: "大厂动态" },
+    { key: "freebies", label: "羊毛精选" },
   ];
   const EXTRA_TABS = [
     { key: "github", label: "GitHub" },
@@ -125,6 +126,13 @@
       ["all", "全部大厂"],
       ["antigravity,gemini_app,gemini_api,google_blog,openai,anthropic,xai,meta,mistral,global_labs,hf_blog,ecosystem", "国外模型", "Google / OpenAI / Claude / Grok 等"],
       ["deepseek,glm,minimax,kimi,seed,qwen,cn_models", "国产模型", "重点关注 GLM / DeepSeek / MiniMax / Kimi / Seed 豆包"],
+    ],
+    freebies: [
+      ["all", "全部羊毛"],
+      ["api_quota", "AI / API 额度"],
+      ["vps_cloud", "VPS / 云主机"],
+      ["ai_tool", "AI 工具 / IDE"],
+      ["official_promo", "官方活动"],
     ],
     github: [
       ["all", "全部开源"],
@@ -669,9 +677,41 @@
     );
   }
 
+  function fmtExpiryCountdown(isoStr) {
+    if (!isoStr) return null;
+    const ts = Date.parse(isoStr);
+    if (!Number.isFinite(ts)) return null;
+    const diffMs = ts - Date.now();
+    if (diffMs <= 0) return { text: "已过期", tone: "bad" };
+    const diffHr = diffMs / 3600_000;
+    if (diffHr <= 48) {
+      return { text: "剩 " + Math.max(1, Math.ceil(diffHr)) + " 小时", tone: "warn" };
+    }
+    return { text: "剩 " + Math.ceil(diffHr / 24) + " 天", tone: "ok" };
+  }
+
   function buildMetricsChips(item) {
     const m = item.metrics || {};
     const chips = [];
+    if (item.tab_group === "freebies") {
+      if (item.quota_text) {
+        chips.push('<span class="news-metric-chip accent">' + esc(item.quota_text) + "</span>");
+      }
+      const cd = fmtExpiryCountdown(item.expires_at);
+      if (cd) {
+        chips.push('<span class="news-metric-chip ' + cd.tone + '" title="截止时间：' + esc(item.expires_at) + '">' + esc(cd.text) + "</span>");
+      }
+      if (item.gate_text) {
+        chips.push('<span class="news-metric-chip">' + esc(item.gate_text) + "</span>");
+      }
+      if (item.quality_tier === "official") {
+        chips.push('<span class="news-metric-chip ok">官方</span>');
+      } else if (item.quality_tier === "verified") {
+        chips.push('<span class="news-metric-chip ok">已实测</span>');
+      } else if (item.quality_tier === "unverified") {
+        chips.push('<span class="news-metric-chip">未验证</span>');
+      }
+    }
     if (item.version) {
       chips.push('<span class="news-metric-chip accent">' + esc(item.version) + "</span>");
     }
@@ -757,8 +797,12 @@
       ? '<button class="btn xs news-icon-act" type="button" data-copy-clone="' + esc(item.url) + '" title="复制只读克隆命令">Clone</button>'
       : "";
 
+    const riskNoteHtml = item.tab_group === "freebies" && item.risk_note
+      ? '<div class="news-freebie-risk">⚠ ' + esc(item.risk_note) + "</div>"
+      : "";
+
     const tabTagForKept = activeTab === "kept"
-      ? '<span class="tag-quiet">' + esc({ hot: "AI 热点", official: "官网", github: "GitHub", forum: "论坛" }[item.tab_group] || item.tab_group) + "</span>"
+      ? '<span class="tag-quiet">' + esc({ hot: "AI 热点", official: "官网", freebies: "羊毛精选", github: "GitHub", forum: "论坛" }[item.tab_group] || item.tab_group) + "</span>"
       : "";
 
     return (
@@ -776,6 +820,7 @@
           (clockStr ? '<span class="news-time" title="' + esc(item.published_at || "") + '">' + esc(clockStr) + "</span>" : "") +
         "</div>" +
         bodySummaryHtml +
+        riskNoteHtml +
         '<div class="news-card-foot">' +
           '<div class="news-meta-left">' +
             '<span class="news-source-pill ' + kindClass + '" title="' + esc(viaTitle) + '">' +
@@ -872,7 +917,9 @@
     if (!Array.isArray(days) || !days.length) {
       const emptyMsg = activeTab === "kept"
         ? "暂无已保留的讯息，在任意资讯卡片点击「☆ 保留」即可永久归档"
-        : (onlyUnread ? "当前分类下所有讯息都已读完" : "暂无匹配的资讯内容");
+        : (activeTab === "freebies"
+          ? (onlyUnread ? "羊毛精选下暂无未读条目" : "当前暂无有效羊毛精选（过期条目已自动下架）")
+          : (onlyUnread ? "当前分类下所有讯息都已读完" : "暂无匹配的资讯内容"));
       return '<div class="empty" style="padding:20px;">' + esc(emptyMsg) + "</div>";
     }
 
@@ -1306,7 +1353,7 @@
       } else {
         updateTopTabDot();
       }
-      if (force) toast(extraSourcesEnabled ? "已刷新今日精华、大厂动态、GitHub 与论坛" : "已刷新今日精华与大厂动态");
+      if (force) toast(extraSourcesEnabled ? "已刷新今日精华、大厂动态、羊毛精选、GitHub 与论坛" : "已刷新今日精华、大厂动态与羊毛精选");
     } catch (err) {
       if (mySeq !== newsFetchSeq) return;
       if (!silent) toast("刷新资讯失败：" + (err?.message || "网络异常"));

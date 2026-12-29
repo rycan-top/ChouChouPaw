@@ -11,7 +11,7 @@ import {
 } from "../db.js";
 import { distillAndPersistLog } from "../../harness.js";
 import { appendAuditLog, emitToolEvent, getRecentToolEvents } from "../../audit.js";
-import { getControlState, setControlPaused, setControlServerName, setControlReplyNotify } from "../../control.js";
+import { getControlState, setControlPaused, setControlServerName, setControlReplyNotify, setControlQuotaSaver } from "../../control.js";
 import { getMcpToolCatalog } from "../../server.js";
 import { readCurrentToolProfile } from "../../tool_profile.js";
 import { interruptActiveShells, runShellCommand } from "../../tools/shell.js";
@@ -615,6 +615,20 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           longSessionRemindEnabled: body.long_session_remind_enabled ?? body.longSessionRemindEnabled,
           longSessionTurnThreshold: body.long_session_turn_threshold ?? body.longSessionTurnThreshold,
           longSessionCharThreshold: body.long_session_char_threshold ?? body.longSessionCharThreshold,
+        });
+        ctx.broadcastSse("control_state", { control, interrupted: 0 });
+        sendJson(res, 200, { ok: true, control });
+        return true;
+      }
+
+      if (pathname === "/api/cooperation/control/quota-saver" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const control = setControlQuotaSaver({
+          quotaSaverEnabled: body.quota_saver_enabled ?? body.quotaSaverEnabled,
+          budgetTier: body.budget_tier ?? body.budgetTier,
+          handoffMode: body.handoff_mode ?? body.handoffMode,
+          contextWeightCharThreshold: body.context_weight_char_threshold ?? body.contextWeightCharThreshold,
+          contextWeightCallThreshold: body.context_weight_call_threshold ?? body.contextWeightCallThreshold,
         });
         ctx.broadcastSse("control_state", { control, interrupted: 0 });
         sendJson(res, 200, { ok: true, control });

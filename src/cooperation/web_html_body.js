@@ -61,6 +61,18 @@ export function renderCooperationBody() {
   </div>
 </div>
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
+<div id="contextWeightHandoffBanner" class="home-update-banner" style="display:none;" role="status" aria-live="polite">
+  <div class="home-update-left">
+    <span class="update-blue-dot" aria-hidden="true"></span>
+    <span id="contextWeightBannerText">近期 MCP 上下文较重，建议结构化交接新开会话以省额度</span>
+  </div>
+  <div class="home-update-actions">
+    <button id="btnCtxWeightHandoffNow" class="btn xs primary" type="button">现在交接</button>
+    <button id="btnCtxWeightSnooze" class="btn xs" type="button" title="延后 10 次 MCP 调用再提醒">继续(+10次)</button>
+    <button id="btnCtxWeightDismiss" class="btn xs ghost" type="button" title="本会话不再提醒">不再提醒</button>
+    <button id="btnCtxWeightCancelAuto" class="btn xs danger" type="button" style="display:none;">取消并回滚</button>
+  </div>
+</div>
 </div>
 
 <main>
@@ -191,6 +203,10 @@ export function renderCooperationBody() {
               <span id="btnQueueVoiceLabel" class="voice-mic-lbl">语音</span>
             </button>
             <input id="queueImageFileInput" type="file" multiple style="display:none;" />
+            <label class="btn xs" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;" title="勾选后提示 Gemini 直接回答，不调用 MCP 工具（纯聊天省额度）">
+              <input id="chkQueueSkipMcp" type="checkbox" style="margin:0;width:12px;height:12px;" />
+              <span>不带 MCP</span>
+            </label>
             <span id="queueImageCountHint" class="card-meta" style="display:none;"></span>
           </div>
           <div class="unified-composer-footer-right">
@@ -453,10 +469,6 @@ flowchart LR
                 <span class="mcp-row-title">实时调用记录</span>
                 <span class="mcp-row-sub">展开查看近 5 分钟的 MCP 工具执行轨迹与耗时</span>
               </div>
-              <span class="mcp-readonly-status" aria-live="polite">
-                <span id="hudStatusDot" class="hud-dot"></span>
-                <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
-              </span>
             </div>
             <span class="mcp-run-head-right">
               <span id="mcpToolsCountMeta" class="mcp-row-value">近 5 分钟 · 0 条</span>
@@ -465,7 +477,13 @@ flowchart LR
             </span>
           </summary>
           <div class="settings-advanced-body mcp-fold-inner">
-            <div class="card-meta" style="margin-bottom:4px;">想知道 AI 刚刚在这台电脑上做了什么、是谁调用的，看这里的实时记录。</div>
+            <div class="mcp-fold-status-bar">
+              <span class="mcp-readonly-status" aria-live="polite">
+                <span id="hudStatusDot" class="hud-dot"></span>
+                <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
+              </span>
+              <span class="card-meta">想知道 AI 刚刚在这台电脑上做了什么、是谁调用的，看这里的实时记录。</span>
+            </div>
             <div id="hudDrawerTools" class="mcp-tools-list"></div>
           </div>
         </details>
@@ -1185,6 +1203,69 @@ flowchart LR
             </div>
           </div>
         </div>
+
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+          <span>MCP 省额度与长会话交接</span>
+          <span id="quotaSaverStateBadge" class="tag-quiet">省额度 · 提醒交接</span>
+        </div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">省额度模式（默认开启）</div>
+              <div class="settings-row-desc">收紧工具返回上限、启用重复读存根并引导通用问题不调 MCP；关闭后恢复完整返回上限。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="省额度模式">
+                <input id="chkQuotaSaverEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row" id="settingsBudgetTierRow">
+            <div class="settings-row-info">
+              <div class="settings-row-label">工具返回上限档位</div>
+              <div class="settings-row-desc">省额度（批 6k / 读 6–10k）、均衡（批 9k / 读 8–14k）、完整（批 14–20k）；超限均给出续读路径。</div>
+            </div>
+            <div class="settings-row-actions">
+              <div class="style-seg" role="group" aria-label="工具返回上限档位">
+                <button type="button" class="style-seg-btn active" data-budget-tier="saver">省额度</button>
+                <button type="button" class="style-seg-btn" data-budget-tier="balanced">均衡</button>
+                <button type="button" class="style-seg-btn" data-budget-tier="full">完整</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">长会话上下文交接模式</div>
+              <div class="settings-row-desc">按服务端 MCP 累计返回字符量/调用次数触发（纯聊天不调 MCP 不触发）；总结保存成功后才清零计数，可取消回滚。</div>
+            </div>
+            <div class="settings-row-actions">
+              <div class="style-seg" role="group" aria-label="长会话交接模式">
+                <button type="button" class="style-seg-btn" data-handoff-mode="auto" title="下一条消息发出时自动拦截，先结构化总结并新开会话续接（可取消）">自动交接</button>
+                <button type="button" class="style-seg-btn active" data-handoff-mode="remind" title="达到上下文重量阈值后弹出横幅，由你选择继续或现在交接">提醒我选</button>
+                <button type="button" class="style-seg-btn" data-handoff-mode="off" title="仅保留手动 /handoff 或「续接」按钮">关闭</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-row" id="settingsCtxWeightThresholdRow">
+            <div class="settings-row-info">
+              <div class="settings-row-label">服务端上下文重量触发阈值</div>
+              <div class="settings-row-desc">近 30 分钟单客户端累计返回字符或顶层 MCP 调用次数达到任一阈值即触发（多会话并行按时间窗近似）。</div>
+            </div>
+            <div class="settings-row-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+              <label class="settings-inline-num" title="累计 MCP 返回字符阈值（千字）">
+                <span>返回 ≥</span>
+                <input id="inpCtxWeightCharsK" class="quota-alert-pct-input" type="number" min="15" max="500" step="5" value="50" aria-label="累计返回字符阈值（千字）" />
+                <span>k字</span>
+              </label>
+              <label class="settings-inline-num" title="顶层 MCP 调用次数阈值">
+                <span>或调用 ≥</span>
+                <input id="inpCtxWeightCalls" class="quota-alert-pct-input" type="number" min="5" max="200" step="1" value="15" aria-label="顶层调用次数阈值" />
+                <span>次</span>
+              </label>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 5: BACKUP & DATA -->
@@ -1270,6 +1351,7 @@ flowchart LR
               <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
                 <span>应用更新</span>
                 <span id="settingsUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span>
+                <span id="settingsUpdateStateTag" class="tag-quiet" style="display:none;font-size:11px;font-weight:500;">已是最新版本</span>
               </div>
               <div class="settings-row-desc">热更新默认自动静默完成；发现新版安装包时自动亮灯提醒，点击即可原地更新。</div>
             </div>
@@ -1579,6 +1661,20 @@ flowchart LR
       </div>
       <input id="auditModalFilter" class="audit-modal-filter" type="search" placeholder="按工具名 / 路径 / RPC 方法过滤…" />
     </div>
+    <div id="auditModalWindowBar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 0 4px;">
+      <div class="style-seg" role="group" aria-label="统计时间窗口">
+        <button type="button" class="style-seg-btn" data-audit-win="5h">5h</button>
+        <button type="button" class="style-seg-btn active" data-audit-win="24h">24h</button>
+        <button type="button" class="style-seg-btn" data-audit-win="7d">7d</button>
+        <button type="button" class="style-seg-btn" data-audit-win="all">全部</button>
+      </div>
+      <div class="style-seg" role="group" aria-label="状态分类筛选">
+        <button type="button" class="style-seg-btn active" data-audit-outcome="">全部分类</button>
+        <button type="button" class="style-seg-btn" data-audit-outcome="error">失败</button>
+        <button type="button" class="style-seg-btn" data-audit-outcome="blocked">拦截</button>
+        <button type="button" class="style-seg-btn" data-audit-outcome="pending_approval">待确认</button>
+      </div>
+    </div>
     <div id="auditModalTraceBar" class="audit-modal-trace-bar" style="display:none;">
       <div class="audit-modal-trace-info">
         <div class="audit-modal-trace-head">
@@ -1784,7 +1880,7 @@ flowchart LR
         <h3 id="toolCatalogDrawerTitle" class="tool-drawer-title">工具与能力</h3>
         <span id="toolInspectorSubtitle" class="tool-inspector-sub">本机 MCP 内置能力目录</span>
       </div>
-      <button type="button" id="btnCloseToolCatalogDrawer" class="tool-drawer-close" aria-label="关闭检查器" title="关闭 (Esc)">×</button>
+      <button type="button" id="btnCloseToolCatalogDrawer" class="tool-drawer-close" aria-label="关闭弹窗" title="关闭 (Esc)">×</button>
     </div>
 
     <!-- 数字层级结构条：总数构成 + 远程核心门面说明 -->

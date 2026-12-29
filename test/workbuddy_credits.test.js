@@ -105,8 +105,9 @@ try {
   assert.equal(JSON.stringify(expiredRes).includes(FAKE_TOKEN), false);
 
   // 5. fetchQuota default OFF (opt-in) -> enable -> without token gives honest note, no fake credits
-  assert.equal(defaultQuotaEngine.isChannelEnabled("workbuddy"), false, "WorkBuddy unofficial channel must default to OFF");
-  defaultQuotaEngine.setChannelEnabled("workbuddy", true);
+  assert.equal(defaultQuotaEngine.isChannelEnabled("workbuddy", "wb-no-tok"), false, "WorkBuddy unofficial channel must default to OFF");
+  defaultQuotaEngine.setChannelEnabled("workbuddy", true, "wb-no-tok");
+  defaultQuotaEngine.setChannelEnabled("workbuddy", true, "wb-tok");
   const noTokSnap = await fetchQuota(
     { id: "workbuddy", name: "WorkBuddy AI", adapter: "manual", baseUrl: "" },
     { id: "wb-no-tok", label: "rycan.top@gmail.com", plan: "", authRef: "keychain:quota:wb-no-tok" },

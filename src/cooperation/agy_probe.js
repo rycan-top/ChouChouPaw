@@ -602,23 +602,68 @@ async function execAgyCli(bin, args, opts) {
   return execFileAsync(cmd, argv, opts);
 }
 
-async function fetchQuotaFromOfficialAgyCli(timeoutMs = 8000) {
-  const bin = locateAgyBinary();
-  if (!bin) return null;
+export const AGY_INSTALL_URL = "https://antigravity.google/";
+
+function classifyAgyCliFailure(errOrText = "") {
+  const txt = String(errOrText || "").toLowerCase();
+  if (/not\s+logged\s+in|unauthenticated|login\s+required|sign\s*in|auth.*required|no\s+active\s+account|please\s+login|credentials?\s+not\s+found/.test(txt)) {
+    return "not_logged_in";
+  }
+  return "error";
+}
+
+function formatLocalHmForAgy(isoOrMs) {
+  const ms = typeof isoOrMs === "number" ? isoOrMs : Date.parse(String(isoOrMs || ""));
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function formatAgyProbeStatusMessage(state, { lastUpdatedAt = "" } = {}) {
+  if (state === "not_installed") {
+    return "未检测到 Antigravity（agy），安装并登录后自动显示额度";
+  }
+  if (state === "not_logged_in") {
+    return "agy 未登录，打开 Antigravity 登录一次";
+  }
+  if (state === "error") {
+    const hm = formatLocalHmForAgy(lastUpdatedAt);
+    return hm ? `上次更新 ${hm}，暂时取不到` : "暂时取不到 Antigravity 额度，稍后自动重试";
+  }
+  return "";
+}
+
+async function fetchQuotaFromOfficialAgyCliDetailed(timeoutMs = 8000, { locateBin = locateAgyBinary, execCli = execAgyCli } = {}) {
+  const bin = locateBin();
+  if (!bin) return { ok: false, state: "not_installed", snap: null, reason: "binary_missing" };
   try {
-    const { stdout } = await execAgyCli(bin, ["-p", "/usage", "--output-format", "json"], {
+    const { stdout, stderr } = await execCli(bin, ["-p", "/usage", "--output-format", "json"], {
       timeout: timeoutMs,
       maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
     });
     const raw = String(stdout || "").trim();
     const braceIdx = raw.indexOf("{");
-    if (braceIdx === -1) return null;
+    if (braceIdx === -1) {
+      const state = classifyAgyCliFailure(`${raw}\n${stderr || ""}`);
+      return { ok: false, state, snap: null, reason: state === "not_logged_in" ? "cli_not_logged_in" : "cli_invalid_output" };
+    }
     const parsed = JSON.parse(raw.slice(braceIdx));
-    return parseAgyUsageJsonPayload(parsed);
-  } catch {
-    return null;
+    const snap = parseAgyUsageJsonPayload(parsed);
+    if (snap) return { ok: true, state: "ok", snap };
+    return { ok: false, state: "not_logged_in", snap: null, reason: "empty_usage_payload" };
+  } catch (err) {
+    const combined = `${err?.stderr || ""}\n${err?.stdout || ""}\n${err?.message || ""}`;
+    const state = err?.code === "ENOENT" ? "not_installed" : classifyAgyCliFailure(combined);
+    return { ok: false, state, snap: null, reason: String(err?.code || err?.message || "cli_error").slice(0, 80) };
   }
+}
+
+async function fetchQuotaFromOfficialAgyCli(timeoutMs = 8000) {
+  const res = await fetchQuotaFromOfficialAgyCliDetailed(timeoutMs);
+  return res.ok ? res.snap : null;
 }
 
 function buildCardWindows(poolSnap, { hideWakeup = false } = {}) {
@@ -869,17 +914,34 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
  * Probe Antigravity live quota natively without any external CLI dependency.
  * Returns `{ rawData, source, fetchedAt }` or `null` if Antigravity isn't running/available.
  */
-export async function probeAntigravityNativeTelemetry() {
-  if (process.env.MAC_MCP_DISABLE_NATIVE_AGY_PROBE === "1") {
-    return null;
+export async function probeAntigravityNativeTelemetryWithStatus({
+  discoverEndpoints = discoverAntigravityDaemonEndpoints,
+  postRpc = postLocalLsRpc,
+  locateBin = locateAgyBinary,
+  execCli = execAgyCli,
+  env = process.env,
+} = {}) {
+  if (env?.MAC_MCP_DISABLE_NATIVE_AGY_PROBE === "1") {
+    return {
+      ok: false,
+      result: null,
+      agy_status: {
+        state: "error",
+        message: formatAgyProbeStatusMessage("error"),
+        reason: "probe_disabled",
+      },
+    };
   }
 
   // 1. Direct loopback Language Server RPC (fastest & zero-overhead)
-  const endpoints = discoverAntigravityDaemonEndpoints();
+  const endpoints = discoverEndpoints();
+  let rpcAttempted = false;
+  let rpcSawUnauthed = false;
   for (const ep of endpoints) {
+    rpcAttempted = true;
     const [usResp, sumResp] = await Promise.all([
-      postLocalLsRpc(ep, USER_STATUS_RPC_PATH, 4500),
-      postLocalLsRpc(ep, QUOTA_SUMMARY_RPC_PATH, 4500),
+      postRpc(ep, USER_STATUS_RPC_PATH, 4500),
+      postRpc(ep, QUOTA_SUMMARY_RPC_PATH, 4500),
     ]);
     const userStatus = usResp && typeof usResp.userStatus === "object" ? usResp.userStatus : null;
     if (userStatus || sumResp) {
@@ -889,23 +951,54 @@ export async function probeAntigravityNativeTelemetry() {
       });
       if (snap) {
         return {
-          rawData: buildRawTelemetryFromSnap(snap, "local_ls_rpc"),
-          source: "native_agy_ls_rpc",
-          fetchedAt: new Date().toISOString(),
+          ok: true,
+          result: {
+            rawData: buildRawTelemetryFromSnap(snap, "local_ls_rpc"),
+            source: "native_agy_ls_rpc",
+            fetchedAt: new Date().toISOString(),
+          },
+          agy_status: { state: "ok", message: "" },
         };
+      }
+      if (userStatus && !userStatus.email && !(userStatus.cascadeModelConfigData?.clientModelConfigs || []).length) {
+        rpcSawUnauthed = true;
       }
     }
   }
 
   // 2. Fallback: official `agy -p "/usage" --output-format json` CLI
-  const cliSnap = await fetchQuotaFromOfficialAgyCli();
-  if (cliSnap) {
+  const cliRes = await fetchQuotaFromOfficialAgyCliDetailed(8000, { locateBin, execCli });
+  if (cliRes.ok && cliRes.snap) {
     return {
-      rawData: buildRawTelemetryFromSnap(cliSnap, "official_agy_cli_json"),
-      source: "native_agy_cli",
-      fetchedAt: new Date().toISOString(),
+      ok: true,
+      result: {
+        rawData: buildRawTelemetryFromSnap(cliRes.snap, "official_agy_cli_json"),
+        source: "native_agy_cli",
+        fetchedAt: new Date().toISOString(),
+      },
+      agy_status: { state: "ok", message: "" },
     };
   }
 
-  return null;
+  let finalState = cliRes.state || "not_installed";
+  if (finalState === "not_installed" && rpcAttempted) {
+    finalState = rpcSawUnauthed ? "not_logged_in" : "error";
+  } else if (finalState === "error" && rpcSawUnauthed) {
+    finalState = "not_logged_in";
+  }
+  return {
+    ok: false,
+    result: null,
+    agy_status: {
+      state: finalState,
+      message: formatAgyProbeStatusMessage(finalState),
+      ...(finalState === "not_installed" ? { install_url: AGY_INSTALL_URL } : {}),
+      reason: cliRes.reason || (rpcAttempted ? "ls_rpc_failed" : "not_installed"),
+    },
+  };
+}
+
+export async function probeAntigravityNativeTelemetry() {
+  const probe = await probeAntigravityNativeTelemetryWithStatus();
+  return probe.ok ? probe.result : null;
 }

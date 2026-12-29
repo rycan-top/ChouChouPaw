@@ -87,7 +87,7 @@ export function formatLoginExpiredCopy(toolName = "原工具") {
 
 export const CHANNEL_SWITCHES_SETTING_KEY = "quota_channel_switches_v1";
 export const DEFAULT_MIN_REFRESH_INTERVAL_MS = 120_000;
-export const DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS = 300_000;
+export const DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS = 360_000;
 export const WAKE_MIN_REFRESH_INTERVAL_MS = 60_000;
 export const UNOFFICIAL_WAKE_MIN_INTERVAL_MS = 90_000;
 export const MAX_RATE_LIMIT_BACKOFF_MS = 60 * 60 * 1000; // 1 hour
@@ -149,6 +149,7 @@ export const PROVIDER_CHANNEL_META = Object.freeze({
   "factory-droid": { name: "Factory Droid", source: "official", defaultEnabled: true, toggleable: false, toolName: "Factory Droid" },
   "bailian-plan": { name: "阿里云百炼", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼 CLI" },
   "bailian-intl": { name: "阿里云百炼（国际站）", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼国际站" },
+  "bailian-api": { name: "阿里云百炼 按量 API", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "百炼 CLI" },
   supergrok: { name: "SuperGrok", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Grok" },
   xai: { name: "xAI API", source: "official", defaultEnabled: true, toggleable: false, toolName: "xAI Console" },
   "opencode-zen": { name: "OpenCode Zen", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "OpenCode" },
@@ -298,10 +299,68 @@ export function normalizeQuotaPackages(rawPackages) {
   return out.length ? out : null;
 }
 
+export function normalizeFreeTier(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const rawModels = Array.isArray(raw.models) ? raw.models : [];
+  const models = [];
+  for (const item of rawModels.slice(0, 200)) {
+    if (!item || typeof item !== "object") continue;
+    const model = String(item.model || "").trim().slice(0, 120);
+    if (!model) continue;
+    const remaining = Number(item.remaining);
+    const total = item.total !== null && item.total !== undefined && Number.isFinite(Number(item.total)) && Number(item.total) >= 0
+      ? Number(item.total)
+      : null;
+    const used = item.used !== null && item.used !== undefined && Number.isFinite(Number(item.used)) && Number(item.used) >= 0
+      ? Number(item.used)
+      : null;
+    models.push({
+      model,
+      remaining: Number.isFinite(remaining) && remaining >= 0 ? remaining : 0,
+      total,
+      used,
+      expiresAt: item.expiresAt ? String(item.expiresAt).slice(0, 64) : null,
+      active: Boolean(item.active),
+      expired: Boolean(item.expired),
+      exhausted: Boolean(item.exhausted),
+    });
+  }
+  const totalModels = Number.isFinite(Number(raw.totalModels)) ? Math.max(0, Math.round(Number(raw.totalModels))) : models.length;
+  if (totalModels === 0 && models.length === 0) return null;
+  const activeModels = Number.isFinite(Number(raw.activeModels))
+    ? Math.max(0, Math.round(Number(raw.activeModels)))
+    : models.filter((m) => m.active).length;
+  const exhaustedModels = Number.isFinite(Number(raw.exhaustedModels))
+    ? Math.max(0, Math.round(Number(raw.exhaustedModels)))
+    : models.filter((m) => !m.expired && m.exhausted).length;
+  const expiredModels = Number.isFinite(Number(raw.expiredModels))
+    ? Math.max(0, Math.round(Number(raw.expiredModels)))
+    : models.filter((m) => m.expired).length;
+  const totalRemainingTokens = Number.isFinite(Number(raw.totalRemainingTokens))
+    ? Math.max(0, Math.round(Number(raw.totalRemainingTokens)))
+    : models.filter((m) => m.active).reduce((s, m) => s + m.remaining, 0);
+  const totalGrantTokens = Number.isFinite(Number(raw.totalGrantTokens))
+    ? Math.max(0, Math.round(Number(raw.totalGrantTokens)))
+    : models.filter((m) => m.active && m.total !== null).reduce((s, m) => s + m.total, 0);
+  return {
+    totalModels,
+    activeModels,
+    exhaustedModels,
+    expiredModels,
+    totalRemainingTokens,
+    totalGrantTokens,
+    earliestExpiresAt: raw.earliestExpiresAt ? String(raw.earliestExpiresAt).slice(0, 64) : null,
+    stopOnExhaust: raw.stopOnExhaust === true ? true : (raw.stopOnExhaust === false ? false : null),
+    models,
+  };
+}
+
 export function resolveAccountDisplayLabel(rawLabel, { hasKey = false, providerId = "" } = {}) {
   const s = String(rawLabel || "").trim();
   if (s && s !== "主账号") return s;
   if (providerId === "workbuddy" || providerId === "workbuddy-intl") return "微信已登录";
+  if (providerId === "bailian-plan" || providerId === "bailian-intl") return hasKey ? "套餐 Key 账号" : "百炼 CLI 账号";
+  if (providerId === "bailian-api") return hasKey ? "百炼按量 Key 账号" : "百炼 CLI 账号";
   return hasKey ? "API Key 账号" : "本机已登录";
 }
 
@@ -327,7 +386,7 @@ export function statusMessageForRecord(record, toolName = "") {
     return COPY_UNAVAILABLE;
   }
   if (record?.status === "disabled" || record?.errorCode === "channel_disabled") {
-    const hasSaved = Boolean((Array.isArray(record?.windows) && record.windows.length > 0) || (Array.isArray(record?.packages) && record.packages.length > 0) || record?.updatedAt);
+    const hasSaved = Boolean((Array.isArray(record?.windows) && record.windows.length > 0) || (Array.isArray(record?.packages) && record.packages.length > 0) || (record?.freeTier && record.freeTier.totalModels > 0) || record?.updatedAt);
     return hasSaved
       ? "非官方通道已关闭，已保留上次同步数据。"
       : "非官方通道未开启，开启后可自动查询。";
@@ -364,6 +423,7 @@ export function normalizeQuotaRecord(raw = {}) {
     ? raw.windows.map(normalizeQuotaWindow).filter(Boolean)
     : [];
   const packages = normalizeQuotaPackages(raw.packages);
+  const freeTier = normalizeFreeTier(raw.freeTier);
 
     // Enforce iron rule: unavailable / not_installed / not_logged_in never expose fake numbers.
     // Disabled channels preserve last-good numbers (and clear nothing if none existed).
@@ -377,6 +437,7 @@ export function normalizeQuotaRecord(raw = {}) {
     plan: raw.plan ? String(raw.plan).trim() : null,
     windows: clearNumbers ? [] : windows,
     packages: clearNumbers ? null : packages,
+    ...(clearNumbers ? {} : (freeTier ? { freeTier } : {})),
     source,
     sourceLabel: QUOTA_SOURCE_LABELS[source] || QUOTA_SOURCE_LABELS.unavailable,
     status,
@@ -409,7 +470,7 @@ export function applyErrorTransition(prevRecord, errorCode, {
   const aid = accountId || prev?.accountId || `${pid}-main`;
   const albl = accountLabel || prev?.accountLabel || "主账号";
   const effSource = QUOTA_SOURCES.includes(source) ? source : (prev?.source || PROVIDER_CHANNEL_META[pid]?.source || "unavailable");
-  const hasLastGood = Boolean(prev && (prev.windows.length > 0 || prev.packages?.length > 0 || prev.updatedAt));
+  const hasLastGood = Boolean(prev && (prev.windows.length > 0 || prev.packages?.length > 0 || (prev.freeTier && prev.freeTier.totalModels > 0) || prev.updatedAt));
 
   let nextStatus;
   let keepLastGood = false;
@@ -456,6 +517,7 @@ export function applyErrorTransition(prevRecord, errorCode, {
     plan: keepLastGood ? (prev?.plan ?? null) : null,
     windows: keepLastGood && prev ? prev.windows : [],
     packages: keepLastGood && prev ? prev.packages : null,
+    freeTier: keepLastGood && prev ? (prev.freeTier ?? null) : null,
     source: code === "unavailable" ? "unavailable" : effSource,
     status: nextStatus,
     updatedAt: keepLastGood ? (prev?.updatedAt ?? null) : null,
@@ -566,10 +628,23 @@ export function createQuotaEngine({
     }
   }
 
+  function isWildcardSwitchKey(key) {
+    const raw = String(key || "").trim();
+    if (!raw) return true;
+    const idx = raw.indexOf(":");
+    if (idx <= 0) return true;
+    const pid = raw.slice(0, idx).trim().toLowerCase();
+    const aid = raw.slice(idx + 1).trim();
+    return !pid || pid === "*" || pid === "all" || !aid || aid === "*" || aid.toLowerCase() === "all";
+  }
+
   function normalizeAccountSwitchKey(providerId, accountId = "") {
     const pid = String(providerId || "").trim().toLowerCase();
     const aid = String(accountId || "").trim();
-    return aid ? `${pid}:${aid}` : `${pid}:*`;
+    if (!pid || !aid || pid === "*" || pid === "all" || aid === "*" || aid.toLowerCase() === "all") {
+      return "";
+    }
+    return `${pid}:${aid}`;
   }
 
   function loadSwitchStore() {
@@ -599,19 +674,32 @@ export function createQuotaEngine({
       };
     }
     const cleanAccounts = {};
+    const droppedWildcards = [];
     for (const [k, v] of Object.entries(rawObj.accounts)) {
-      if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
+      if (typeof v !== "boolean" || !k) continue;
+      if (isWildcardSwitchKey(k)) {
+        droppedWildcards.push(String(k));
+        continue;
+      }
+      cleanAccounts[String(k)] = v;
     }
-    return {
+    const store = {
       version: 2,
       accounts: cleanAccounts,
     };
+    if (droppedWildcards.length > 0) {
+      try {
+        logger?.warn?.(`[quota] dropped legacy wildcard channel switches: ${droppedWildcards.join(", ")}`);
+      } catch {}
+      saveSwitchStore(store);
+    }
+    return store;
   }
 
   function saveSwitchStore(store) {
     const cleanAccounts = {};
     for (const [k, v] of Object.entries(store?.accounts || {})) {
-      if (typeof v === "boolean" && k) cleanAccounts[String(k)] = v;
+      if (typeof v === "boolean" && k && !isWildcardSwitchKey(k)) cleanAccounts[String(k)] = v;
     }
     const payload = {
       version: 2,
@@ -658,12 +746,8 @@ export function createQuotaEngine({
     if (!info.toggleable) return info.source !== "unavailable";
     const store = loadSwitchStore();
     const acctKey = normalizeAccountSwitchKey(info.providerId, accountId);
-    if (accountId && Object.prototype.hasOwnProperty.call(store.accounts, acctKey)) {
+    if (acctKey && Object.prototype.hasOwnProperty.call(store.accounts, acctKey)) {
       return Boolean(store.accounts[acctKey]);
-    }
-    const wildcardKey = normalizeAccountSwitchKey(info.providerId, "");
-    if (Object.prototype.hasOwnProperty.call(store.accounts, wildcardKey)) {
-      return Boolean(store.accounts[wildcardKey]);
     }
     return info.defaultEnabled;
   }
@@ -671,12 +755,12 @@ export function createQuotaEngine({
   function setChannelEnabled(providerId, enabled, accountId = "") {
     const pid = String(providerId || "").trim().toLowerCase();
     const aid = String(accountId || "").trim();
-    if (!pid || pid === "*" || pid === "all" || aid === "*" || aid.toLowerCase() === "all") {
+    const key = normalizeAccountSwitchKey(pid, aid);
+    if (!key) {
       return getChannelSwitchesView();
     }
     const info = getProviderChannelMeta(pid);
     const store = loadSwitchStore();
-    const key = normalizeAccountSwitchKey(pid, aid);
     store.accounts[key] = Boolean(enabled);
     saveSwitchStore(store);
     if (enabled) {
@@ -734,11 +818,8 @@ export function createQuotaEngine({
       seen.add(pid);
       const info = getProviderChannelMeta(pid);
       if (!info.toggleable) continue;
-      const wildcardKey = normalizeAccountSwitchKey(pid, "");
       const hasAnyAcctOn = Object.entries(store.accounts).some(([k, v]) => v === true && k.startsWith(`${pid}:`));
-      const enabled = Object.prototype.hasOwnProperty.call(store.accounts, wildcardKey)
-        ? Boolean(store.accounts[wildcardKey])
-        : (hasAnyAcctOn ? true : info.defaultEnabled);
+      const enabled = hasAnyAcctOn ? true : info.defaultEnabled;
       items.push({
         providerId: pid,
         name: info.name,
@@ -1087,8 +1168,9 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
 
   const rawSource = String(snapshot?.source || "");
   const isOfficialKeyMode = (pid === "zcode" || pid === "zhipu-coding") && Boolean(account?.hasKey) && rawSource !== "zcode_local" && rawSource !== "unofficial";
-  if (meta.source === "unofficial" && !channelEnabled && !isOfficialKeyMode) {
-    return applyErrorTransition(null, "channel_disabled", {
+  const isBailianApiWithKey = pid === "bailian-api" && Boolean(account?.hasKey || snapshot?.keyConnected);
+  if (meta.source === "unofficial" && !channelEnabled && !isOfficialKeyMode && !isBailianApiWithKey) {
+    return applyErrorTransition(prevRecord, "channel_disabled", {
       providerId: pid,
       accountId: aid,
       accountLabel: albl,
@@ -1196,7 +1278,8 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
     }
   }
 
-  const hasData = (windows.length > 0 || Boolean(packages?.length))
+  const freeTier = normalizeFreeTier(snapshot?.freeTier);
+  const hasData = (windows.length > 0 || Boolean(packages?.length) || Boolean(freeTier && freeTier.totalModels > 0))
     && snapshot?.status !== "channel_invalid"
     && snapshot?.status !== "login_expired"
     && snapshot?.status !== "disabled"
@@ -1257,6 +1340,7 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
     plan: snapshot?.plan || account?.plan || null,
     windows,
     packages,
+    ...(freeTier ? { freeTier } : {}),
     source,
     status,
     updatedAt: hasData ? (snapshot?.updatedAt || new Date().toISOString()) : (prevRecord?.updatedAt || null),

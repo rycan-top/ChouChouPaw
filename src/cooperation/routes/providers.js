@@ -527,11 +527,19 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const snapshot = await fetchQuota(p, a, fetch, undefined, { auto: isAuto || cachedOnly, force: isForce, reason });
     const localPlan = detectLocalProviderPlan(p.id);
     const resolvedPlan = String(snapshot?.plan || localPlan.plan || "").trim().slice(0, 20);
+    const rawSnapAcct = String(snapshot?.accountLabel || snapshot?.unifiedRecord?.accountLabel || "").trim().slice(0, 48);
+    const genericLabels = new Set(["主账号", "本机已登录", "API Key 账号", "微信已登录", "百炼 CLI 账号", "套餐 Key 账号"]);
     let configChanged = false;
     if (resolvedPlan && resolvedPlan !== a.plan) {
       a.plan = resolvedPlan;
-      saveProvidersConfig(cfg);
       configChanged = true;
+    }
+    if (rawSnapAcct && !genericLabels.has(rawSnapAcct) && (!a.label || a.label === "主账号")) {
+      a.label = rawSnapAcct;
+      configChanged = true;
+    }
+    if (configChanged) {
+      saveProvidersConfig(cfg);
     }
     const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
     sendJson(res, 200, {

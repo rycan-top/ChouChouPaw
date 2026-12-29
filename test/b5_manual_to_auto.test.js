@@ -41,7 +41,7 @@ try {
   assert.equal(fs.statSync(appsPath).mtimeMs, appsMtimeBefore, "apps.json must be opened read-only");
   assert.equal(readGitHubCopilotLocalToken({ homeOverride: tmpDir, envOverride: {}, ghExec: () => "gho_from_gh_cli" }), "gho_from_gh_cli");
 
-  defaultQuotaEngine.setChannelEnabled("github-copilot", false);
+  defaultQuotaEngine.setChannelEnabled("github-copilot", false, "gh-off");
   let copilotReqCount = 0;
   const ghDisabled = await fetchQuota(
     { id: "github-copilot", name: "GitHub Copilot", adapter: "local_auto", baseUrl: "" },
@@ -50,7 +50,7 @@ try {
   );
   assert.equal(copilotReqCount, 0, "Disabled unofficial channel must make zero network requests");
   assert.equal(ghDisabled.status, "disabled");
-  defaultQuotaEngine.setChannelEnabled("github-copilot", true);
+  defaultQuotaEngine.setChannelEnabled("github-copilot", true, "gh-off");
 
   // 2. Cursor: read-only state.vscdb + usage-summary weekly pool % without fabricated total
   const cursorDbPath = path.join(tmpDir, "cursor-state.vscdb");
@@ -85,8 +85,8 @@ try {
   assert.equal(ccParsed.windows.length, 3);
 
   setAccountSecret("keychain:quota:cc-1", "cc_tok_redacted");
-  assert.equal(defaultQuotaEngine.isChannelEnabled("command-code"), false, "Command Code unofficial channel must default to OFF");
-  defaultQuotaEngine.setChannelEnabled("command-code", true);
+  assert.equal(defaultQuotaEngine.isChannelEnabled("command-code", "cc-1"), false, "Command Code unofficial channel must default to OFF");
+  defaultQuotaEngine.setChannelEnabled("command-code", true, "cc-1");
   const ccSnap = await fetchQuota(
     { id: "command-code", name: "Command Code", adapter: "local_auto", baseUrl: "https://api.commandcode.ai" },
     { id: "cc-1", label: "dev", authRef: "keychain:quota:cc-1" },

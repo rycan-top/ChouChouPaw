@@ -329,6 +329,13 @@ export async function parseTranscriptSummary(conversationId, { baselineStepCount
     has_new_final: hasNewFinal,
     final_step_status: finalStepStatus,
     response: finalResponse ? truncateText(finalResponse, tailChars) : null,
+    response_full_length: finalResponse ? finalResponse.length : 0,
+    ...(finalResponse && finalResponse.length > tailChars
+      ? {
+          response_truncated: true,
+          full_output_path: spillOversizedOutput(`desktop_${conversationId.slice(0, 8)}`, finalResponse),
+        }
+      : {}),
     error: errorText,
     quota_exhausted: detectQuotaExhaustedText(`${errorText || ""}\n${finalResponse || ""}`),
   };
@@ -702,7 +709,7 @@ export async function runStartDesktopTask(
   }
 }
 
-export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 4000 } = {}, deps = {}) {
+export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 2500 } = {}, deps = {}) {
   const tasksRoot = deps.tasksRoot || DESKTOP_TASKS_ROOT;
   const brainRoot = deps.brainRoot || BRAIN_ROOT;
   const getPort = deps.readDevToolsPort || readDevToolsPort;
@@ -803,18 +810,20 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
     model: transcript?.model || null,
     usage: transcript?.usage || null,
     new_steps: transcript?.new_steps ?? null,
-    recent_tools: transcript?.recent_tools || [],
+    recent_tools: (transcript?.recent_tools || []).slice(-5),
     response: transcript?.response || (uiHasNewResp ? uiProbe?.last_response_preview : null) || null,
+    ...(transcript?.response_truncated ? { response_truncated: true } : {}),
+    ...(transcript?.full_output_path ? { full_output_path: transcript.full_output_path } : {}),
     error: transcript?.error || null,
-    ui_state: uiProbe
+    ...(status === "running" && uiProbe
       ? {
-          pathname: uiProbe.pathname,
-          on_target: uiProbe.on_target,
-          cancel_visible: uiProbe.cancel_visible,
-          row_running: uiProbe.row_running,
-          title: uiProbe.title,
+          ui_state: {
+            on_target: uiProbe.on_target,
+            cancel_visible: uiProbe.cancel_visible,
+            row_running: uiProbe.row_running,
+          },
         }
-      : null,
+      : {}),
   };
 }
 
@@ -923,8 +932,8 @@ export function registerDesktopTools(server) {
         .min(200)
         .max(16_000)
         .optional()
-        .default(4000)
-        .describe("Max characters of response text to return (default 4000)"),
+        .default(2500)
+        .describe("Max chars of response (default 2500; full text spilled to disk if longer)"),
     },
     READ_ONLY_ANNOTATIONS,
     async (args) => {

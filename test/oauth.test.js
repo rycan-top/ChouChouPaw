@@ -265,6 +265,10 @@ try {
   assert.ok(persisted.clients[regJson.client_id], "registered client persisted");
   assert.ok(persisted.accessTokens[refreshJson.access_token], "accessToken persisted");
   assert.ok(persisted.refreshTokens[tokenJson.refresh_token], "original refreshToken preserved and persisted");
+  const rtEntry = persisted.refreshTokens[tokenJson.refresh_token];
+  assert.ok(rtEntry.absoluteExpiresAt > rtEntry.createdAt, "refresh token persists absoluteExpiresAt cap");
+  assert.ok(rtEntry.expiresAt - rtEntry.createdAt <= 90 * 24 * 60 * 60 * 1000 + 60_000, "refresh token sliding TTL <= 90 days");
+  assert.ok(rtEntry.absoluteExpiresAt - rtEntry.createdAt <= 180 * 24 * 60 * 60 * 1000 + 60_000, "refresh token absolute cap <= 180 days");
   assert.equal(refreshJson.refresh_token, tokenJson.refresh_token, "refresh_token stays stable across silent refresh");
 
   // 13. Full process restart survival: kill server, spawn fresh process on same state file

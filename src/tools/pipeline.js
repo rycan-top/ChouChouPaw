@@ -1,15 +1,50 @@
 import { z } from "zod";
+import { getEffectiveBudgetTier } from "../control.js";
 import { textResult } from "../utils.js";
 import { spillOversizedOutput } from "../response_guard.js";
 
 const MAX_PIPELINE_STEPS = 15;
 const DEFAULT_MAX_OUTPUT_CHARS = 2_500;
-const DEFAULT_MAX_TOTAL_CHARS = 9_000;
-const HARD_MAX_PIPELINE_TOTAL_CHARS = 16_000;
-const HARD_MAX_BATCH_TOTAL_CHARS = 16_000;
+const PIPELINE_BUDGET_BY_TIER = {
+  saver: { def: 6_000, hard: 10_000, perStep: 2_500 },
+  balanced: { def: 9_000, hard: 14_000, perStep: 3_500 },
+  full: { def: 14_000, hard: 20_000, perStep: 5_000 },
+};
 const WAIT_COMPACT_THRESHOLD_CHARS = 4_000;
 const SUMMARY_OUTPUT_CHARS = 320;
 const SPILL_STEP_THRESHOLD_CHARS = 1_500;
+
+function extractConsumedStepRefs(steps) {
+  const consumed = new Set();
+  for (let i = 1; i < steps.length; i += 1) {
+    let serialized = "";
+    try {
+      serialized = JSON.stringify(steps[i]?.args || {});
+    } catch {
+      continue;
+    }
+    STEP_REF_RE.lastIndex = 0;
+    let m;
+    while ((m = STEP_REF_RE.exec(serialized)) !== null) {
+      consumed.add(String(m[1]));
+    }
+    STEP_REF_RE.lastIndex = 0;
+  }
+  return consumed;
+}
+
+function smartTruncateStepOutput(rawOut, toolName, cap) {
+  let cut = cap;
+  const lastNl = rawOut.lastIndexOf("\n", cap);
+  if (lastNl > cap * 0.65) cut = lastNl;
+  const kept = rawOut.slice(0, cut);
+  let nextLineHint = "";
+  if (toolName === "read_file" || toolName === "batch_read_files") {
+    const m = kept.match(/(?:^|\n)(\d+):[^\n]*$/);
+    if (m) nextLineHint = `; next_start_line=${Number(m[1]) + 1}`;
+  }
+  return { kept, omitted: rawOut.length - cut, nextLineHint };
+}
 const COMPACT_SUCCESS_TOOLS = new Set([
   "edit_file",
   "write_file",
@@ -207,63 +242,25 @@ export function allocateWaterFillBudgets(lengths, totalBudget, perItemCap = Infi
 export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool, freezeToolList = false }) {
   server.tool(
     "do_all_process",
-    "Harness batch runner: execute 1-15 MCP tools sequentially (parallel=false) or concurrently (parallel=true) in ONE round-trip (supports cross-group calls, step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, water-filling budget, and per-step guardrails/pause/PIN/audit). Example: bundle 3 reads/searches with parallel=true instead of 3 separate tool calls.",
+    "Run 1-15 MCP tools in 1 round-trip (sequential w/ {{steps.<id>.text|json.a}} or parallel=true; cross-group allowed). Do: bundle edit->diagnose->verify; Don't: 3 separate calls.",
     {
       steps: z
         .array(
           z.object({
-            id: z.string().optional().describe("Optional step alias (e.g. 'search', 'edit') for {{steps.<id>...}}"),
-            tool: z.string().min(1).describe("Tool name"),
-            args: z
-              .record(z.string(), z.any())
-              .optional()
-              .default({})
-              .describe("Tool args (supports {{steps.<idOrIdx>.text|json.a.b}} when parallel=false)"),
-            return_output: z
-              .enum(["always", "on_error", "summary"])
-              .optional()
-              .describe("always | on_error (omit ok output) | summary (320c). Defaults to summary for ok write/verify steps, always for read steps."),
-            continue_on_error: z
-              .boolean()
-              .optional()
-              .default(false)
-              .describe("Continue pipeline even if this step fails"),
+            id: z.string().optional(),
+            tool: z.string().min(1),
+            args: z.record(z.string(), z.any()).optional().default({}),
+            return_output: z.enum(["always", "on_error", "summary"]).optional(),
+            continue_on_error: z.boolean().optional().default(false),
           }),
         )
         .min(1)
-        .max(MAX_PIPELINE_STEPS)
-        .describe("1..15 steps"),
-      parallel: z
-        .boolean()
-        .optional()
-        .default(false)
-        .describe("Run independent steps concurrently (true) or sequentially (false, default). When true, {{steps...}} interpolation is disabled."),
-      stop_on_error: z
-        .boolean()
-        .optional()
-        .default(true)
-        .describe("Stop on first failure unless step.continue_on_error=true (default true; sequential mode)"),
-      max_output_chars_per_step: z
-        .number()
-        .int()
-        .min(200)
-        .max(20_000)
-        .optional()
-        .default(DEFAULT_MAX_OUTPUT_CHARS)
-        .describe("Per-step char cap (default 2500)"),
-      max_total_chars: z
-        .number()
-        .int()
-        .min(1000)
-        .max(20_000)
-        .optional()
-        .default(DEFAULT_MAX_TOTAL_CHARS)
-        .describe("Cumulative char cap across all steps (default 9000, max 20000)"),
-      allow_cross_group: z
-        .boolean()
-        .optional()
-        .default(true)
-        .describe("Allow calling any registered internal tool (default true)"),
+        .max(MAX_PIPELINE_STEPS),
+      parallel: z.boolean().optional().default(false),
+      stop_on_error: z.boolean().optional().default(true),
+      max_output_chars_per_step: z.number().int().min(200).max(20_000).optional().default(DEFAULT_MAX_OUTPUT_CHARS),
+      max_total_chars: z.number().int().min(1000).max(20_000).optional(),
+      allow_cross_group: z.boolean().optional().default(true),
     },
     {
       // Read/write enforcement happens inside each step's own wrapped handler:
@@ -280,7 +277,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         parallel = false,
         stop_on_error = true,
         max_output_chars_per_step = DEFAULT_MAX_OUTPUT_CHARS,
-        max_total_chars = DEFAULT_MAX_TOTAL_CHARS,
+        max_total_chars,
         allow_cross_group = true,
       },
       extra,
@@ -330,10 +327,18 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       let stoppedEarly = false;
       let pausedForHandoff = false;
 
-      const resolveReturnMode = (step, toolName, ok) => {
+      const consumedRefs = parallel ? new Set() : extractConsumedStepRefs(steps);
+      const resolveReturnMode = (step, toolName, ok, idx, stepId) => {
         if (!ok) return "always";
         if (step.return_output) return step.return_output;
-        return COMPACT_SUCCESS_TOOLS.has(toolName) ? "summary" : "always";
+        if (COMPACT_SUCCESS_TOOLS.has(toolName)) return "summary";
+        // Sequential intermediate read consumed by later {{steps...}} auto-summarizes to avoid echoing raw intermediate blobs
+        if (!parallel && RAW_CONTENT_TOOLS.has(toolName)) {
+          if (consumedRefs.has(String(idx)) || (stepId && consumedRefs.has(stepId))) {
+            return "summary";
+          }
+        }
+        return "always";
       };
 
       const executeOneStep = async (step, i) => {
@@ -393,7 +398,9 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
 
         try {
-          const innerExtra = extra && typeof extra === "object" ? { ...extra, __inPipeline: true } : { __inPipeline: true };
+          const innerExtra = extra && typeof extra === "object"
+            ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
+            : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
           const res = await invokeTool(toolName, resolvedArgs, innerExtra);
           const rawOut = extractResultText(res);
           const parsed = tryParseJson(rawOut);
@@ -424,7 +431,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             ok,
             duration_ms: Date.now() - stepStart,
             rawOut,
-            returnMode: resolveReturnMode(step, toolName, ok),
+            returnMode: resolveReturnMode(step, toolName, ok, i, stepId),
             handoffRequired,
           };
         } catch (err) {
@@ -475,8 +482,9 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
       }
 
-      const effectiveMaxTotal = Math.min(max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS, HARD_MAX_PIPELINE_TOTAL_CHARS);
-      const effectivePerStep = Math.min(max_output_chars_per_step ?? DEFAULT_MAX_OUTPUT_CHARS, 4_000);
+      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
+      const effectiveMaxTotal = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const effectivePerStep = Math.min(max_output_chars_per_step ?? tierBudget.perStep, tierBudget.perStep);
       // Max-min water-filling char budget across steps that emit output
       const fullStepIndices = [];
       const fullStepLengths = [];
@@ -515,12 +523,13 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           const cap = Math.max(120, budgetByIdx.get(idx) ?? effectivePerStep);
           if (r.rawOut.length > cap) {
             truncated = true;
-            omittedChars = r.rawOut.length - cap;
+            const smart = smartTruncateStepOutput(r.rawOut, r.tool, cap);
+            omittedChars = smart.omitted;
             if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
               fullOutputPath = spillOversizedOutput(`step_${r.tool}`, r.rawOut);
             }
-            const pathHint = fullOutputPath ? `; inspect ${fullOutputPath} via read_file` : `; pass return_output="always" or call ${r.tool} with tighter range`;
-            output = `${r.rawOut.slice(0, cap)}\n... [truncated ${omittedChars} chars${pathHint}]`;
+            const pathHint = fullOutputPath ? `; inspect ${fullOutputPath} via read_file` : `; pass tighter start_line/end_line`;
+            output = `${smart.kept}\n... [truncated ${omittedChars} chars${smart.nextLineHint}${pathHint}]`;
           } else {
             output = r.rawOut;
           }
@@ -560,41 +569,34 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
 
   server.tool(
     "batch_invoke",
-    "Execute up to 20 independent (parallel=true) or ordered (parallel=false) MCP tool calls in ONE round-trip. Enforces all guardrails, pause/PIN gates, and audit logging per call, with water-fill output budgeting.",
+    "Run 1-20 independent MCP calls in 1 round-trip. Do: batch_invoke 3 reads/searches; Don't: 3 sequential read_file calls.",
     {
       calls: z
         .array(
           z.object({
-            id: z.string().min(1).max(64).optional().describe("Optional label for this call"),
-            tool: z.string().min(1).describe("Target MCP tool name"),
-            args: z.record(z.any()).optional().default({}).describe("Arguments object for the tool"),
+            id: z.string().min(1).max(64).optional(),
+            tool: z.string().min(1),
+            args: z.record(z.any()).optional().default({}),
           }),
         )
         .min(1)
-        .max(MAX_BATCH_CALLS)
-        .describe("List of tool calls to execute in one batch (1-20)"),
-      parallel: z
-        .boolean()
-        .optional()
-        .default(true)
-        .describe("Run calls concurrently (true, default) or sequentially (false)"),
-      stop_on_error: z
-        .boolean()
-        .optional()
-        .default(false)
-        .describe("When parallel=false, stop executing remaining calls after the first failure"),
-      max_total_chars: z
-        .number()
-        .int()
-        .min(500)
-        .max(40_000)
-        .optional()
-        .default(DEFAULT_MAX_TOTAL_CHARS)
-        .describe("Total character budget across all call outputs (default 14000)"),
+        .max(MAX_BATCH_CALLS),
+      parallel: z.boolean().optional().default(true),
+      stop_on_error: z.boolean().optional().default(false),
+      max_total_chars: z.number().int().min(500).max(40_000).optional(),
     },
-    { readOnlyHint: false },
-    async ({ calls, parallel = true, stop_on_error = false, max_total_chars = DEFAULT_MAX_TOTAL_CHARS }, extra) => {
+    {
+      // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target call.
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    async ({ calls, parallel = true, stop_on_error = false, max_total_chars }, extra) => {
       const startedAt = Date.now();
+      const innerBatchExtra = extra && typeof extra === "object"
+        ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
+        : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
       const runOne = async (call, index) => {
         const t0 = Date.now();
         const toolName = String(call.tool || "").trim();
@@ -621,7 +623,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           };
         }
         try {
-          const res = await invokeTool(toolName, call.args || {}, extra);
+          const res = await invokeTool(toolName, call.args || {}, innerBatchExtra);
           const rawOut = extractResultText(res);
           const isErr = Boolean(res?.isError);
           return {
@@ -662,25 +664,28 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
       }
 
-      const effectiveBatchBudget = Math.min(max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS, HARD_MAX_BATCH_TOTAL_CHARS);
+      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
+      const effectiveBatchBudget = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
       const budgets = allocateWaterFillBudgets(
         rawItems.map((r) => r.rawOut.length),
         effectiveBatchBudget,
-        DEFAULT_MAX_OUTPUT_CHARS,
+        tierBudget.perStep,
       );
       let failed = 0;
       const results = rawItems.map((r, i) => {
         if (!r.ok) failed += 1;
-        const cap = Math.max(120, budgets[i] ?? DEFAULT_MAX_OUTPUT_CHARS);
+        const cap = Math.max(120, budgets[i] ?? tierBudget.perStep);
         const truncated = r.rawOut.length > cap;
         let fullOutputPath = null;
-        if (truncated && r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
-          fullOutputPath = spillOversizedOutput(`batch_${r.tool}`, r.rawOut);
+        let output = r.rawOut;
+        if (truncated) {
+          const smart = smartTruncateStepOutput(r.rawOut, r.tool, cap);
+          if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
+            fullOutputPath = spillOversizedOutput(`batch_${r.tool}`, r.rawOut);
+          }
+          const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+          output = `${smart.kept}\n... [truncated ${smart.omitted} chars${smart.nextLineHint}${pathHint}]`;
         }
-        const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
-        const output = truncated
-          ? `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars${pathHint}]`
-          : r.rawOut;
         return {
           index: r.index,
           ...(r.id ? { id: r.id } : {}),
@@ -689,8 +694,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           duration_ms: r.duration_ms,
           truncated,
           ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
-          output,
-          ...(!truncated && r.parsed.ok ? { json: r.parsed.value } : {}),
+          ...(!truncated && r.parsed.ok ? { json: r.parsed.value } : { output }),
         };
       });
 
@@ -755,29 +759,12 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
 
   server.tool(
     "wait_for_task",
-    "Wait server-side for a background shell job, desktop task, Antigravity CLI task, local agent task, or research job in ONE call. Use instead of polling get_desktop_task_status/read_shell_job in a loop.",
+    "Wait server-side for shell/desktop/agy/research task in 1 call. Do: wait_for_task(id); Don't: poll get_*_status in a loop.",
     {
-      task_id: z.string().min(1).describe("Background job_id or task_id to wait for"),
-      kind: z
-        .enum(["auto", "shell", "local_agent", "desktop", "antigravity", "research"])
-        .optional()
-        .default("auto")
-        .describe("Task type (auto infers from ID prefix: job_/desk_/agy_/res_)"),
-      timeout_seconds: z
-        .number()
-        .min(0.1)
-        .max(60)
-        .optional()
-        .default(15)
-        .describe("Max seconds to wait before returning timed_out=true (default 15, max 60; clamped to 20s in remote mode)"),
-      poll_interval_ms: z
-        .number()
-        .int()
-        .min(50)
-        .max(5000)
-        .optional()
-        .default(1000)
-        .describe("Polling interval in milliseconds (default 1000)"),
+      task_id: z.string().min(1),
+      kind: z.enum(["auto", "shell", "local_agent", "desktop", "antigravity", "research"]).optional().default("auto"),
+      timeout_seconds: z.number().min(0.1).max(60).optional().default(15),
+      poll_interval_ms: z.number().int().min(50).max(5000).optional().default(1000),
     },
     { readOnlyHint: true },
     async ({ task_id, kind = "auto", timeout_seconds = 15, poll_interval_ms = 1000 }, extra) => {
@@ -798,8 +785,8 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       let lastStatus = "running";
       let reachedTerminal = false;
       const pollExtra = extra && typeof extra === "object"
-        ? { ...extra, __inPipeline: true, __suppressAudit: true }
-        : { __inPipeline: true, __suppressAudit: true };
+        ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
+        : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
 
       while (true) {
         if (extra?.signal?.aborted) break;

@@ -71,16 +71,32 @@ export function normalizeMcpCaller(raw) {
 
 /**
  * Identify the calling MCP client from HTTP headers, MCP initialize clientInfo,
- * OAuth client_name, and User-Agent.
+ * persisted OAuth detected_client_name, OAuth client_name, redirect_uris, and User-Agent.
  */
-export function identifyMcpClient({ headerClient = "", initClientName = "", oauthClientName = "", userAgent = "" } = {}) {
-  const candidates = [headerClient, initClientName, oauthClientName, userAgent];
+export function identifyMcpClient({
+  headerClient = "",
+  initClientName = "",
+  detectedClientName = "",
+  oauthClientName = "",
+  redirectUris = [],
+  userAgent = "",
+} = {}) {
+  const candidates = [headerClient, initClientName, detectedClientName, oauthClientName, userAgent];
   for (const c of candidates) {
     const norm = normalizeMcpCaller(c);
-    if (norm) return norm;
+    if (norm && !/^mcp$/i.test(norm)) return norm;
   }
-  const cleanInit = String(initClientName || headerClient || oauthClientName || "").split("/")[0].trim();
-  if (cleanInit && !/^(static|local|oauth)$/i.test(cleanInit)) return cleanInit.slice(0, 32);
+  if (Array.isArray(redirectUris)) {
+    for (const uri of redirectUris) {
+      const s = String(uri || "").toLowerCase();
+      if (/google\.com|googleapis\.com|googleusercontent\.com|gemini|bard/.test(s)) return "Gemini";
+      if (/claude\.ai|anthropic\.com/.test(s)) return "Claude";
+      if (/openai\.com|chatgpt\.com/.test(s)) return "Codex";
+      if (/muse/.test(s)) return "Muse";
+    }
+  }
+  const cleanInit = String(initClientName || detectedClientName || headerClient || oauthClientName || "").split("/")[0].trim();
+  if (cleanInit && !/^(static|local|oauth|mcp)$/i.test(cleanInit)) return cleanInit.slice(0, 32);
   return "";
 }
 

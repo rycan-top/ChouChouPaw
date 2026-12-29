@@ -426,176 +426,6 @@ export function detectZCodeLocalMeta({ homeOverride = "", appsDirOverride = "" }
 }
 
 /**
- * Read-only, on-demand reader for ~/.zcode/v2/config.json.
- * Never copies, persists, logs, or uploads credentials; reads fresh on each refresh.
- * Automatically determines domestic (open.bigmodel.cn) vs international (api.z.ai).
- */
-export function readZCodeLocalConfigAuth({ homeOverride = "" } = {}) {
-  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
-  if (isHermetic) {
-    return {
-      found: false,
-      hasToken: false,
-      token: "",
-      encrypted: false,
-      region: "cn",
-      baseUrl: "https://open.bigmodel.cn",
-      accountLabel: "",
-      loginMethod: "",
-      planHint: "",
-      reason: "hermetic",
-    };
-  }
-  const h = homeOverride || homeDir();
-  const cfgPath = path.join(h, ".zcode", "v2", "config.json");
-  const fallbackMeta = detectZCodeLocalMeta({ homeOverride: h });
-  const baseResult = {
-    found: false,
-    hasToken: false,
-    token: "",
-    encrypted: Boolean(fallbackMeta.encrypted),
-    region: fallbackMeta.region === "intl" ? "intl" : "cn",
-    baseUrl: fallbackMeta.region === "intl" ? "https://api.z.ai" : "https://open.bigmodel.cn",
-    accountLabel: fallbackMeta.uidLast4 ? `ZCode ···${fallbackMeta.uidLast4}` : "",
-    loginMethod: fallbackMeta.loggedIn ? "ZCode 本机登录" : "",
-    planHint: fallbackMeta.planHint || "",
-    reason: "config_missing",
-  };
-  if (!fs.existsSync(cfgPath)) return baseResult;
-
-  let cfg = null;
-  try {
-    cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-  } catch {
-    return { ...baseResult, found: true, reason: "config_invalid" };
-  }
-  if (!cfg || typeof cfg !== "object") {
-    return { ...baseResult, found: true, reason: "config_invalid" };
-  }
-
-  const pickStr = (objs, keys) => {
-    for (const obj of objs) {
-      if (!obj || typeof obj !== "object") continue;
-      for (const k of keys) {
-        const v = obj[k];
-        if (typeof v === "string" && v.trim()) return v.trim();
-      }
-    }
-    return "";
-  };
-
-  const scopes = [
-    cfg,
-    cfg.auth,
-    cfg.oauth,
-    cfg.session,
-    cfg.credentials,
-    cfg.credential,
-    cfg.user,
-    cfg.account,
-    cfg.profile,
-    cfg.activeAccount,
-    cfg.currentAccount,
-    cfg.provider,
-    cfg.bigmodel,
-    cfg.zai,
-  ].filter((x) => x && typeof x === "object");
-
-  let rawToken = pickStr(scopes, [
-    "accessToken",
-    "access_token",
-    "token",
-    "jwtToken",
-    "jwt",
-    "zcodejwttoken",
-    "authToken",
-    "auth_token",
-    "bearerToken",
-    "apiKey",
-    "api_key",
-  ]);
-  // Strip optional "Bearer " prefix in memory
-  if (/^bearer\s+/i.test(rawToken)) rawToken = rawToken.replace(/^bearer\s+/i, "").trim();
-
-  let encrypted = false;
-  let token = "";
-  if (rawToken) {
-    if (/^enc:/i.test(rawToken) || rawToken.startsWith("$wbEncrypted")) {
-      encrypted = true;
-    } else {
-      token = rawToken;
-    }
-  }
-
-  // Decode JWT payload in-memory (read-only, never logged) for region / identity hints
-  let jwtPayload = null;
-  if (token && token.split(".").length === 3) {
-    try {
-      const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-      const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-      jwtPayload = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
-    } catch {}
-  }
-
-  const allScopes = jwtPayload && typeof jwtPayload === "object" ? [...scopes, jwtPayload] : scopes;
-  const regionSignal = [
-    pickStr(allScopes, ["baseUrl", "base_url", "apiBase", "api_base", "endpoint", "domain", "providerFamilyDomain", "site", "region", "env", "provider", "activeProvider", "iss", "aud"]),
-    fallbackMeta.region,
-  ].join(" ").toLowerCase();
-
-  let region = "cn";
-  if (/(api\.z\.ai|\bz\.ai\b|zai_intl|intl|global|overseas)/i.test(regionSignal)) {
-    region = "intl";
-  } else if (/(bigmodel\.cn|open\.bigmodel|zhipu|zai_cn|\bcn\b|domestic)/i.test(regionSignal)) {
-    region = "cn";
-  } else if (fallbackMeta.region === "intl") {
-    region = "intl";
-  }
-  const baseUrl = region === "intl" ? "https://api.z.ai" : "https://open.bigmodel.cn";
-
-  const rawIdentity = pickStr(allScopes, [
-    "email",
-    "phone",
-    "mobile",
-    "username",
-    "userName",
-    "nickname",
-    "nickName",
-    "displayName",
-    "accountName",
-    "account",
-    "userId",
-    "user_id",
-    "uid",
-    "sub",
-  ]);
-  const rawMethod = pickStr(allScopes, ["loginMethod", "login_method", "loginType", "login_type", "authType", "auth_type", "provider", "channel"]).toLowerCase();
-  let loginMethod = "";
-  if (rawMethod.includes("wechat") || rawMethod.includes("wx")) loginMethod = "微信登录";
-  else if (rawMethod.includes("phone") || rawMethod.includes("mobile") || rawMethod.includes("sms")) loginMethod = "手机号登录";
-  else if (rawMethod.includes("email") || rawMethod.includes("mail")) loginMethod = "邮箱登录";
-  else if (rawMethod.includes("github")) loginMethod = "GitHub 登录";
-  else if (rawMethod.includes("google")) loginMethod = "Google 登录";
-  else if (rawMethod.includes("oauth") || token) loginMethod = "ZCode 本机登录";
-
-  const accountLabel = rawIdentity || (fallbackMeta.uidLast4 ? `ZCode ···${fallbackMeta.uidLast4}` : "") || loginMethod;
-  const planHint = pickStr(allScopes, ["plan", "tier", "level", "planName", "subscription"]) || fallbackMeta.planHint || "";
-
-  return {
-    found: true,
-    hasToken: Boolean(token),
-    token,
-    encrypted,
-    region,
-    baseUrl,
-    accountLabel,
-    loginMethod: loginMethod || "ZCode 本机登录",
-    planHint,
-    reason: token ? "ok" : (encrypted ? "encrypted_local" : "no_token"),
-  };
-}
-
-/**
  * Read-only tail parser for ZCode v2 desktop logs (~/.zcode/v2/logs/YYYY-MM-DD.log).
  * Extracts the latest billing/balance plan buckets and official MCP usage snapshot
  * without decrypting credentials.json or touching Keychain.
@@ -2552,7 +2382,11 @@ export function recordQuotaHistory(snapshot) {
     ? Number(snapshot.credits.remaining)
     : null;
   const hasCred = credNum !== null && Number.isFinite(credNum);
-  if (!hasWins && !hasBal && !hasCred) return;
+  const ftRem = snapshot.freeTier && snapshot.freeTier.totalRemainingTokens !== null && snapshot.freeTier.totalRemainingTokens !== undefined
+    ? Number(snapshot.freeTier.totalRemainingTokens)
+    : null;
+  const hasFreeTier = ftRem !== null && Number.isFinite(ftRem) && Number(snapshot.freeTier.totalModels || 0) > 0;
+  if (!hasWins && !hasBal && !hasCred && !hasFreeTier) return;
 
   const key = `${snapshot.providerId}:${snapshot.accountId}`;
   const now = Date.now();
@@ -2560,6 +2394,11 @@ export function recordQuotaHistory(snapshot) {
     ts: now,
     ...(hasBal ? { balance: balNum, currency: String(snapshot.balance.currency || "") } : {}),
     ...(hasCred ? { credits: credNum, creditsUnit: String(snapshot.credits.unit || "积分") } : {}),
+    ...(hasFreeTier ? {
+      freeTierRemaining: Math.max(0, Math.round(ftRem)),
+      freeTierTotal: Math.max(0, Math.round(Number(snapshot.freeTier.totalGrantTokens || 0))),
+      freeTierActiveModels: Math.max(0, Math.round(Number(snapshot.freeTier.activeModels || 0))),
+    } : {}),
     ...(hasWins ? {
       windows: snapshot.windows.map((w) => ({
         label: String(w.label || ""),
@@ -2575,6 +2414,8 @@ export function recordQuotaHistory(snapshot) {
   const unchanged = last
     && (now - Number(last.ts || 0)) < 5 * 60 * 1000
     && last.balance === point.balance
+    && last.credits === point.credits
+    && last.freeTierRemaining === point.freeTierRemaining
     && JSON.stringify(last.windows || []) === JSON.stringify(point.windows || []);
   if (unchanged) return;
 
@@ -3671,6 +3512,231 @@ export function parseBailianUsageOutput(stdout, planHint = "") {
   return { empty: false, plan, windows };
 }
 
+function parseBailianBoolFlag(v) {
+  if (v === true || v === "true" || v === 1 || v === "1") return true;
+  if (v === false || v === "false" || v === 0 || v === "0") return false;
+  return null;
+}
+
+function parseBailianTokenNum(v) {
+  if (v === null || v === undefined || v === "") return NaN;
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  const s = String(v).trim().replace(/,/g, "");
+  if (!s) return NaN;
+  const m = s.match(/^(-?\d+(?:\.\d+)?)\s*([kKmMbB万亿])?(?:\s*tokens?)?$/i);
+  if (m) {
+    const base = Number(m[1]);
+    if (!Number.isFinite(base)) return NaN;
+    const unit = (m[2] || "").toLowerCase();
+    if (unit === "k") return Math.round(base * 1_000);
+    if (unit === "m") return Math.round(base * 1_000_000);
+    if (unit === "b") return Math.round(base * 1_000_000_000);
+    if (unit === "万") return Math.round(base * 10_000);
+    if (unit === "亿") return Math.round(base * 100_000_000);
+    return Math.round(base);
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.round(n) : NaN;
+}
+
+/**
+ * Parse `bl benefit free-tier --output json` (or legacy `bl usage free --output json`).
+ * Never logs or persists any credential values; computes authoritative summary over active models only.
+ */
+export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return { empty: true, freeTier: null };
+  let parsed = null;
+  try {
+    parsed = JSON.parse(txt);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+    return { empty: true, freeTier: null };
+  }
+  const root = (parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data))
+    ? parsed.data
+    : parsed;
+  const listCandidates = [
+    Array.isArray(parsed) ? parsed : null,
+    Array.isArray(parsed.data) ? parsed.data : null,
+    Array.isArray(root.models) ? root.models : null,
+    Array.isArray(root.items) ? root.items : null,
+    Array.isArray(root.quotas) ? root.quotas : null,
+    Array.isArray(root.freeTier) ? root.freeTier : null,
+    Array.isArray(root.free_tier) ? root.free_tier : null,
+    Array.isArray(root.benefits) ? root.benefits : null,
+    Array.isArray(root.list) ? root.list : null,
+  ];
+  const rawList = listCandidates.find((x) => Array.isArray(x)) || null;
+  if (!rawList) {
+    if (!Array.isArray(root) && Object.keys(root).length === 0) return { empty: true, freeTier: null };
+    return null;
+  }
+  if (rawList.length === 0) return { empty: true, freeTier: null };
+
+  let rootStop = parseBailianBoolFlag(
+    root.stopOnExhaust ?? root.stop_on_exhaust ?? root.stopWhenExhausted ?? root.stop_when_exhausted
+    ?? root.freeOnly ?? root.free_only ?? root.billingProtection ?? root.autoStop ?? root.preventOverage
+    ?? parsed.stopOnExhaust ?? parsed.stop_on_exhaust ?? parsed.freeOnly ?? parsed.free_only,
+  );
+  let itemStopTrue = 0;
+  let itemStopFalse = 0;
+  const models = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const model = String(item.model || item.modelName || item.model_name || item.name || item.modelId || item.model_id || item.id || "").trim().slice(0, 120);
+    if (!model) continue;
+    const totalNum = parseBailianTokenNum(item.total ?? item.totalTokens ?? item.total_tokens ?? item.quota ?? item.limit ?? item.totalQuota ?? item.grantAmount ?? item.amount);
+    const usedNum = parseBailianTokenNum(item.used ?? item.usedTokens ?? item.used_tokens ?? item.consumed);
+    let remNum = parseBailianTokenNum(item.remaining ?? item.remainingTokens ?? item.remaining_tokens ?? item.remain ?? item.left ?? item.available ?? item.freeRemaining);
+    const total = Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : null;
+    if (!Number.isFinite(remNum) && total !== null && Number.isFinite(usedNum)) {
+      remNum = Math.max(0, total - usedNum);
+    }
+    if (!Number.isFinite(remNum)) continue;
+    const remaining = Math.max(0, remNum);
+    const used = Number.isFinite(usedNum) && usedNum >= 0
+      ? usedNum
+      : (total !== null ? Math.max(0, total - remaining) : null);
+    const rawExp = item.expiresAt ?? item.expires_at ?? item.expireAt ?? item.expire_at ?? item.expireTime ?? item.expire_time ?? item.endTime ?? item.end_time ?? item.deadline ?? item.validUntil ?? item.valid_until ?? item.expiration ?? "";
+    const expiresAt = normalizeResetEpochToIso(rawExp) || null;
+    const expMs = expiresAt ? Date.parse(expiresAt) : NaN;
+    const rawStatus = String(item.status || "").trim().toLowerCase();
+    const expired = rawStatus === "expired" || (Number.isFinite(expMs) && expMs <= nowMs);
+    const exhausted = rawStatus === "exhausted" || remaining <= 0;
+    const active = !expired && !exhausted && remaining > 0;
+    const itemStop = parseBailianBoolFlag(item.stopOnExhaust ?? item.stop_on_exhaust ?? item.freeOnly ?? item.free_only ?? item.autoStop);
+    if (itemStop === true) itemStopTrue += 1;
+    else if (itemStop === false) itemStopFalse += 1;
+    models.push({ model, remaining, total, used, expiresAt, active, expired, exhausted });
+  }
+  if (!models.length) return { empty: true, freeTier: null };
+
+  // Sort: active models first (earliest expiry first, then highest remaining), then exhausted, then expired
+  models.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    if (a.expired !== b.expired) return a.expired ? 1 : -1;
+    if (a.active && b.active) {
+      const ea = a.expiresAt ? Date.parse(a.expiresAt) : Number.POSITIVE_INFINITY;
+      const eb = b.expiresAt ? Date.parse(b.expiresAt) : Number.POSITIVE_INFINITY;
+      if (ea !== eb) return ea - eb;
+      if (a.remaining !== b.remaining) return b.remaining - a.remaining;
+    }
+    return a.model.localeCompare(b.model);
+  });
+
+  const activeList = models.filter((m) => m.active);
+  const expiredModels = models.filter((m) => m.expired).length;
+  const exhaustedModels = models.filter((m) => !m.expired && m.exhausted).length;
+  const totalRemainingTokens = activeList.reduce((sum, m) => sum + m.remaining, 0);
+  const totalGrantTokens = activeList.reduce((sum, m) => sum + (m.total !== null ? m.total : 0), 0);
+  let earliestExpiresAt = null;
+  let earliestMs = Number.POSITIVE_INFINITY;
+  for (const m of activeList) {
+    if (!m.expiresAt) continue;
+    const ms = Date.parse(m.expiresAt);
+    if (Number.isFinite(ms) && ms < earliestMs) {
+      earliestMs = ms;
+      earliestExpiresAt = m.expiresAt;
+    }
+  }
+  if (rootStop === null) {
+    if (itemStopTrue > 0 && itemStopFalse === 0) rootStop = true;
+    else if (itemStopFalse > 0 && itemStopTrue === 0) rootStop = false;
+  }
+  return {
+    empty: false,
+    freeTier: {
+      totalModels: models.length,
+      activeModels: activeList.length,
+      exhaustedModels,
+      expiredModels,
+      totalRemainingTokens,
+      totalGrantTokens,
+      earliestExpiresAt,
+      stopOnExhaust: rootStop,
+      models,
+    },
+  };
+}
+
+/**
+ * Parse non-secret account identity from `bl auth status --output json` (or plain text).
+ * Never returns tokens, cookies, or secrets.
+ */
+export function parseBailianAuthStatusOutput(stdout) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return { loggedIn: null, expired: false, accountLabel: "" };
+  try {
+    const parsed = JSON.parse(txt);
+    if (parsed && typeof parsed === "object") {
+      const root = (parsed.data && typeof parsed.data === "object") ? parsed.data : parsed;
+      const loggedIn = typeof root.loggedIn === "boolean" ? root.loggedIn
+        : (typeof root.authenticated === "boolean" ? root.authenticated
+          : (typeof root.logged_in === "boolean" ? root.logged_in : null));
+      const expired = Boolean(root.expired || /expired/i.test(String(root.status || "")));
+      const directName = String(
+        root.email || root.account || root.accountName || root.account_name || root.username || root.userName
+        || root.nickName || root.displayName || root.ramUser || root.aliyunId
+        || root.user?.email || root.user?.name || root.profile?.email || root.profile?.name || "",
+      ).trim();
+      const uid = String(root.uid || root.userId || root.user_id || root.accountId || root.account_id || root.profile?.uid || "").trim();
+      const accountLabel = (directName && directName !== "主账号")
+        ? directName.slice(0, 48)
+        : (uid ? `百炼账号 ···${uid.slice(-4)}` : "");
+      return { loggedIn, expired, accountLabel };
+    }
+  } catch {
+    // Plain-text fallback
+  }
+  if (/not\s+logged\s+in|未登录|unauthenticated/i.test(txt)) {
+    return { loggedIn: false, expired: false, accountLabel: "" };
+  }
+  if (/expired|已过期/i.test(txt)) {
+    return { loggedIn: false, expired: true, accountLabel: "" };
+  }
+  const mEmail = txt.match(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+  if (mEmail) return { loggedIn: true, expired: false, accountLabel: mEmail[1].slice(0, 48) };
+  const mAcct = txt.match(/(?:account|user|username|账号|用户)\s*[:：]\s*([^\s,;]+)/i);
+  if (mAcct && mAcct[1] && mAcct[1] !== "主账号") {
+    return { loggedIn: true, expired: false, accountLabel: mAcct[1].slice(0, 48) };
+  }
+  const mUid = txt.match(/(?:uid|account[_-]?id|user[_-]?id)\s*[:：]\s*([A-Za-z0-9_-]{4,})/i);
+  if (mUid) return { loggedIn: true, expired: false, accountLabel: `百炼账号 ···${mUid[1].slice(-4)}` };
+  return { loggedIn: null, expired: false, accountLabel: "" };
+}
+
+function readBailianLocalAccountLabel({ homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return "";
+  const env = envOverride || process.env;
+  const h = homeOverride || homeDir({ env });
+  const paths = [
+    path.join(h, ".bailian", "auth.json"),
+    path.join(h, ".bailian", "config.json"),
+    path.join(h, ".bl", "auth.json"),
+    path.join(h, ".bl", "config.json"),
+    path.join(h, ".config", "bailian", "auth.json"),
+    path.join(h, ".config", "bailian", "config.json"),
+    path.join(h, ".config", "bl", "auth.json"),
+  ];
+  for (const p of paths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const bj = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (!bj || typeof bj !== "object") continue;
+      const name = String(bj.email || bj.account || bj.username || bj.user?.name || bj.profile?.name || "").trim();
+      if (name && name !== "主账号") return name.slice(0, 48);
+      const uid = String(bj.uid || bj.userId || bj.profile?.uid || "").trim();
+      if (uid) return `百炼账号 ···${uid.slice(-4)}`;
+    } catch {}
+  }
+  return "";
+}
+
 export function readSuperGrokLocalToken({ homeOverride = "", envOverride = null } = {}) {
   const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
   if (isHermetic) return "";
@@ -4178,6 +4244,7 @@ function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
   return {
     providerId: provider.id,
     accountId: account.id,
+    ...(rec?.accountLabel ? { accountLabel: rec.accountLabel } : {}),
     plan: rec?.plan || account.plan || "",
     windows: wins.filter((w) => w.kind !== "balance").map((w) => enrichWindowPace({
       label: w.label,
@@ -4190,6 +4257,7 @@ function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
     })),
     balance: balWin ? { amount: balWin.remaining, currency: String(balWin.unit || "usd").toUpperCase() } : null,
     ...(credWin ? { credits: { remaining: credWin.remaining, total: credWin.total, unit: "积分" } } : {}),
+    ...(rec?.freeTier ? { freeTier: rec.freeTier } : {}),
     source: rec?.source || "local_cache",
     status: rec?.status || "ok",
     errorCode: rec?.errorCode || null,
@@ -4209,6 +4277,7 @@ export function getCachedProviderSnapshot(provider, account) {
   const rec = defaultQuotaEngine.getCachedRecord(pid, aid);
   if (!rec) return null;
   const hasMetrics = (Array.isArray(rec.windows) && rec.windows.length > 0)
+    || Boolean(rec.freeTier && rec.freeTier.totalModels > 0)
     || rec.status === "ok"
     || Boolean(rec.updatedAt);
   if (!hasMetrics) return null;
@@ -4236,9 +4305,11 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   // Respect per-provider, per-account unofficial channel switch before making any request.
   // Exception 1: WorkBuddy C-route panel sync (workbuddySync) is local read-only AX (5x rule) and does NOT hit any unofficial API.
   // Exception 2: Plan-window providers with a user-configured official API Key use the official key channel.
+  // Exception 3: bailian-api with a configured API Key still runs its official Key connectivity probe while keeping bl CLI free-tier strictly gated by the unofficial switch.
   const hasWorkBuddyPanelSync = (pid === "workbuddy" || pid === "workbuddy-intl") && Boolean(sanitizeWorkBuddyPanelSync(account?.workbuddySync));
   const hasOfficialPlanKey = (pid === "zcode" || pid === "zhipu-coding" || pid === "kimi-code" || pid === "kimi-code-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl") && Boolean(getAccountSecret(account?.authRef));
-  if (useUnified && meta.toggleable && !defaultQuotaEngine.isChannelEnabled(pid, account?.id) && !hasWorkBuddyPanelSync && !hasOfficialPlanKey) {
+  const hasBailianApiKey = pid === "bailian-api" && Boolean(getAccountSecret(account?.authRef));
+  if (useUnified && meta.toggleable && !defaultQuotaEngine.isChannelEnabled(pid, account?.id) && !hasWorkBuddyPanelSync && !hasOfficialPlanKey && !hasBailianApiKey) {
     const disabledRecord = applyErrorTransition(prevUnified, "channel_disabled", {
       providerId: pid,
       accountId: account?.id || `${pid}-main`,
@@ -4282,7 +4353,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     }
   }
 
-  const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks, options);
+  const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks, { ...options, prevUnified });
   if (!useUnified) return rawResult;
 
   // Redact any accidental credential tokens in error/note strings before persisting or returning
@@ -4299,15 +4370,20 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   defaultQuotaEngine.putRecord(unifiedRecord);
   const hasFreshMetrics = (Array.isArray(safeResult.windows) && safeResult.windows.length > 0)
     || (safeResult.balance && safeResult.balance.amount !== null && safeResult.balance.amount !== undefined)
-    || (safeResult.credits && Number.isFinite(Number(safeResult.credits.remaining)));
-  if (!hasFreshMetrics && unifiedRecord.stale && Array.isArray(unifiedRecord.windows) && unifiedRecord.windows.length > 0) {
+    || (safeResult.credits && Number.isFinite(Number(safeResult.credits.remaining)))
+    || Boolean(safeResult.freeTier && safeResult.freeTier.totalModels > 0);
+  const hasPreservedUnified = (Array.isArray(unifiedRecord.windows) && unifiedRecord.windows.length > 0)
+    || Boolean(unifiedRecord.freeTier && unifiedRecord.freeTier.totalModels > 0);
+  if (!hasFreshMetrics && unifiedRecord.stale && hasPreservedUnified) {
     const preserved = unifiedRecordToThrottledSnapshot(provider, account, unifiedRecord, { reason: unifiedRecord.errorCode || "", retryAfterMs: 0 });
     return {
       ...safeResult,
       plan: safeResult.plan || preserved.plan,
+      ...(preserved.accountLabel && !safeResult.accountLabel ? { accountLabel: preserved.accountLabel } : {}),
       windows: preserved.windows,
       balance: safeResult.balance || preserved.balance,
       ...(preserved.credits && !safeResult.credits ? { credits: preserved.credits } : {}),
+      ...(preserved.freeTier && !safeResult.freeTier ? { freeTier: preserved.freeTier } : {}),
       updatedAt: preserved.updatedAt || safeResult.updatedAt,
       stale: true,
       unifiedRecord,
@@ -4368,7 +4444,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       note: "这家查不到额度，cooperation 不显示猜测数字。",
     };
   }
-  // B7: Bailian Plan (CN & Alibaba Cloud INTL) uses official `bl` CLI (never reads ~/.bailian/config.json; pasted Key cannot query quota)
+  // B7: Bailian Plan (CN & Alibaba Cloud INTL) uses official `bl` CLI for Coding/Token Plan only (free tier lives on bailian-api)
   if (pid === "bailian-plan" || pid === "bailian-intl") {
     const isBailianIntl = pid === "bailian-intl";
     const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
@@ -4385,6 +4461,19 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     const runBl = typeof hooks?.execBl === "function"
       ? hooks.execBl
       : async (args) => execFileAsync(blBin, args, { timeout: 8000, maxBuffer: 512 * 1024 });
+
+    let detectedAccountLabel = (account?.label && account.label !== "主账号") ? account.label : "";
+    if (!detectedAccountLabel) {
+      try {
+        const { stdout: authOut } = await runBl(["auth", "status", "--output", "json"]);
+        const authInfo = parseBailianAuthStatusOutput(authOut);
+        if (authInfo.accountLabel) detectedAccountLabel = authInfo.accountLabel;
+      } catch {}
+    }
+    if (!detectedAccountLabel) {
+      detectedAccountLabel = readBailianLocalAccountLabel({ homeOverride: hooks?.homeOverride });
+    }
+
     const allWindows = [];
     let detectedPlan = "";
     let sawEmpty = false;
@@ -4416,6 +4505,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (allWindows.length) {
       return finalize({
         ...base,
+        ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
         plan: base.plan || detectedPlan || (isBailianIntl ? "百炼国际站套餐" : "百炼套餐"),
         windows: allWindows,
         source: "official",
@@ -4425,6 +4515,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (sawAuthExpired) {
       return {
         ...base,
+        ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
         source: "official",
         error: "HTTP 401",
         note: "百炼 CLI 会话已过期，请在终端重新运行 bl auth login --console 后自动恢复。",
@@ -4433,6 +4524,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (sawEmpty) {
       return {
         ...base,
+        ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
         source: "official",
         status: "not_logged_in",
         note: "当前百炼账号未订阅 Coding Plan / Token Plan（官方未返回该窗口）。",
@@ -4440,11 +4532,183 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     }
     return {
       ...base,
+      ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
       source: "official",
       status: sawBroken ? "channel_invalid" : "not_logged_in",
       ...(sawBroken ? { error: "输出格式变化" } : {}),
       note: sawBroken ? "百炼 CLI 输出格式变化，官方未返回该窗口。" : "请运行 bl auth login --console 登录后自动读取额度。",
     };
+  }
+  // Bailian Pay-as-you-go API (`bailian-api`): TWO separate pools on the same card —
+  //   (1) Free Tier via local `bl` CLI (unofficial channel, per-account default OFF, 360s 2x interval, never mixes with pay-as-you-go)
+  //   (2) Pay-as-you-go API Key connectivity status (existing official /compatible-mode/v1/models probe)
+  if (pid === "bailian-api") {
+    const prevUnified = options?.prevUnified || null;
+    const prevFreeTier = prevUnified?.freeTier && prevUnified.freeTier.totalModels > 0 ? prevUnified.freeTier : null;
+    const key = getAccountSecret(account?.authRef);
+    let keyConnected = false;
+    let keyStatus = key ? "unknown" : "not_configured";
+    let keyNote = key ? "" : "未配置按量 API Key（仅用于模型调用与连通检测，API Key 无法查询额度）";
+    let keyBalance = null;
+    if (key) {
+      try {
+        const probeUrl = balanceUrl(provider, key);
+        const res = await fetchImpl(probeUrl, {
+          headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.status === 401 || res.status === 403) {
+          keyStatus = "invalid";
+          keyNote = `按量 API Key 无效或已过期（HTTP ${res.status}）`;
+        } else if (!res.ok) {
+          keyStatus = "error";
+          keyNote = `按量 API Key 连通检测失败（HTTP ${res.status}）`;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          keyConnected = true;
+          keyStatus = "connected";
+          keyBalance = parseBalance(pid, data);
+          keyNote = "Key 连通有效（按量余额官方未开放 API 查询，请去百炼控制台查看）";
+        }
+      } catch (e) {
+        keyStatus = "error";
+        keyNote = `按量 API Key 连通检测失败：${String(e?.message || e).slice(0, 80)}`;
+      }
+    }
+
+    const freeTierChannelOn = defaultQuotaEngine.isChannelEnabled("bailian-api", account?.id);
+    let freeTier = null;
+    let freeTierStatus = "disabled";
+    let freeTierNote = "非官方通道未开启（开启后经本机 bl CLI 读取免费额度，360 秒级刷新）";
+    let freeTierStale = false;
+    let freeTierUpdatedAt = null;
+    let detectedAccountLabel = (account?.label && account.label !== "主账号") ? account.label : "";
+
+    if (!freeTierChannelOn) {
+      if (prevFreeTier) {
+        freeTier = prevFreeTier;
+        freeTierStale = true;
+        freeTierUpdatedAt = prevUnified?.updatedAt || null;
+        freeTierNote = "非官方通道已关闭，已保留上次同步的免费额度数据。";
+      }
+    } else {
+      const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
+      if (!blBin) {
+        freeTierStatus = "not_installed";
+        freeTierNote = "未安装阿里云百炼 CLI（bl）：请执行 npm i -g bailian-cli 安装，再运行 bl auth login --oauth（或 --console）登录后读取免费额度。";
+      } else {
+        const runBl = typeof hooks?.execBl === "function"
+          ? hooks.execBl
+          : async (args) => execFileAsync(blBin, args, { timeout: 8000, maxBuffer: 1024 * 1024 });
+        let sawNotLoggedIn = false;
+        let sawAuthExpired = false;
+        let sawEmpty = false;
+        let sawBroken = false;
+        try {
+          const { stdout: authOut } = await runBl(["auth", "status", "--output", "json"]);
+          const authInfo = parseBailianAuthStatusOutput(authOut);
+          if (authInfo.accountLabel) detectedAccountLabel = authInfo.accountLabel;
+          if (authInfo.expired) sawAuthExpired = true;
+          else if (authInfo.loggedIn === false) sawNotLoggedIn = true;
+        } catch (err) {
+          const msg = String(err?.stderr || err?.message || "");
+          if (/expired|401|403/i.test(msg)) sawAuthExpired = true;
+          else if (/not\s+logged\s+in|未登录/i.test(msg)) sawNotLoggedIn = true;
+        }
+        if (!detectedAccountLabel) {
+          detectedAccountLabel = readBailianLocalAccountLabel({ homeOverride: hooks?.homeOverride });
+        }
+
+        if (!sawAuthExpired && !sawNotLoggedIn) {
+          for (const ftArgs of [["benefit", "free-tier", "--output", "json"], ["usage", "free", "--output", "json"]]) {
+            try {
+              const { stdout } = await runBl(ftArgs);
+              const parsedFt = parseBailianFreeTierOutput(stdout);
+              if (parsedFt && !parsedFt.empty && parsedFt.freeTier) {
+                freeTier = parsedFt.freeTier;
+                freeTierStatus = "ok";
+                freeTierUpdatedAt = base.updatedAt;
+                freeTierNote = freeTier.stopOnExhaust === true
+                  ? "免费额度（独立池 · 用完即停不走按量扣费 · 非官方 CLI 通道）"
+                  : "免费额度（独立池 · 不与按量 API 混算 · 非官方 CLI 通道）";
+                break;
+              }
+              if (parsedFt && parsedFt.empty) {
+                sawEmpty = true;
+                break;
+              }
+              sawBroken = true;
+            } catch (err) {
+              const msg = String(err?.stderr || err?.message || "");
+              if (/expired|unauthorized|401|403/i.test(msg)) {
+                sawAuthExpired = true;
+                break;
+              }
+              if (/not\s+logged\s+in|未登录/i.test(msg)) {
+                sawNotLoggedIn = true;
+                break;
+              }
+              sawBroken = true;
+            }
+          }
+        }
+
+        if (!freeTier) {
+          if (sawAuthExpired) {
+            freeTierStatus = "login_expired";
+            freeTierNote = "百炼 CLI 会话已过期，请在终端重新运行 bl auth login --oauth（或 --console）后自动恢复。";
+            if (prevFreeTier) {
+              freeTier = prevFreeTier;
+              freeTierStale = true;
+              freeTierUpdatedAt = prevUnified?.updatedAt || null;
+            }
+          } else if (sawNotLoggedIn) {
+            freeTierStatus = "not_logged_in";
+            freeTierNote = "已安装百炼 CLI（bl），但尚未登录：请在终端运行 bl auth login --oauth（或 --console）登录后刷新。";
+          } else if (sawEmpty) {
+            freeTierStatus = "empty";
+            freeTierNote = "已登录百炼 CLI，当前账号未查询到可用免费额度。";
+          } else if (sawBroken) {
+            freeTierStatus = "channel_invalid";
+            freeTierNote = "百炼 CLI 免费额度输出格式变化，已保留上次数据（如有）。";
+            if (prevFreeTier) {
+              freeTier = prevFreeTier;
+              freeTierStale = true;
+              freeTierUpdatedAt = prevUnified?.updatedAt || null;
+            }
+          }
+        }
+      }
+    }
+
+    const combinedNote = [freeTier && freeTierStatus === "ok" ? freeTierNote : "", keyNote].filter(Boolean).join(" · ") || freeTierNote;
+    const effectiveStatus = freeTierStatus === "ok"
+      ? "ok"
+      : (freeTierStatus === "login_expired"
+          ? "login_expired"
+          : (keyConnected ? "ok" : freeTierStatus));
+
+    const snap = {
+      ...base,
+      ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
+      plan: base.plan || "按量 API",
+      windows: [],
+      balance: keyBalance,
+      keyConnected,
+      keyStatus,
+      keyNote,
+      ...(freeTier ? { freeTier } : {}),
+      freeTierStatus,
+      freeTierNote,
+      freeTierStale,
+      ...(freeTierUpdatedAt ? { freeTierUpdatedAt } : {}),
+      source: freeTierChannelOn ? "unofficial" : (keyConnected ? "balance_api" : "unofficial"),
+      status: effectiveStatus,
+      ...(freeTierStatus === "login_expired" ? { error: "HTTP 401", errorCode: "auth_expired" } : {}),
+      ...(freeTierStale ? { stale: true, updatedAt: freeTierUpdatedAt || base.updatedAt } : {}),
+      note: combinedNote,
+    };
+    return freeTier && freeTierStatus === "ok" ? finalize(snap) : snap;
   }
   if (pid === "opencode-zen") {
     const auth = hooks?.zenAuth || readOpenCodeZenLocalAuth();
@@ -5053,168 +5317,73 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     }
     if (pid === "zcode" || pid === "zhipu-coding" || pid === "zai") {
       const zcHomeOverride = options?.homeOverride || hooks?.homeOverride || "";
-      const zcAuth = readZCodeLocalConfigAuth({ homeOverride: zcHomeOverride });
       const zcMeta = detectZCodeLocalMeta({ homeOverride: zcHomeOverride });
-      const resolvedRegion = zcAuth.found ? (zcAuth.region || "cn") : (zcMeta.region === "intl" ? "intl" : "cn");
-      const resolvedLabel = zcAuth.accountLabel || (zcMeta.uidLast4 ? `ZCode ···${zcMeta.uidLast4}` : (zcAuth.loginMethod || "ZCode 本机登录"));
-      // For international `zai` ledger without an API Key, only use local ZCode session/logs
-      // when ZCode itself is logged into the international (z.ai) region; never cross-pollinate CN data.
-      const allowLocalZcode = pid !== "zai" || ((zcAuth.found || zcMeta?.installed) && resolvedRegion === "intl");
+      const resolvedRegion = zcMeta.region === "intl" ? "intl" : "cn";
+      const resolvedLabel = zcMeta.uidLast4 ? `ZCode ···${zcMeta.uidLast4}` : "ZCode 本机登录";
+      // Official Key -> Local ZCode log only (no direct HTTP calls with ZCode local credentials).
+      // For international `zai` ledger without an API Key, only use local ZCode logs when ZCode itself
+      // is logged into the international (z.ai) region and the zcode unofficial channel is explicitly enabled.
+      const allowLocalZcode = pid !== "zai" || (zcMeta?.installed && resolvedRegion === "intl");
       if (allowLocalZcode) {
-      const zcodeUnofficialEnabled =
-        pid === "zai"
-          ? defaultQuotaEngine.isChannelEnabled("zcode", account?.id)
-          : defaultQuotaEngine.isChannelEnabled(pid, account?.id);
-      if (zcAuth.hasToken && !zcodeUnofficialEnabled) {
+        const zcodeUnofficialEnabled =
+          pid === "zai"
+            ? defaultQuotaEngine.isChannelEnabled("zcode", account?.id)
+            : defaultQuotaEngine.isChannelEnabled(pid, account?.id);
+        if (!zcodeUnofficialEnabled) {
+          return finalize({
+            ...base,
+            plan: effPlan || zcMeta?.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+            accountLabel: resolvedLabel,
+            region: resolvedRegion,
+            source: "unofficial",
+            status: "disabled",
+            errorCode: "channel_disabled",
+            windows: [],
+            note: "非官方通道已关闭；可开启非官方通道读取 ZCode 本地日志，或配置官方 API Key。",
+          });
+        }
+        if (zcMeta?.installed || zcMeta?.loggedIn) {
+          const logQuota = readZCodeLocalLogQuota({ homeOverride: zcHomeOverride });
+          if (logQuota.ok && logQuota.windows.length > 0) {
+            return finalize({
+              ...base,
+              plan: effPlan || logQuota.plan || zcMeta?.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+              accountLabel: resolvedLabel,
+              region: resolvedRegion,
+              source: "unofficial",
+              localLoggedIn: true,
+              windows: logQuota.windows,
+              ...(logQuota.syncedAt ? { updatedAt: logQuota.syncedAt } : {}),
+              note: "ZCode 本机日志只读同步（免解密；打开 ZCode 刷新后自动更新）",
+            });
+          }
+        }
+        if (!zcMeta?.installed) {
+          return finalize({
+            ...base,
+            plan: effPlan || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
+            region: resolvedRegion,
+            source: "unofficial",
+            status: "not_installed",
+            errorCode: "not_installed",
+            windows: [],
+            note: "未检测到本机 ZCode；安装并登录后打开 ZCode 刷新即可读取本地日志，或配置官方 API Key。",
+          });
+        }
         return finalize({
           ...base,
-          plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
+          plan: effPlan || zcMeta?.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
           accountLabel: resolvedLabel,
           region: resolvedRegion,
           source: "unofficial",
-          status: "disabled",
-          errorCode: "channel_disabled",
+          localLoggedIn: Boolean(zcMeta?.loggedIn),
+          status: zcMeta?.loggedIn ? "channel_invalid" : "not_logged_in",
+          errorCode: zcMeta?.loggedIn ? "channel_broken" : "not_logged_in",
           windows: [],
-          note: "非官方通道已关闭，未通过 ZCode 本机凭据发起网络请求；可开启非官方通道或配置官方 API Key。",
+          note: zcMeta?.loggedIn
+            ? "已检测到本机 ZCode 登录，暂未在本地日志中读取到额度；请打开 ZCode 刷新一次，或配置官方 API Key。"
+            : "请先在 ZCode 登录并刷新一次以生成本地日志，或配置官方 API Key。",
         });
-      }
-      if (zcAuth.hasToken) {
-        const quotaUrl = `${zcAuth.baseUrl}/api/monitor/usage/quota/limit`;
-        try {
-          let zRes = await fetchImpl(quotaUrl, {
-            headers: { Authorization: `Bearer ${zcAuth.token}`, Accept: "application/json" },
-            signal: AbortSignal.timeout(10000),
-          });
-          if (!zRes.ok && (zRes.status === 401 || zRes.status === 403)) {
-            const rawTry = await fetchImpl(quotaUrl, {
-              headers: { Authorization: zcAuth.token, Accept: "application/json" },
-              signal: AbortSignal.timeout(8000),
-            }).catch(() => null);
-            if (rawTry && rawTry.ok) zRes = rawTry;
-          }
-          if (zRes.status === 401 || zRes.status === 403) {
-            return finalize({
-              ...base,
-              plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
-              accountLabel: resolvedLabel,
-              region: resolvedRegion,
-              source: "unofficial",
-              status: "login_expired",
-              errorCode: "auth_expired",
-              zcodeDegraded: "auth_expired",
-              windows: [],
-              note: "ZCode 本机登录凭据已失效，请去 ZCode 重新登录，或配置套餐 API Key。",
-            });
-          }
-          if (!zRes.ok) {
-            return finalize({
-              ...base,
-              plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
-              accountLabel: resolvedLabel,
-              region: resolvedRegion,
-              source: "unofficial",
-              status: "channel_invalid",
-              errorCode: "channel_broken",
-              zcodeDegraded: "http_error",
-              windows: [],
-              note: `ZCode 额度接口请求失败（HTTP ${zRes.status}）；可去 ZCode 查看或配置套餐 API Key。`,
-            });
-          }
-          const zData = await zRes.json().catch(() => null);
-          const zPlan = parseZhipuPlanQuota(zData);
-          if (zPlan && zPlan.windows.length > 0) {
-            return finalize({
-              ...base,
-              plan: effPlan || zPlan.plan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
-              accountLabel: resolvedLabel,
-              region: resolvedRegion,
-              windows: zPlan.windows,
-              source: "unofficial",
-              note: resolvedRegion === "intl" ? "ZCode 非官方通道（国际版 api.z.ai）" : "ZCode 非官方通道（国内版 open.bigmodel.cn）",
-            });
-          }
-          return finalize({
-            ...base,
-            plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
-            accountLabel: resolvedLabel,
-            region: resolvedRegion,
-            source: "unofficial",
-            status: "channel_invalid",
-            errorCode: "channel_broken",
-            zcodeDegraded: "schema_changed",
-            windows: [],
-            note: "ZCode 额度接口返回结构已变更，暂无法解析；可去 ZCode 查看或配置套餐 API Key。",
-          });
-        } catch {
-          return finalize({
-            ...base,
-            plan: effPlan || zcAuth.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 体验版"),
-            accountLabel: resolvedLabel,
-            region: resolvedRegion,
-            source: "unofficial",
-            status: "channel_invalid",
-            errorCode: "channel_broken",
-            zcodeDegraded: "network_error",
-            windows: [],
-            note: "连接 ZCode 额度接口失败，请检查网络或去 ZCode 查看，也可配置套餐 API Key。",
-          });
-        }
-      }
-      if (zcAuth.encrypted || (zcMeta?.loggedIn && zcMeta?.encrypted) || zcMeta?.installed) {
-        const logQuota = readZCodeLocalLogQuota({ homeOverride: zcHomeOverride });
-        if (logQuota.ok && logQuota.windows.length > 0) {
-          return finalize({
-            ...base,
-            plan: effPlan || logQuota.plan || zcMeta?.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
-            accountLabel: resolvedLabel,
-            region: resolvedRegion,
-            source: "unofficial",
-            localLoggedIn: true,
-            windows: logQuota.windows,
-            ...(logQuota.syncedAt ? { updatedAt: logQuota.syncedAt } : {}),
-            note: "ZCode 本机日志只读同步（免解密；打开 ZCode 刷新后自动更新）",
-          });
-        }
-      }
-      if (zcAuth.encrypted || (zcMeta?.loggedIn && zcMeta?.encrypted)) {
-        return finalize({
-          ...base,
-          plan: effPlan || zcMeta.planHint || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
-          accountLabel: resolvedLabel,
-          region: resolvedRegion,
-          source: "unofficial",
-          localLoggedIn: true,
-          status: "channel_invalid",
-          errorCode: "channel_broken",
-          zcodeDegraded: "encrypted_local",
-          windows: [],
-          note: "已检测到本机 ZCode 登录，但凭据受系统加密保护（不解密、不弹钥匙串），暂无法直接读取免费档额度；可去 ZCode 查看，或配置套餐 API Key。",
-        });
-      }
-      if (!zcMeta?.installed && !zcAuth.found) {
-        return finalize({
-          ...base,
-          plan: effPlan || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
-          region: resolvedRegion,
-          source: "unofficial",
-          status: "not_installed",
-          errorCode: "not_installed",
-          zcodeDegraded: "not_installed",
-          windows: [],
-          note: "未检测到本机 ZCode 登录凭据（~/.zcode/v2/config.json）；请先去 ZCode 登录，或配置套餐 API Key。",
-        });
-      }
-      return finalize({
-        ...base,
-        plan: effPlan || (resolvedRegion === "intl" ? "ZCode 国际版" : "ZCode 国内版"),
-        region: resolvedRegion,
-        source: "unofficial",
-        status: "not_logged_in",
-        errorCode: "not_logged_in",
-        zcodeDegraded: "not_logged_in",
-        windows: [],
-        note: "未在 ~/.zcode/v2/config.json 读取到 ZCode 登录凭据；请去 ZCode 登录，或配置套餐 API Key。",
-      });
       }
     }
     return { ...base, source: "balance_api", status: "not_logged_in", note: "请配置官方 API Key 以查询余额或套餐窗口。" };

@@ -7,7 +7,7 @@ function normalizeTags(tags) { return normalizeDbTags(tags); }
 
 // ==================== INTEL / DAILY AI NEWS ====================
 
-const VALID_INTEL_TABS = new Set(["hot", "official", "github", "forum"]);
+const VALID_INTEL_TABS = new Set(["hot", "official", "freebies", "github", "forum"]);
 const VALID_INTEL_STATES = new Set(["unread", "read", "kept", "deleted"]);
 
 function parseJsonObject(raw) {
@@ -54,6 +54,11 @@ function formatIntelRow(row) {
     read_at: row.read_at || null,
     kept_at: row.kept_at || null,
     deleted_at: row.deleted_at || null,
+    expires_at: row.expires_at || null,
+    quota_text: row.quota_text || "",
+    gate_text: row.gate_text || "",
+    quality_tier: row.quality_tier || "",
+    risk_note: row.risk_note || "",
   };
 }
 
@@ -73,18 +78,21 @@ export function getIntelItemById(id) {
 
 export function getIntelTabCounts() {
   const db = getDb();
+  const now = nowIso();
   const rows = db
     .prepare(
       `SELECT tab_group, user_state, COUNT(*) AS cnt
        FROM intel_items
        WHERE user_state != 'deleted'
+         AND (tab_group != 'freebies' OR expires_at IS NULL OR expires_at = '' OR expires_at > ?)
        GROUP BY tab_group, user_state`,
     )
-    .all();
+    .all(now);
 
   const counts = {
     hot: { unread: 0, total: 0 },
     official: { unread: 0, total: 0 },
+    freebies: { unread: 0, total: 0 },
     github: { unread: 0, total: 0 },
     forum: { unread: 0, total: 0 },
     kept: { unread: 0, total: 0 },
@@ -103,7 +111,7 @@ export function getIntelTabCounts() {
   }
 
   const totalUnread =
-    counts.hot.unread + counts.official.unread + counts.github.unread + counts.forum.unread;
+    counts.hot.unread + counts.official.unread + counts.freebies.unread + counts.github.unread + counts.forum.unread;
 
   return { tab_counts: counts, total_unread: totalUnread };
 }
@@ -122,7 +130,8 @@ export function upsertIntelItems(items = []) {
 
   const findStmt = db.prepare(
     `SELECT id, user_state, summary, context_url, metrics_json, rank_num,
-            cross_source_count, source_label, origin_channel, tab_group, sub_group, language, version
+            cross_source_count, source_label, origin_channel, tab_group, sub_group, language, version,
+            expires_at, quota_text, gate_text, quality_tier, risk_note
      FROM intel_items
      WHERE canonical_url = ?`,
   );
@@ -132,8 +141,9 @@ export function upsertIntelItems(items = []) {
       tab_group, sub_group, origin_channel, source_label, source_kind,
       canonical_url, url, context_url, title, summary,
       language, version, rank_num, metrics_json, cross_source_count,
-      day_key, published_at, fetched_at, user_state
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread')`,
+      day_key, published_at, fetched_at, user_state,
+      expires_at, quota_text, gate_text, quality_tier, risk_note
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?)`,
   );
 
   const updateStmt = db.prepare(
@@ -145,7 +155,12 @@ export function upsertIntelItems(items = []) {
          cross_source_count = ?,
          language = ?,
          version = ?,
-         fetched_at = ?
+         fetched_at = ?,
+         expires_at = ?,
+         quota_text = ?,
+         gate_text = ?,
+         quality_tier = ?,
+         risk_note = ?
      WHERE id = ?`,
   );
 
@@ -174,6 +189,11 @@ export function upsertIntelItems(items = []) {
       const metricsObj = parseJsonObject(raw.metrics);
       const dayKey = String(raw.day_key || now.slice(0, 10)).slice(0, 10);
       const publishedAt = String(raw.published_at || now);
+      const expiresAt = raw.expires_at ? String(raw.expires_at).trim() : null;
+      const quotaText = String(raw.quota_text || "").trim();
+      const gateText = String(raw.gate_text || "").trim();
+      const qualityTier = String(raw.quality_tier || "").trim();
+      const riskNote = String(raw.risk_note || "").trim();
 
       const existing = findStmt.get(canonical);
       if (existing) {
@@ -190,6 +210,11 @@ export function upsertIntelItems(items = []) {
         const nextRank = rankNum > 0 ? rankNum : Number(existing.rank_num || 0);
         const nextLang = language || existing.language || "";
         const nextVersion = version || existing.version || "";
+        const nextExpiresAt = expiresAt || existing.expires_at || null;
+        const nextQuotaText = quotaText || existing.quota_text || "";
+        const nextGateText = gateText || existing.gate_text || "";
+        const nextQualityTier = qualityTier || existing.quality_tier || "";
+        const nextRiskNote = riskNote || existing.risk_note || "";
         const sameSource = String(existing.source_label || "").toLowerCase() === sourceLabel.toLowerCase();
         const nextCross = sameSource
           ? Number(existing.cross_source_count || 1)
@@ -204,6 +229,11 @@ export function upsertIntelItems(items = []) {
           nextLang,
           nextVersion,
           now,
+          nextExpiresAt,
+          nextQuotaText,
+          nextGateText,
+          nextQualityTier,
+          nextRiskNote,
           existing.id,
         );
         updated += 1;
@@ -227,6 +257,11 @@ export function upsertIntelItems(items = []) {
           dayKey,
           publishedAt,
           now,
+          expiresAt,
+          quotaText,
+          gateText,
+          qualityTier,
+          riskNote,
         );
         inserted += 1;
       }
@@ -321,6 +356,10 @@ export function listIntelFeed({
   } else {
     clauses.push("tab_group = ?");
     params.push(normTab);
+    if (normTab === "freebies") {
+      clauses.push("(expires_at IS NULL OR expires_at = '' OR expires_at > ?)");
+      params.push(nowIso());
+    }
     if (onlyUnread) {
       clauses.push("user_state = 'unread'");
     } else {
@@ -373,10 +412,19 @@ export function listIntelFeed({
     params.push(like, like, like, like, like, like, like);
   }
 
+  const orderBy = normTab === "freebies"
+    ? `day_key DESC,
+       CASE quality_tier WHEN 'official' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END ASC,
+       CASE WHEN expires_at IS NOT NULL AND expires_at != '' THEN 0 ELSE 1 END ASC,
+       expires_at ASC,
+       published_at DESC,
+       id DESC`
+    : "day_key DESC, published_at DESC, id DESC";
+
   const sql = `
     SELECT * FROM intel_items
     WHERE ${clauses.join(" AND ")}
-    ORDER BY day_key DESC, published_at DESC, id DESC
+    ORDER BY ${orderBy}
     LIMIT ?
   `;
   params.push(maxRows);

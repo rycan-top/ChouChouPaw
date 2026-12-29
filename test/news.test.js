@@ -7,7 +7,15 @@ import {
   listIntelFeed,
   markIntelDayRead,
   updateIntelItemState,
+  upsertIntelItems,
 } from "../src/cooperation/db.js";
+import {
+  evaluateFreebieCandidate,
+  extractExpiresAt,
+  extractGateText,
+  extractQuotaText,
+  fetchFreebiesSection,
+} from "../src/cooperation/freebies.js";
 import {
   buildSafeAskPrompt,
   normalizeCanonicalUrl,
@@ -681,7 +689,7 @@ Adds /changelog command.
     assert.equal(harness.isDayCollapsed("2026-12-23", 2), true, "hot+all older day must stay collapsed");
 
     // 2. Consistent across other tabs with "all" filter
-    for (const tab of ["official", "github", "forum", "kept"]) {
+    for (const tab of ["official", "freebies", "github", "forum", "kept"]) {
       harness.setState(tab, "all", "");
       assert.equal(harness.isDayCollapsed("2026-12-25", 0), false, `${tab}+all latest day must auto-expand`);
       assert.equal(harness.isDayCollapsed("2026-12-24", 1), true, `${tab}+all older day must stay collapsed`);
@@ -705,6 +713,121 @@ Adds /changelog command.
     assert.ok(newsHudSrc.includes("feedViewCache"), "HUD news.js must cache tab/filter views to avoid repeat fetches");
     assert.ok(newsHudSrc.includes("bindDelegatedNewsRoot"), "HUD news.js must use delegated root event handling");
     assert.ok(newsHudSrc.includes("const capEnabled = !searchQuery.trim();"), "initial day card cap must apply across all tabs");
+    assert.ok(newsHudSrc.includes('{ key: "freebies", label: "羊毛精选" }'), "羊毛精选 must be enabled by default in CORE_TABS");
+    assert.ok(newsHudSrc.includes("fmtExpiryCountdown"), "HUD news.js must render freebie expiry countdown");
+    assert.ok(newsHudSrc.includes("news-freebie-risk"), "HUD news.js must render freebie risk note");
+  }
+
+  // Freebies (羊毛精选) filtering, metadata extraction, fault isolation & expiry auto-hide tests
+  {
+    const nowMs = Date.now();
+    const futureIso = new Date(nowMs + 24 * 3600_000).toISOString();
+    const pastIso = new Date(nowMs - 3600_000).toISOString();
+    const recentIso = new Date(nowMs - 2 * 3600_000).toISOString();
+    const oldIso = new Date(nowMs - 10 * 86400_000).toISOString();
+
+    assert.equal(extractQuotaText("腾讯云活动：2核4G 30天 0元领"), "2核4G 30天");
+    assert.ok(extractGateText("免绑卡注册送 100 万 Token，新号专属").includes("免绑卡"));
+    assert.ok(extractExpiresAt("限时 48小时内免费领", "", nowMs), "relative hours should parse into expires_at");
+
+    // Reject spam / blacklist / expired / too old
+    assert.equal(
+      evaluateFreebieCandidate({ title: "高价收Key 出号拼车", url: "https://example.com/spam", published_at: recentIso }, { nowMs }),
+      null,
+    );
+    assert.equal(
+      evaluateFreebieCandidate({ title: "今天天气不错", url: "https://example.com/chat", published_at: recentIso }, { nowMs }),
+      null,
+    );
+    assert.equal(
+      evaluateFreebieCandidate({ title: "免费 VPS 2核4G", url: "https://example.com/expired", published_at: recentIso, expires_at: pastIso }, { nowMs }),
+      null,
+    );
+    assert.equal(
+      evaluateFreebieCandidate({ title: "免费 VPS 2核4G", url: "https://example.com/old", published_at: oldIso }, { nowMs }),
+      null,
+    );
+
+    // Accept valid proxy API freebie and auto-attach risk_note
+    const proxyFreebie = evaluateFreebieCandidate(
+      {
+        title: "某公益中转站实测可用：注册送 100万 Token，免绑卡",
+        url: "https://example.com/proxy-deal",
+        published_at: recentIso,
+        expires_at: futureIso,
+        source_label: "linux.do · 福利羊毛",
+      },
+      { nowMs },
+    );
+    assert.ok(proxyFreebie);
+    assert.equal(proxyFreebie.tab_group, "freebies");
+    assert.equal(proxyFreebie.sub_group, "api_quota");
+    assert.equal(proxyFreebie.quality_tier, "verified");
+    assert.ok(proxyFreebie.risk_note.includes("小号隔离"));
+
+    // fetchFreebiesSection with mockFetch (mixed success + failure isolation)
+    const mockFreebieFetch = async (url) => {
+      const u = String(url);
+      if (u.includes("lowendtalk.com")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => `<?xml version="1.0"?><rss><channel><item>
+            <title>Free VPS 2C 4G Promo - No Credit Card</title>
+            <link>https://lowendtalk.com/discussion/999999</link>
+            <description>Limited 48h free KVM VPS giveaway</description>
+            <pubDate>${new Date(nowMs - 3600_000).toUTCString()}</pubDate>
+          </item></channel></rss>`,
+        };
+      }
+      if (u.includes("openrouter.ai")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [
+              { id: "demo/test-model:free", name: "Demo Free Model", created: Math.floor((nowMs - 3600_000) / 1000), context_length: 128000 },
+            ],
+          }),
+        };
+      }
+      // Simulate Cloudflare 403 / timeout on other sources
+      return { ok: false, status: 403, text: async () => "Forbidden", json: async () => ({}) };
+    };
+    const sec = await fetchFreebiesSection({ fetchFn: mockFreebieFetch, nowMs });
+    assert.equal(sec.status.freebie_lowendtalk.ok, true);
+    assert.equal(sec.status.freebie_openrouter.ok, true);
+    assert.equal(sec.status.freebie_linuxdo.ok, false);
+    assert.equal(sec.data.items.length, 2);
+    assert.equal(sec.data.items[0].quality_tier, "official"); // official sorted first
+
+    // SQLite auto-hide expired freebies & sub_group filtering
+    upsertIntelItems([
+      ...sec.data.items,
+      {
+        tab_group: "freebies",
+        sub_group: "vps_cloud",
+        source_label: "Expired Test",
+        canonical_url: "https://example.com/already-expired-freebie",
+        url: "https://example.com/already-expired-freebie",
+        title: "已过期 VPS 活动",
+        summary: "should be hidden",
+        day_key: toLocalDayKey(recentIso),
+        published_at: recentIso,
+        expires_at: pastIso,
+        quota_text: "1核1G",
+        quality_tier: "unverified",
+      },
+    ]);
+    const freebiesFeed = listIntelFeed({ tab: "freebies" });
+    const allFreebieTitles = freebiesFeed.days.flatMap((d) => d.items.map((x) => x.title));
+    assert.ok(allFreebieTitles.some((t) => t.includes("Demo Free Model")), "active official freebie must appear");
+    assert.ok(allFreebieTitles.some((t) => t.includes("Free VPS 2C 4G")), "active community freebie must appear");
+    assert.ok(!allFreebieTitles.includes("已过期 VPS 活动"), "expired freebie must be auto-hidden");
+    assert.equal(freebiesFeed.tab_counts.freebies.total, 2, "expired freebie must not be counted in tab_counts");
+
+    const apiOnlyFeed = listIntelFeed({ tab: "freebies", subGroup: "api_quota" });
+    assert.equal(apiOnlyFeed.total_items, 1);
   }
 
   // Backend stale-while-revalidate guard: non-force tab switch with existing DB items must NOT block on slow external fetches

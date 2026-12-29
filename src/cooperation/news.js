@@ -23,6 +23,7 @@ import {
   getSummarizerStatus,
   triggerBackgroundSummarize,
 } from "./intel_summarizer.js";
+import { fetchFreebiesSection } from "./freebies.js";
 
 const DEFAULT_CACHE_PATH = path.join(homeDir(), ".gemini-cooperation", "news-cache.json");
 
@@ -30,6 +31,7 @@ const SECTION_TTL_MS = {
   aihot: 5 * 60_000,      // 5 min (AIHOT s-maxage >= 60s)
   resets: 5 * 60_000,     // 5 min
   releases: 10 * 60_000,  // 10 min (global flagship AI labs official feeds & model releases)
+  freebies: 30 * 60_000,  // 30 min (curated freebies / 羊毛精选, respectful polling)
   metrics: 15 * 60_000,   // 15 min (HF Papers, GitHub AI, HN AI, Show HN, Forums/Blogs)
 };
 
@@ -1421,6 +1423,7 @@ const SECTION_FETCHERS = {
   aihot: fetchAihotSection,
   resets: fetchResetsSection,
   releases: fetchReleasesSection,
+  freebies: fetchFreebiesSection,
   metrics: fetchMetricsSection,
 };
 
@@ -1825,6 +1828,16 @@ export function syncNewsPayloadToDb(payload) {
     });
   }
 
+  // 5. Curated Freebies (羊毛精选) -> tab_group: "freebies"
+  const freebiesItems = Array.isArray(payload.freebies?.items) ? payload.freebies.items : [];
+  for (const item of freebiesItems) {
+    if (!item?.canonical_url || !item?.title || !item?.url) continue;
+    batch.push({
+      ...item,
+      tab_group: "freebies",
+    });
+  }
+
   let result = { inserted: 0, updated: 0, skipped_deleted: 0 };
   if (batch.length > 0) {
     result = upsertIntelItems(batch);
@@ -1907,7 +1920,9 @@ async function resolveSection(key, { force = false, fetchFn = fetch } = {}) {
  */
 export async function getCooperationNews({ section = "all", force = false, fetchFn = fetch, syncDb = true, includeMetrics = true } = {}) {
   const normalized = String(section || "all").trim().toLowerCase();
-  const defaultKeys = includeMetrics ? ["aihot", "resets", "releases", "metrics"] : ["aihot", "resets", "releases"];
+  const defaultKeys = includeMetrics
+    ? ["aihot", "resets", "releases", "freebies", "metrics"]
+    : ["aihot", "resets", "releases", "freebies"];
   const keys =
     normalized === "all"
       ? defaultKeys
@@ -1956,7 +1971,9 @@ export async function getCooperationNews({ section = "all", force = false, fetch
  */
 function buildCachedRawPayload(includeMetrics = true) {
   const cacheObj = loadDiskCache();
-  const keys = includeMetrics ? ["aihot", "resets", "releases", "metrics"] : ["aihot", "resets", "releases"];
+  const keys = includeMetrics
+    ? ["aihot", "resets", "releases", "freebies", "metrics"]
+    : ["aihot", "resets", "releases", "freebies"];
   const now = Date.now();
   const sourceStatus = {};
   const sectionMeta = {};
@@ -2052,7 +2069,10 @@ export async function getIntelFeedView({
   });
 
   if (!includeExtraSources && feed?.tab_counts) {
-    feed.total_unread = Number(feed.tab_counts.hot?.unread || 0) + Number(feed.tab_counts.official?.unread || 0);
+    feed.total_unread =
+      Number(feed.tab_counts.hot?.unread || 0) +
+      Number(feed.tab_counts.official?.unread || 0) +
+      Number(feed.tab_counts.freebies?.unread || 0);
   }
 
   const daily = raw?.aihot?.daily || getLatestIntelDailyBrief();

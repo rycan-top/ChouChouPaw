@@ -853,10 +853,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     onbReadiness.notifications = nsInit === "authorized" || nsInit === "provisional";
     if (payload.appVersion) {
       const verBadge = document.getElementById("appVersionBadge");
-      const shellVer = String(payload.appVersion).replace(/^v/, "");
-      if (verBadge) {
+      const shellVer = String(payload.appVersion).replace(/^v/i, "").trim();
+      if (shellVer) {
+        knownNativeAppVersion = shellVer;
+      }
+      if (verBadge && shellVer) {
         verBadge.textContent = "当前 v" + shellVer;
         verBadge.title = "当前版本 v" + shellVer;
+      }
+      // Re-evaluate pending update indicators immediately so a newer native shell
+      // clears any stale same-version banner, dot, or button right away.
+      if (availableUpdateState) {
+        updateAvailableIndicators(availableUpdateState);
       }
     }
     const axBadge = document.getElementById("onbAxBadge");
@@ -1002,10 +1010,83 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   let lastHotUpdateCheckAt = 0;
   let unifiedUpdateInFlight = false;
   let hotUpdateCheckInFlight = false;
+  let knownNativeAppVersion = (() => {
+    const raw = String(document.getElementById("appVersionBadge")?.textContent || "");
+    const m = raw.match(/v?(\\d+\\.\\d+\\.\\d+(?:\\.\\d+)?)/i);
+    return m ? m[1] : "";
+  })();
+  let hasCompletedUpdateCheck = false;
   const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
+  const APPLIED_SHELL_VER_KEY = "gc_applied_shell_ver_v1";
 
   const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";
   const APPLIED_HOT_SIG_KEY = "gc_applied_hot_sig_v1";
+
+  function compareSemverClient(a, b) {
+    const parse = (v) =>
+      String(v || "0.0.0")
+        .trim()
+        .replace(/^v/i, "")
+        .split("-")[0]
+        .split(".")
+        .map((n) => {
+          const x = Number.parseInt(n, 10);
+          return Number.isFinite(x) ? x : 0;
+        });
+    const pa = parse(a);
+    const pb = parse(b);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i += 1) {
+      const da = pa[i] ?? 0;
+      const db = pb[i] ?? 0;
+      if (da > db) return 1;
+      if (da < db) return -1;
+    }
+    return 0;
+  }
+
+  function maxSemverClient(...versions) {
+    let best = "";
+    for (const raw of versions) {
+      const clean = String(raw || "").replace(/^v/i, "").trim();
+      if (!clean) continue;
+      if (!best || compareSemverClient(clean, best) > 0) best = clean;
+    }
+    return best;
+  }
+
+  function getAppliedShellVersion() {
+    try {
+      return String(localStorage.getItem(APPLIED_SHELL_VER_KEY) || "").replace(/^v/i, "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function markShellVersionApplied(ver) {
+    const clean = String(ver || "").replace(/^v/i, "").trim();
+    if (!clean) return;
+    try { localStorage.setItem(APPLIED_SHELL_VER_KEY, clean); } catch {}
+  }
+
+  function getClientShellVersion(appRes, hotRes) {
+    return maxSemverClient(
+      knownNativeAppVersion,
+      appRes?.shell_version,
+      hotRes?.shell_version,
+      appRes?.current_version
+    );
+  }
+
+  function getClientEffectiveVersion(appRes, hotRes) {
+    return maxSemverClient(
+      getClientShellVersion(appRes, hotRes),
+      appRes?.effective_version,
+      hotRes?.effective_version,
+      appRes?.hot_version,
+      hotRes?.hot_version
+    );
+  }
 
   function isUpdateFlowActive() {
     return updateUiPhase === "downloading"
@@ -1022,6 +1103,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function hasPendingHotUpdate(hotRes) {
     if (!hotRes || typeof hotRes !== "object") return false;
     if (!hotRes.has_hot_update || hotRes.needs_shell_upgrade) return false;
+    const hotVer = String(hotRes.latest_version || "").replace(/^v/i, "").trim();
+    const curEffective = getClientEffectiveVersion(null, hotRes);
+    if (hotVer && curEffective && compareSemverClient(hotVer, curEffective) < 0) return false;
     const sig = getHotSig(hotRes);
     if (!sig) return true;
     try {
@@ -1055,24 +1139,64 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   function getUpdateSig(avail) {
     if (!avail) return "";
-    return [avail.kind || "", avail.version || "", avail.build || ""].join("@");
+    const kind = String(avail.kind || "");
+    const cleanVer = String(avail.version || "").replace(/^v/i, "").trim();
+    // Version-stable key for shell updates so dismissing vX.Y.Z survives hot-build changes & restarts.
+    if (kind === "shell" && cleanVer) return "shell@" + cleanVer;
+    return [kind, cleanVer, String(avail.build || "")].join("@");
+  }
+
+  function isUpdateBannerDismissed(avail) {
+    if (!avail || avail.kind !== "shell") return false;
+    try {
+      const saved = String(localStorage.getItem(HOME_UPDATE_DISMISS_KEY) || "").trim();
+      if (!saved) return false;
+      if (saved === getUpdateSig(avail)) return true;
+      const cleanVer = String(avail.version || "").replace(/^v/i, "").trim();
+      if (saved.startsWith("shell@") && cleanVer) {
+        const savedVer = saved.slice("shell@".length).split("@")[0].trim();
+        if (savedVer && compareSemverClient(savedVer, cleanVer) >= 0) return true;
+      }
+    } catch {}
+    return false;
   }
 
   function updateAvailableIndicators(avail) {
-    availableUpdateState = avail || null;
-    const hasShell = Boolean(avail && avail.kind === "shell");
-    const hasHot = Boolean(avail && avail.kind === "hot" && avail.pending !== false);
+    let nextAvail = avail || null;
+    if (nextAvail && nextAvail.kind === "shell") {
+      const targetVer = String(nextAvail.version || "").replace(/^v/i, "").trim();
+      const curShell = maxSemverClient(knownNativeAppVersion, nextAvail.shellVersion);
+      const curEffective = maxSemverClient(curShell, nextAvail.effectiveVersion);
+      const appliedShellVer = getAppliedShellVersion();
+      if (nextAvail.needsShellUpgrade) {
+        const minShellVer = String(nextAvail.minShellVersion || targetVer || "").replace(/^v/i, "").trim();
+        if ((minShellVer && curShell && compareSemverClient(minShellVer, curShell) <= 0) ||
+            (targetVer && curShell && compareSemverClient(targetVer, curShell) <= 0)) {
+          nextAvail = null;
+        }
+      } else {
+        if ((targetVer && curEffective && compareSemverClient(targetVer, curEffective) <= 0) ||
+            (targetVer && appliedShellVer && compareSemverClient(targetVer, appliedShellVer) <= 0)) {
+          nextAvail = null;
+        }
+      }
+    }
+
+    availableUpdateState = nextAvail;
+    const hasShell = Boolean(nextAvail && nextAvail.kind === "shell");
+    const hasHot = Boolean(nextAvail && nextAvail.kind === "hot" && nextAvail.pending !== false);
     const capsuleActive = isUpdateFlowActive() || Boolean(document.getElementById("updateRestartPill")?.classList.contains("visible"));
     if (!capsuleActive) {
       updateUiPhase = (hasShell || hasHot) ? "available" : "idle";
     }
-    const suppressDots = Boolean((hasShell && avail?.suppressDots) || capsuleActive);
+    const suppressDots = Boolean((hasShell && nextAvail?.suppressDots) || capsuleActive);
     // Single-surface update state machine:
     // - While downloading/installing/relaunching/error (capsuleActive), hide BOTH top banner and ALL indicator dots.
     // - Only show indicator dots when a target version/build genuinely newer than the active effective version is pending.
     const gearDot = document.getElementById("gearUpdateDot");
     const aboutNavDot = document.getElementById("settingsAboutUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
+    const stateTag = document.getElementById("settingsUpdateStateTag");
     const checkBtn = document.getElementById("btnCheckAppUpdates");
     const homeBanner = document.getElementById("homeUpdateBanner");
     const homeText = document.getElementById("homeUpdateBannerText");
@@ -1083,32 +1207,38 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (aboutNavDot) aboutNavDot.style.display = dotDisplay;
     if (settingsDot) settingsDot.style.display = dotDisplay;
 
-    const cleanVer = String(avail?.version || "").replace(/^v/, "");
+    const cleanVer = String(nextAvail?.version || "").replace(/^v/i, "").trim();
+    const curShell = maxSemverClient(knownNativeAppVersion, nextAvail?.shellVersion);
+    const isShellUpgradeOnly = Boolean(hasShell && nextAvail?.needsShellUpgrade);
+
+    if (stateTag) {
+      if (!hasShell && !hasHot && !capsuleActive && hasCompletedUpdateCheck) {
+        stateTag.textContent = lastUpdateCheckPayload?.hot_already_at_latest ? "热更新已是最新" : "已是最新版本";
+        stateTag.style.display = "inline-flex";
+      } else {
+        stateTag.style.display = "none";
+      }
+    }
 
     if (checkBtn && !checkBtn.disabled) {
       checkBtn.textContent = hasShell
-        ? (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新")
+        ? (isShellUpgradeOnly
+            ? (curShell && cleanVer ? ("更新外壳 v" + curShell + " → v" + cleanVer) : (cleanVer ? ("更新应用外壳 v" + cleanVer) : "更新应用外壳"))
+            : (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新"))
         : "检查更新";
       checkBtn.classList.toggle("primary", hasShell);
     }
 
     if (homeBanner) {
-      let dismissed = false;
-      if (hasShell) {
-        try {
-          dismissed = sessionStorage.getItem(HOME_UPDATE_DISMISS_KEY) === getUpdateSig(avail);
-        } catch {}
-      }
+      const dismissed = hasShell ? isUpdateBannerDismissed(nextAvail) : false;
       if (hasShell && !dismissed && !capsuleActive) {
-        const cleanVer = String(avail.version || "").replace(/^v/, "");
-        const curShell = String(avail.shellVersion || "").replace(/^v/, "");
         if (homeText) {
-          homeText.textContent = avail.needsShellUpgrade
-            ? ("原生客户端需更新至" + (cleanVer ? (" v" + cleanVer) : "新版") + (curShell ? ("（当前原生壳 v" + curShell + "）") : ""))
+          homeText.textContent = isShellUpgradeOnly
+            ? ("应用外壳需升级至" + (cleanVer ? (" v" + cleanVer) : "新版") + (curShell ? ("（当前外壳 v" + curShell + "）") : "") + "，点击原地更新")
             : ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新");
         }
         if (homeBtn && !homeBtn.disabled) {
-          homeBtn.textContent = "立即更新";
+          homeBtn.textContent = isShellUpgradeOnly ? "更新外壳" : "立即更新";
         }
         homeBanner.style.display = "flex";
       } else {
@@ -1404,6 +1534,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
       if (res?.ok) {
         relaunching = true;
+        markShellVersionApplied(version);
+        availableUpdateState = null;
+        updateAvailableIndicators(null);
         showUpdateRestartCountdown({ seconds: Number(res.countdown_seconds) || 3, finalText: "正在重启…" });
         return;
       }
@@ -1671,18 +1804,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const sizeBytes = Number(res?.size_bytes || 0);
       const canInstallNative = Boolean(window.webkit?.messageHandlers?.installAppUpdate && dlUrl);
       const includesHot = Boolean(res?.includes_hot_update);
+      const isShellUpgradeOnly = Boolean(res?.needs_shell_upgrade);
+      const cleanEffective = String(res?.effective_version || cleanShell || "").replace(/^v/i, "").trim();
       const hotSuffix = includesHot ? "（已同步包含最新热更新）" : "";
       openUpdateResultDialog({
         preferWebDialog: true,
-        badge: "发现新版本",
+        badge: isShellUpgradeOnly ? "需升级应用外壳" : "发现新版本",
         badgeTone: "warn",
-        title: cleanLatest ? ("发现新版本 v" + cleanLatest) : "发现新版本",
-        message: cleanShell && cleanLatest
-          ? ("当前版本 v" + cleanShell + "，检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？")
-          : (cleanLatest ? ("检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？") : ("检测到可用新版本" + hotSuffix + "。是否允许下载并安装此次更新？")),
+        title: isShellUpgradeOnly
+          ? (cleanLatest ? ("应用外壳需升级至 v" + cleanLatest) : "应用外壳需升级")
+          : (cleanLatest ? ("发现新版本 v" + cleanLatest) : "发现新版本"),
+        message: isShellUpgradeOnly
+          ? ("当前应用外壳为 v" + (cleanShell || "旧版") + (cleanEffective && cleanEffective !== cleanShell ? ("（热更新运行 v" + cleanEffective + "）") : "") + "，需升级安装包外壳至 v" + (cleanLatest || "新版") + "。是否允许下载并原地更新？")
+          : (cleanShell && cleanLatest
+              ? ("当前版本 v" + cleanShell + "，检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？")
+              : (cleanLatest ? ("检测到新版本 v" + cleanLatest + hotSuffix + "。是否允许下载并安装此次更新？") : ("检测到可用新版本" + hotSuffix + "。是否允许下载并安装此次更新？"))),
         notes: String(res?.notes || "").trim(),
         showFallbackNotes: true,
-        actionLabel: canInstallNative ? "允许并更新" : "前往下载 ↗",
+        actionLabel: canInstallNative ? (isShellUpgradeOnly ? "允许并更新外壳" : "允许并更新") : "前往下载 ↗",
         actionUrl: canInstallNative ? "" : dlUrl,
         primaryFn: canInstallNative
           ? () => {
@@ -1829,6 +1968,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         // so neither the gear blue dot nor any banner persists during or after reload.
         markHotBuildApplied(getHotSig(info));
         availableUpdateState = null;
+        updateAvailableIndicators(null);
         showUpdateRestartCountdown({
           seconds: Number(applyRes.countdown_seconds) || 3,
           finalText: "正在刷新…",
@@ -1898,13 +2038,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
 
       // 1. Evaluate shell update FIRST: only trigger when native shell upgrade is strictly required
-      //    (min_shell_version > shell_version) OR remote release is genuinely newer than active effective version.
-      const needsShell = Boolean(hotRes?.needs_shell_upgrade) || Boolean(appRes?.has_update);
+      //    (min_shell_version > curShell) OR remote release is genuinely newer than active effective version.
+      const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/i, "").trim();
+      const curShell = getClientShellVersion(appRes, hotRes);
+      const curEffective = getClientEffectiveVersion(appRes, hotRes);
+      const appliedShellVer = getAppliedShellVersion();
+      if (appliedShellVer && curShell && compareSemverClient(curShell, appliedShellVer) >= 0) {
+        try { localStorage.removeItem(APPLIED_SHELL_VER_KEY); } catch {}
+      }
+      const minShellVer = String(hotRes?.min_shell_version || "").replace(/^v/i, "").trim();
+      const needsShellUpgrade = Boolean(hotRes?.needs_shell_upgrade) &&
+        Boolean(minShellVer) &&
+        (!curShell || compareSemverClient(minShellVer, curShell) > 0);
+      const alreadyAppliedShell = Boolean(appliedShellVer && cleanVer && compareSemverClient(cleanVer, appliedShellVer) <= 0);
+      const hasNewerRelease = Boolean(appRes?.has_update) &&
+        Boolean(cleanVer) &&
+        !alreadyAppliedShell &&
+        (!curEffective || compareSemverClient(cleanVer, curEffective) > 0);
+      const needsShell = needsShellUpgrade || hasNewerRelease;
       if (needsShell) {
-        const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/, "");
-        const curShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
+        hasCompletedUpdateCheck = true;
         const dlUrl = String(appRes?.download_url || appRes?.releases_url || hotRes?.releases_url || "").trim();
-        const bothUpdating = Boolean(hotRes?.has_hot_update || hotRes?.needs_shell_upgrade);
+        const bothUpdating = Boolean(hotRes?.has_hot_update || needsShellUpgrade);
         const hotSig = getHotSig(hotRes);
         if (hotSig) markHotNotesSeen(hotSig);
         const combinedNotes = mergeShellAndHotNotes(appRes?.notes, bothUpdating ? hotRes?.notes : "");
@@ -1912,24 +2067,30 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           ...(appRes || {}),
           ok: true,
           has_update: true,
-          needs_shell_upgrade: Boolean(hotRes?.needs_shell_upgrade),
+          needs_shell_upgrade: needsShellUpgrade,
+          min_shell_version: minShellVer,
           includes_hot_update: bothUpdating,
           hot_sig: hotSig,
-          latest_version: cleanVer,
+          latest_version: cleanVer || minShellVer,
           current_version: curShell,
           shell_version: curShell,
+          effective_version: curEffective,
           download_url: dlUrl,
           releases_url: appRes?.releases_url || hotRes?.releases_url || dlUrl,
           size_bytes: Number(appRes?.size_bytes || 0),
-          message: hotRes?.needs_shell_upgrade ? (hotRes.message || appRes?.message) : (appRes?.message || ("发现新版本 v" + cleanVer)),
+          message: needsShellUpgrade
+            ? ("应用外壳需升级至 v" + (cleanVer || minShellVer) + (curShell ? ("（当前外壳 v" + curShell + "）") : ""))
+            : (appRes?.message || ("发现新版本 v" + cleanVer)),
           notes: combinedNotes || appRes?.notes || hotRes?.notes || "",
         };
         renderUpdateCheckResult(merged);
         updateAvailableIndicators({
           kind: "shell",
-          version: cleanVer,
+          version: cleanVer || minShellVer,
           shellVersion: curShell,
-          needsShellUpgrade: Boolean(hotRes?.needs_shell_upgrade),
+          effectiveVersion: curEffective,
+          minShellVersion: minShellVer,
+          needsShellUpgrade,
           build: hotSig,
           includesHot: bothUpdating,
           message: merged.message,
@@ -1957,13 +2118,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appErr = !appRes || appRes.status === "offline" || appRes.ok === false;
       const hotErr = !hotRes || hotRes.status === "offline" || hotRes.status === "invalid_manifest" || hotRes.ok === false;
       if (!appErr || !hotErr) {
-        const cleanShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
-        const cleanEffective = String(appRes?.effective_version || hotRes?.effective_version || cleanShell || "").replace(/^v/, "");
+        hasCompletedUpdateCheck = true;
         const hotSig = getHotSig(hotRes);
         if (hotSig && !pendingHot) {
           markHotNotesSeen(hotSig);
         }
         const hotNotesStr = hotRes?.hot_active ? String(hotRes?.notes || "").trim() : "";
+        const baseMsg = appRes && !appErr && appRes.message && !appRes.has_update
+          ? appRes.message
+          : ("当前已是最新版本（v" + (curEffective || curShell) + "）");
+        const upToDateRes = {
+          ...(appRes && !appErr ? appRes : {}),
+          ok: true,
+          has_update: false,
+          shell_version: curShell,
+          effective_version: curEffective,
+          current_version: curShell,
+          message: baseMsg,
+          notes: hotNotesStr,
+        };
+        lastUpdateCheckPayload = upToDateRes;
         if (pendingHot) {
           updateAvailableIndicators({
             kind: "hot",
@@ -1972,23 +2146,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
             pending: true,
           });
         } else {
-          // Current effective version equals target version (or hot update already applied):
+          // Current effective version equals or exceeds target version (or hot update already applied):
           // unconditionally clear banner and all indicator dots.
           updateAvailableIndicators(null);
         }
-        const baseMsg = appRes && !appErr && appRes.message
-          ? appRes.message
-          : ("当前已是最新版本（v" + cleanShell + "）");
-        const upToDateRes = {
-          ...(appRes && !appErr ? appRes : {}),
-          ok: true,
-          has_update: false,
-          shell_version: cleanShell,
-          effective_version: cleanEffective,
-          current_version: cleanShell,
-          message: baseMsg,
-          notes: hotNotesStr,
-        };
         if (!silent) {
           renderUpdateCheckResult(upToDateRes);
           showUpdateCheckFeedback(upToDateRes, { hotRes });
@@ -2030,14 +2191,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     if (availableUpdateState.kind === "shell") {
       if (!skipConfirm) {
-        const curShell = String(lastUpdateCheckPayload?.shell_version || lastUpdateCheckPayload?.current_version || "").replace(/^v/, "");
+        const curShell = maxSemverClient(
+          knownNativeAppVersion,
+          availableUpdateState.shellVersion,
+          lastUpdateCheckPayload?.shell_version,
+          lastUpdateCheckPayload?.current_version
+        );
+        const curEffective = maxSemverClient(
+          curShell,
+          availableUpdateState.effectiveVersion,
+          lastUpdateCheckPayload?.effective_version
+        );
         showUpdateCheckFeedback({
           ...(lastUpdateCheckPayload || {}),
           ok: true,
           has_update: true,
+          needs_shell_upgrade: Boolean(availableUpdateState.needsShellUpgrade || lastUpdateCheckPayload?.needs_shell_upgrade),
           includes_hot_update: Boolean(availableUpdateState.includesHot || lastUpdateCheckPayload?.includes_hot_update),
           hot_sig: availableUpdateState.build || lastUpdateCheckPayload?.hot_sig || "",
           shell_version: curShell,
+          effective_version: curEffective,
           latest_version: availableUpdateState.version || "",
           download_url: availableUpdateState.downloadUrl || lastUpdateDownloadUrl || "",
           size_bytes: Number(availableUpdateState.sizeBytes || lastUpdateCheckPayload?.size_bytes || 0),
@@ -2407,7 +2580,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   });
   document.getElementById("btnDismissHomeUpdate")?.addEventListener("click", () => {
     if (availableUpdateState) {
-      try { sessionStorage.setItem(HOME_UPDATE_DISMISS_KEY, getUpdateSig(availableUpdateState)); } catch {}
+      try { localStorage.setItem(HOME_UPDATE_DISMISS_KEY, getUpdateSig(availableUpdateState)); } catch {}
     }
     const homeBanner = document.getElementById("homeUpdateBanner");
     if (homeBanner) homeBanner.style.display = "none";
@@ -3737,10 +3910,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const isRefOnly = item.data_mode === "reference";
       const isAiStudio = item.card_kind === "ai_studio";
       const badgeHref = isAiStudio ? (item.usage_url || item.url || "") : (item.url || "");
+      const billingHref = isAiStudio && item.url && item.url !== badgeHref ? item.url : "";
       const badgeContent = fmtInkBadge(item.badge || "");
-      const topRightPillHtml = badgeHref
-        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + esc(isAiStudio ? "前往 AI Studio 用量与账单页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
+      const mainPillHtml = badgeHref
+        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + esc(isAiStudio ? "前往 AI Studio 用量页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
         : '<span class="prov-plan-pill">' + badgeContent + '</span>';
+      const billingPillHtml = billingHref
+        ? '<a class="prov-plan-pill ent-badge-link is-sub" href="' + esc(billingHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="前往 AI Studio 账单页查看赠金余量">账单<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
+        : '';
+      const topRightPillHtml = billingPillHtml
+        ? '<span class="ent-badge-group">' + mainPillHtml + billingPillHtml + '</span>'
+        : mainPillHtml;
       let rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\\s*/, "");
       if (isAiStudio && String(item.badge || "").includes("Key 已连通")) {
         rawPrimary = rawPrimary.replace(/\\s*·\\s*Key 已连通/, "");
@@ -4616,7 +4796,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     };
     root.querySelectorAll("[data-ai-studio-config]").forEach((el) => {
       el.onclick = (ev) => {
-        if (ev.target?.closest?.("a")) return;
+        if (el.tagName === "BUTTON") {
+          ev.stopPropagation();
+          openAiStudioDialog();
+          return;
+        }
+        if (ev.target?.closest?.("a, button")) return;
         openAiStudioDialog();
       };
       if (el.getAttribute("role") === "button") {
@@ -4646,7 +4831,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     };
     root.querySelectorAll("[data-ai-studio-refresh]").forEach((btn) => {
-      btn.onclick = () => runAiStudioProbe(btn);
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        runAiStudioProbe(btn);
+      };
     });
 
     window.__gcRefreshQuotaAlertPanel = () => {

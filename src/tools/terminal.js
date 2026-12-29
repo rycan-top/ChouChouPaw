@@ -5,6 +5,7 @@ import path from "node:path";
 import { resolveOsascript, homeDir } from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { distillLogText, stripAnsiAndProgress } from "../harness.js";
 import { spillOversizedOutput } from "../response_guard.js";
 import {
   closeKittySession,
@@ -1473,7 +1474,7 @@ export async function readTerminalOutput(
     rawForSlice = screenSlice.text;
   }
 
-  const extracted = extractTailLines(rawForSlice, {
+  const extracted = extractTailLines(stripAnsiAndProgress(rawForSlice), {
     lines,
     trimTrailingBlankLines: trim_trailing_blank_lines,
   });
@@ -1485,9 +1486,18 @@ export async function readTerminalOutput(
   if (typeof finalOutput === "string" && finalOutput.length > TERMINAL_OUTPUT_MAX_CHARS) {
     charTruncated = true;
     fullOutputPath = spillOversizedOutput("terminal_output", finalOutput);
-    const omitted = finalOutput.length - TERMINAL_OUTPUT_MAX_CHARS;
+    const distilled = distillLogText(finalOutput, {
+      lineThreshold: 40,
+      charThreshold: TERMINAL_OUTPUT_MAX_CHARS,
+      headLines: 8,
+      tailLines: 25,
+    });
+    const baseOut = distilled.text.length > TERMINAL_OUTPUT_MAX_CHARS
+      ? distilled.text.slice(-TERMINAL_OUTPUT_MAX_CHARS)
+      : distilled.text;
+    const omitted = Math.max(0, finalOutput.length - baseOut.length);
     const pathNote = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
-    finalOutput = `...[omitted ${omitted} leading chars${pathNote}]\n${finalOutput.slice(-TERMINAL_OUTPUT_MAX_CHARS)}`;
+    finalOutput = `${baseOut}\n...[distilled terminal output, omitted ${omitted} chars${pathNote}]`;
   }
 
   return {

@@ -186,7 +186,7 @@ try {
     assert.equal(redactSensitiveText("Authorization: Bearer abcdefgh12345678"), "Authorization: Bearer [REDACTED]");
 
     // Turn switch OFF -> zero calls even after advancing clock
-    engine.setChannelEnabled("anthropic", false);
+    engine.setChannelEnabled("anthropic", false, "c-1");
     now += 10_000_000;
     const uOff = await engine.runUsage("anthropic", { id: "c-1", label: "主账号" }, { force: true });
     assert.equal(uOff.status, "disabled");

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
-import { distillAndPersistLog } from "../harness.js";
+import { distillAndPersistLog, escapeRegExp, persistFullLog, stripAnsiAndProgress } from "../harness.js";
 import { currentCaller } from "../caller_context.js";
 import { readWorkspaceStateSync } from "./workspace.js";
 import { augmentedPath, homeDir, resolveShell, shellCommand } from "../platform.js";
@@ -234,15 +234,86 @@ export function getDefaultShellSoftTimeoutMs() {
   return 14_000;
 }
 
+function formatShellOutputByMode(fullText, { ok = true, output_mode = "auto", filter = "", label = "run-shell" } = {}) {
+  const cleanFilter = String(filter || "").trim();
+  const mode = cleanFilter && output_mode === "auto" ? "filter" : (output_mode || "auto");
+  if (mode === "auto") {
+    return distillAndPersistLog(fullText, { label, compactSuccess: ok }).text;
+  }
+  const cleaned = stripAnsiAndProgress(fullText);
+  const rawLines = cleaned.split("\n");
+  const lines = rawLines.length > 1 && rawLines[rawLines.length - 1] === "" ? rawLines.slice(0, -1) : rawLines;
+  const totalLines = lines.length;
+
+  if (mode === "head" || mode === "tail") {
+    const limitLines = 40;
+    const capChars = 2_500;
+    const picked = mode === "head" ? lines.slice(0, limitLines) : lines.slice(-limitLines);
+    let body = picked.join("\n");
+    const clipped = totalLines > limitLines || body.length > capChars;
+    if (body.length > capChars) {
+      body = mode === "head" ? body.slice(0, capChars) : body.slice(-capChars);
+    }
+    if (!clipped) return body;
+    const logPath = persistFullLog(fullText, { label: `${label}-${mode}` });
+    const pathNote = logPath ? `; full log: ${logPath}` : "";
+    return `${body}\n[${mode}: showing ${picked.length}/${totalLines} lines${pathNote}]`;
+  }
+
+  if (mode === "filter") {
+    if (!cleanFilter) {
+      return distillAndPersistLog(fullText, { label, compactSuccess: ok }).text;
+    }
+    let re;
+    try {
+      re = new RegExp(cleanFilter, "i");
+    } catch {
+      re = new RegExp(escapeRegExp(cleanFilter), "i");
+    }
+    const hits = [];
+    for (let i = 0; i < totalLines; i += 1) {
+      if (re.test(lines[i])) hits.push(i);
+    }
+    const headerLines = lines.slice(0, Math.min(3, totalLines)).filter((l) => /^(Exit code:|CWD:)/.test(l));
+    if (hits.length === 0) {
+      const logPath = totalLines > 10 ? persistFullLog(fullText, { label: `${label}-filter` }) : null;
+      const pathNote = logPath ? `; full log: ${logPath}` : "";
+      return `${headerLines.join("\n")}\n[filter "${cleanFilter}": 0 matches in ${totalLines} lines${pathNote}]`.trim();
+    }
+    const keep = new Set();
+    for (const idx of hits) {
+      for (let j = Math.max(0, idx - 1); j <= Math.min(totalLines - 1, idx + 1); j += 1) keep.add(j);
+    }
+    const sorted = [...keep].sort((a, b) => a - b);
+    const out = [...headerLines];
+    let prev = -2;
+    for (const idx of sorted) {
+      if (prev >= 0 && idx > prev + 1) out.push("---");
+      out.push(`L${idx + 1}: ${lines[idx]}`);
+      prev = idx;
+    }
+    const capChars = 3_000;
+    let body = out.join("\n");
+    if (body.length > capChars) body = `${body.slice(0, capChars)}\n...[filter output capped at ${capChars} chars]`;
+    const logPath = sorted.length < totalLines ? persistFullLog(fullText, { label: `${label}-filter` }) : null;
+    const pathNote = logPath ? `; full log: ${logPath}` : "";
+    return `${body}\n[filter "${cleanFilter}": ${hits.length} hit(s) in ${totalLines} lines${pathNote}]`;
+  }
+
+  return distillAndPersistLog(fullText, { label, compactSuccess: ok }).text;
+}
+
 export function registerShellTools(server) {
   const defaultTimeout = getDefaultShellTimeoutMs();
   server.tool(
     "run_shell",
-    "Run a local shell command (output >80 lines or 4k chars is distilled with full log saved under ~/.gemini-cooperation/logs/; long commands >14s auto-promote to background jobs with job_id to avoid gateway timeouts).",
+    "Run shell command (>80L/4k distilled + log saved; >14s auto-promotes to background job_id). Supports output_mode(auto|head|tail|filter)+filter.",
     {
-      command: z.string().min(1).describe("Shell command"),
-      cwd: z.string().optional().describe("Working directory"),
+      command: z.string().min(1),
+      cwd: z.string().optional(),
       timeout_ms: z.number().int().min(1000).max(300_000).optional().default(defaultTimeout),
+      output_mode: z.enum(["auto", "head", "tail", "filter"]).optional().default("auto"),
+      filter: z.string().min(1).optional(),
     },
     {
       readOnlyHint: false,
@@ -250,7 +321,7 @@ export function registerShellTools(server) {
       idempotentHint: false,
       openWorldHint: true,
     },
-    async ({ command, cwd, timeout_ms }) => {
+    async ({ command, cwd, timeout_ms, output_mode = "auto", filter }) => {
       try {
         const policy = checkShellPolicy(command);
         if (!policy.allowed) {
@@ -374,7 +445,6 @@ export function registerShellTools(server) {
             donePromise,
             new Promise((resolve) => {
               softTimer = setTimeout(() => resolve({ finished: false }), softLimit);
-              softTimer.unref?.();
             }),
           ]);
           if (softTimer) clearTimeout(softTimer);
@@ -408,7 +478,7 @@ export function registerShellTools(server) {
           if (rawLog.trim()) sections.push(`--- OUTPUT ---\n${rawLog.trimEnd()}`);
           else sections.push("(no output)");
           return textResult(
-            distillAndPersistLog(sections.join("\n\n"), { label: "run-shell", compactSuccess: ok }).text,
+            formatShellOutputByMode(sections.join("\n\n"), { ok, output_mode, filter, label: "run-shell" }),
             !ok,
           );
         }
@@ -422,7 +492,9 @@ export function registerShellTools(server) {
           if (res.stdout?.trim()) sections.push(`--- STDOUT ---\n${res.stdout.trimEnd()}`);
           if (res.stderr?.trim()) sections.push(`--- STDERR ---\n${res.stderr.trimEnd()}`);
           if (!res.stdout?.trim() && !res.stderr?.trim()) sections.push("(no output)");
-          return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell", compactSuccess: true }).text);
+          return textResult(
+            formatShellOutputByMode(sections.join("\n\n"), { ok: true, output_mode, filter, label: "run-shell" }),
+          );
         }
         const sections = [
           `Exit code: ${res.exitCode}${res.killed ? " (timed out)" : ""}`,
@@ -433,7 +505,10 @@ export function registerShellTools(server) {
         if (!res.stdout?.trim() && !res.stderr?.trim()) {
           sections.push(`Error: ${res.error}`);
         }
-        return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell" }).text, true);
+        return textResult(
+          formatShellOutputByMode(sections.join("\n\n"), { ok: false, output_mode, filter, label: "run-shell" }),
+          true,
+        );
       } catch (err) {
         return textResult(`Error running command: ${err.message}`, true);
       }

@@ -295,10 +295,16 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
 {
   const liveHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-live-quota-"));
   try {
-    // Opt-in unofficial channels default to OFF; explicitly enable for live parser verification
-    for (const pid of ["openai", "anthropic", "github-copilot", "cursor", "workbuddy"]) {
-      assert.equal(defaultQuotaEngine.isChannelEnabled(pid), false, `${pid} unofficial channel must default to OFF`);
-      defaultQuotaEngine.setChannelEnabled(pid, true);
+    // Opt-in unofficial channels default to OFF; explicitly enable per-account for live parser verification
+    for (const [pid, aid] of [
+      ["openai", "openai-slot-1"],
+      ["anthropic", "anthropic-slot-1"],
+      ["github-copilot", "gh-1"],
+      ["cursor", "cur-1"],
+      ["workbuddy", "wb-auto"],
+    ]) {
+      assert.equal(defaultQuotaEngine.isChannelEnabled(pid, aid), false, `${pid} unofficial channel must default to OFF`);
+      defaultQuotaEngine.setChannelEnabled(pid, true, aid);
     }
     // 8a. Codex wham/usage via bound CLI slot (must not crash on undefined `estimated`)
     const codexDir = path.join(liveHome, ".codex");

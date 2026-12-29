@@ -121,7 +121,11 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
   const visibleUnreadCount = (tabCounts, fallbackTotal) => {
     if (getSetting("news_extra_sources_enabled", "0") === "1") return fallbackTotal;
     if (tabCounts && typeof tabCounts === "object") {
-      return Number(tabCounts.hot?.unread || 0) + Number(tabCounts.official?.unread || 0);
+      return (
+        Number(tabCounts.hot?.unread || 0) +
+        Number(tabCounts.official?.unread || 0) +
+        Number(tabCounts.freebies?.unread || 0)
+      );
     }
     return fallbackTotal;
   };

@@ -107,12 +107,12 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     },
     {
       instructions: [
-        `${serverName} Harness efficiency rules (prevent tool-call limit & minimize tokens):`,
-        "1. Orient then targeted read: start with project_bootstrap / file_outline, then read exact start_line/end_line ranges. NEVER loop broad search -> full batch_read -> broad search.",
-        "2. Batch via batch_invoke / do_all_process: bundle 2+ independent reads/searches with parallel=true in batch_invoke or do_all_process, or chain dependent edit->diagnose->verify->handoff with parallel=false in ONE round-trip (write/verify ok steps auto-summarize; write steps still enforce per-step guardrails/approval).",
-        "3. Server-side wait (NO polling loops): use wait_for_task(task_id) for background shell jobs, desktop tasks, or Antigravity tasks instead of repeatedly calling get_*_status or read_shell_job.",
-        "4. Cross-group & heavy work: reach all 72+ tools via find_tools + invoke_tool (or directly inside do_all_process); delegate >10-file refactors to local Antigravity after user confirmation.",
-        "5. Failure & turn discipline: on any error, read the error summary and fix args before retrying (max 2 retries, never blind-retry). For long tasks needing >6-8 top-level tool calls, split across user turns proactively and report progress before hitting client call limits.",
+        `${serverName} efficiency rules:`,
+        "1. General questions: answer directly WITHOUT calling MCP; only call MCP for local files, code, queue, or quota.",
+        "2. Orient then targeted read: start with project_bootstrap / file_outline, then read exact start_line/end_line ranges (never loop broad search -> full read).",
+        "3. Batch calls: bundle 2+ independent reads/searches via batch_invoke (or do_all_process parallel=true), or chain edit->diagnose->verify in do_all_process; use wait_for_task instead of status polling.",
+        "4. Cross-group & heavy work: reach internal tools via find_tools + invoke_tool; for >3-5 file refactors, ask user before delegating to local Antigravity (start_desktop_task).",
+        "5. Failure & session discipline: read error hints/line numbers before retrying (max 2 retries); after 6-8 top-level calls, report progress or write_handoff for a fresh session.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -201,7 +201,10 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
             );
           }
         }
-        let result = guardToolResult(name, await cb(toolArgs, extra));
+        const isHandoffSummarySave = name === "conv_organize" && String(toolArgs?.summary || "").trim().length >= 40;
+        let result = guardToolResult(name, await cb(toolArgs, extra), {
+          suppressRecord: Boolean(extra?.__suppressBudgetRecord) || isHandoffSummarySave,
+        });
         if (
           WRITE_FOOTER_TOOLS.has(name) &&
           result &&
@@ -302,14 +305,32 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     freezeToolList,
   });
 
+  const formatDefaultVal = (val) => {
+    if (val === undefined) return undefined;
+    if (typeof val === "string") return val.length <= 24 ? JSON.stringify(val) : `${JSON.stringify(val.slice(0, 21))}…`;
+    if (typeof val === "number" || typeof val === "boolean" || val === null) return String(val);
+    if (Array.isArray(val) && val.length === 0) return "[]";
+    if (val && typeof val === "object" && Object.keys(val).length === 0) return "{}";
+    return undefined;
+  };
+
   const unwrapZodType = (node) => {
     let cur = node;
     let desc = cur?.description || cur?._def?.description || "";
     let optional = false;
+    let defaultVal;
     for (let depth = 0; depth < 6 && cur?._def; depth += 1) {
       const tn = cur._def.typeName;
       if (!desc && cur._def.description) desc = cur._def.description;
-      if (tn === "ZodOptional" || tn === "ZodDefault" || tn === "ZodNullable") {
+      if (tn === "ZodDefault") {
+        optional = true;
+        if (defaultVal === undefined && typeof cur._def.defaultValue === "function") {
+          try {
+            defaultVal = cur._def.defaultValue();
+          } catch {}
+        }
+        cur = cur._def.innerType;
+      } else if (tn === "ZodOptional" || tn === "ZodNullable") {
         optional = true;
         cur = cur._def.innerType;
       } else if (tn === "ZodEffects") {
@@ -320,6 +341,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     }
     const tn = cur?._def?.typeName || "";
     let type = "any";
+    let enumValues = null;
     if (tn === "ZodString") type = "string";
     else if (tn === "ZodNumber") type = "number";
     else if (tn === "ZodBoolean") type = "boolean";
@@ -327,12 +349,19 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     else if (tn === "ZodObject" || tn === "ZodRecord") type = "object";
     else if (tn === "ZodEnum") {
       const vals = Array.isArray(cur._def?.values) ? cur._def.values : [];
-      type = vals.length && vals.length <= 5 ? vals.join("|") : "enum";
+      enumValues = vals.slice(0, 16);
+      type = vals.length && vals.length <= 16 ? vals.join("|") : `${vals.slice(0, 12).join("|")}|...(+${vals.length - 12})`;
     }
-    return { optional, type, desc: String(desc || "").replace(/\s+/g, " ").trim() };
+    return {
+      optional,
+      type,
+      enumValues,
+      defaultVal,
+      desc: String(desc || "").replace(/\s+/g, " ").trim(),
+    };
   };
 
-  const extractToolParams = (schema) => {
+  const extractToolParams = (schema, { detailed = false } = {}) => {
     if (!schema) return [];
     const shape =
       (schema.shape && typeof schema.shape === "object" ? schema.shape : null) ||
@@ -340,13 +369,26 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
       (typeof schema === "object" && !schema._def ? schema : null);
     if (!shape || typeof shape !== "object") return [];
     const entries = Object.entries(shape);
-    const formatted = entries.slice(0, 12).map(([k, v]) => {
-      const { optional, type, desc } = unwrapZodType(v);
+    const maxParams = detailed ? 20 : 12;
+    const formatted = entries.slice(0, maxParams).map(([k, v]) => {
+      const { optional, type, enumValues, defaultVal, desc } = unwrapZodType(v);
       const key = optional ? `${k}?` : k;
-      const shortDesc = desc.length > 60 ? `${desc.slice(0, 59)}…` : desc;
-      return shortDesc ? `${key} (${type}): ${shortDesc}` : `${key} (${type})`;
+      const defStr = formatDefaultVal(defaultVal);
+      const meta = defStr !== undefined ? `(${type}) [default=${defStr}]` : `(${type})`;
+      const shortDesc = desc.length > (detailed ? 90 : 60) ? `${desc.slice(0, detailed ? 89 : 59)}…` : desc;
+      if (detailed) {
+        return {
+          name: k,
+          required: !optional,
+          type,
+          ...(enumValues ? { enum: enumValues } : {}),
+          ...(defaultVal !== undefined ? { default: defaultVal } : {}),
+          ...(shortDesc ? { desc: shortDesc } : {}),
+        };
+      }
+      return shortDesc ? `${key} ${meta}: ${shortDesc}` : `${key} ${meta}`;
     });
-    if (entries.length > 12) formatted.push(`...(+${entries.length - 12} more params)`);
+    if (!detailed && entries.length > maxParams) formatted.push(`...(+${entries.length - maxParams} more params)`);
     return formatted;
   };
 
@@ -363,11 +405,11 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
   // preserving Prompt Cache and working reliably over stateless Streamable HTTP.
   server.tool(
     "find_tools",
-    "Discover any registered MCP tool (including tools outside the current group) by keyword or group, then call it directly via invoke_tool without switching profiles.",
+    "Discover any registered MCP tool by keyword/group, then call via invoke_tool.",
     {
-      query: z.string().optional().describe("Keyword matching tool name or description"),
-      group: z.enum(TOOL_PROFILES).optional().describe("Filter by scenario group"),
-      include_params: z.boolean().optional().default(true).describe("Include parameter names"),
+      query: z.string().optional(),
+      group: z.enum(TOOL_PROFILES).optional(),
+      include_params: z.boolean().optional().default(true),
     },
     {
       readOnlyHint: true,
@@ -394,6 +436,32 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           by_group: byGroup,
         }));
       }
+      // Exact tool-name lookup: return only that single tool with full enums + defaults
+      if (q && Object.prototype.hasOwnProperty.call(reg, q) && (!groupSet || groupSet.has(q))) {
+        const info = reg[q];
+        const desc = String(info?.description || "").trim().split("\n")[0];
+        const entry = {
+          name: q,
+          exact: true,
+          groups: findToolGroups(q),
+          read_only: Boolean(info?.annotations?.readOnlyHint),
+          enabled: info?.enabled !== false,
+          desc: desc.length > 180 ? `${desc.slice(0, 179)}…` : desc,
+          ...(include_params
+            ? {
+                params: extractToolParams(info?.inputSchema),
+                param_specs: extractToolParams(info?.inputSchema, { detailed: true }),
+              }
+            : {}),
+        };
+        return textResult(JSON.stringify({
+          total: 1,
+          returned: 1,
+          exact: true,
+          active_profile: currentProfile,
+          matches: [entry],
+        }));
+      }
       const matches = [];
       for (const [name, info] of Object.entries(reg)) {
         if (groupSet && !groupSet.has(name)) continue;
@@ -404,10 +472,10 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         }
         matches.push({ name, info, desc, groups });
       }
-      const compactMode = matches.length > 15;
+      const compactMode = matches.length > 8;
       const limit = compactMode ? 20 : matches.length;
       const out = matches.slice(0, limit).map(({ name, info, desc, groups }) => {
-        const maxDesc = compactMode ? 80 : 140;
+        const maxDesc = compactMode ? 72 : 100;
         const entry = {
           name,
           groups,
@@ -415,7 +483,12 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           enabled: info?.enabled !== false,
           desc: desc.length > maxDesc ? `${desc.slice(0, maxDesc)}…` : desc,
         };
-        if (include_params && !compactMode) entry.params = extractToolParams(info?.inputSchema);
+        if (include_params && !compactMode) {
+          entry.params = extractToolParams(info?.inputSchema);
+          if (matches.length === 1) {
+            entry.param_specs = extractToolParams(info?.inputSchema, { detailed: true });
+          }
+        }
         return entry;
       });
       return textResult(JSON.stringify({
@@ -430,10 +503,10 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
 
   server.tool(
     "invoke_tool",
-    "Invoke ANY registered MCP tool (even outside the current group) with full guardrails, pause gate, PIN approval, and audit logging. Preserves Prompt Cache; use find_tools first to inspect tool names/params.",
+    "Invoke any registered MCP tool by name with full guardrails/PIN/audit (call find_tools first).",
     {
-      tool: z.string().min(1).describe("Registered tool name"),
-      args: z.record(z.string(), z.any()).optional().default({}).describe("Arguments object"),
+      tool: z.string().min(1),
+      args: z.record(z.string(), z.any()).optional().default({}),
     },
     {
       // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target tool.

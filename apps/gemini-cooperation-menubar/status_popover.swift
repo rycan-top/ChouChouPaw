@@ -414,15 +414,44 @@ final class MenubarStatusPopoverViewController: NSViewController {
         }
     }
 
+    private static func compareSemver(_ a: String, _ b: String) -> Int {
+        let parse: (String) -> [Int] = { raw in
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                .components(separatedBy: "-").first ?? "0.0.0"
+            return clean.split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let pa = parse(a)
+        let pb = parse(b)
+        let n = max(pa.count, pb.count, 3)
+        for i in 0..<n {
+            let da = i < pa.count ? pa[i] : 0
+            let db = i < pb.count ? pb[i] : 0
+            if da != db { return da > db ? 1 : -1 }
+        }
+        return 0
+    }
+
     private func applyUpdateStatusDict(_ dict: [String: Any]) -> (hasUpdate: Bool, checkedAt: String) {
-        let hasAppUpdate = (dict["has_update"] as? Bool) == true
+        var hasAppUpdate = (dict["has_update"] as? Bool) == true
         let updateKind = (dict["kind"] as? String) ?? "none"
         let updateLatestVer = (dict["latest_version"] as? String) ?? ""
+        let needsShellUpgrade = (dict["needs_shell_upgrade"] as? Bool) == true
         let checkedAt = (dict["checked_at"] as? String) ?? ""
+        let bundleShellVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
+        if hasAppUpdate && updateKind == "shell" && !needsShellUpgrade && !updateLatestVer.isEmpty && !bundleShellVer.isEmpty {
+            if Self.compareSemver(updateLatestVer, bundleShellVer) <= 0 {
+                hasAppUpdate = false
+            }
+        }
         self.hasPendingUpdate = hasAppUpdate
         if hasAppUpdate {
             if updateKind == "shell" && !updateLatestVer.isEmpty {
-                self.pendingUpdateTooltip = self.tr("发现新版本 v\(updateLatestVer)，点击更新", "Update v\(updateLatestVer) available — click to update")
+                if needsShellUpgrade && !bundleShellVer.isEmpty {
+                    self.pendingUpdateTooltip = self.tr("应用外壳需升级至 v\(updateLatestVer)（当前外壳 v\(bundleShellVer)）", "App shell update v\(updateLatestVer) required (current v\(bundleShellVer))")
+                } else {
+                    self.pendingUpdateTooltip = self.tr("发现新版本 v\(updateLatestVer)，点击更新", "Update v\(updateLatestVer) available — click to update")
+                }
             } else if updateKind == "hot" {
                 self.pendingUpdateTooltip = self.tr("发现可用热更新，点击立即更新", "Hot update available — click to update")
             } else {

@@ -10,7 +10,8 @@ export const DEFAULT_OAUTH_STATE_PATH = path.join(homeDir(), ".gemini", "mac-mcp
 const DEFAULT_STATE_PATH = DEFAULT_OAUTH_STATE_PATH;
 const DEFAULT_SECRETS_PATH = path.join(homeDir(), ".gemini", "mac-mcp-secrets.json");
 const ACCESS_TOKEN_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
-const REFRESH_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days (sliding on every refresh)
+export const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days (sliding on refresh)
+export const REFRESH_TOKEN_ABSOLUTE_MAX_MS = 180 * 24 * 60 * 60 * 1000; // 180 days absolute cap from initial grant
 
 function ensureDir(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -739,8 +740,25 @@ export class OAuth21Provider {
       this._reloadStateIfChanged();
       const refreshToken = params.get("refresh_token") || "";
       let stored = this.state.refreshTokens[refreshToken];
-      if (!stored || stored.expiresAt < Date.now()) {
-        return { status: 400, json: { error: "invalid_grant", error_description: "Invalid or expired refresh_token" } };
+      const now = Date.now();
+      const createdAt = Number(stored?.createdAt || 0);
+      const absoluteExpiresAt = stored
+        ? Number(stored.absoluteExpiresAt || (createdAt > 0 ? createdAt + REFRESH_TOKEN_ABSOLUTE_MAX_MS : 0))
+        : 0;
+      if (!stored || stored.expiresAt < now || (absoluteExpiresAt > 0 && now >= absoluteExpiresAt)) {
+        if (stored) {
+          delete this.state.refreshTokens[refreshToken];
+          this._saveState();
+        }
+        return {
+          status: 400,
+          json: {
+            error: "invalid_grant",
+            error_description: absoluteExpiresAt > 0 && now >= absoluteExpiresAt
+              ? "Refresh token exceeded maximum lifetime (180 days); please re-authorize"
+              : "Invalid or expired refresh_token",
+          },
+        };
       }
 
       const effectiveParams = new URLSearchParams(params);
@@ -756,8 +774,8 @@ export class OAuth21Provider {
         return { status: 400, json: { error: "invalid_grant", error_description: "client_id mismatch" } };
       }
 
-      // Preserve the existing refresh_token with a sliding 365-day TTL so clients that do not
-      // overwrite refresh_token (or concurrent Google OpenAuth shards) never lose authorization.
+      // Preserve the existing refresh_token with a 90-day sliding TTL capped at 180 days from initial grant
+      // so concurrent Google OpenAuth shards stay stable while tokens still naturally expire.
       return this._issueTokenPair(clientAuth.client.client_id, stored.scope, {
         existingRefreshToken: refreshToken,
       });
@@ -777,6 +795,12 @@ export class OAuth21Provider {
     const prevRefresh = options.existingRefreshToken
       ? this.state.refreshTokens[options.existingRefreshToken]
       : null;
+    const createdAt = Number(prevRefresh?.createdAt || now);
+    const maxAbsolute = createdAt + REFRESH_TOKEN_ABSOLUTE_MAX_MS;
+    const absoluteExpiresAt = prevRefresh?.absoluteExpiresAt
+      ? Math.min(Number(prevRefresh.absoluteExpiresAt), maxAbsolute)
+      : maxAbsolute;
+    const expiresAt = Math.min(now + REFRESH_TOKEN_TTL_MS, absoluteExpiresAt);
 
     this.state.accessTokens[accessToken] = {
       clientId,
@@ -787,9 +811,10 @@ export class OAuth21Provider {
     this.state.refreshTokens[refreshToken] = {
       clientId,
       scope: scope || "mcp:tools",
-      createdAt: prevRefresh?.createdAt || now,
+      createdAt,
       lastRefreshedAt: now,
-      expiresAt: now + REFRESH_TOKEN_TTL_MS,
+      absoluteExpiresAt,
+      expiresAt,
     };
     this._saveState();
 
@@ -805,6 +830,22 @@ export class OAuth21Provider {
     };
   }
 
+  updateClientDetectedName(clientId, detectedName) {
+    const cleanId = String(clientId || "").trim();
+    const cleanName = String(detectedName || "").trim().slice(0, 64);
+    if (!cleanId || !cleanName || /^(mcp|static|local|oauth|mcp client)$/i.test(cleanName)) return false;
+    this._reloadStateIfChanged();
+    const client = this.state.clients[cleanId];
+    if (!client) return false;
+    if (client.detected_client_name === cleanName) return false;
+    client.detected_client_name = cleanName;
+    if (!client.client_name || /^(mcp|mcp client)$/i.test(String(client.client_name).trim())) {
+      client.client_name = cleanName;
+    }
+    this._saveState();
+    return true;
+  }
+
   verifyAccessToken(token) {
     if (!token) return null;
     this._reloadStateIfChanged();
@@ -816,6 +857,11 @@ export class OAuth21Provider {
       return null;
     }
     const client = record.clientId ? this.state.clients[record.clientId] : null;
-    return { ...record, client_name: client?.client_name || null };
+    return {
+      ...record,
+      client_name: client?.client_name || null,
+      detected_client_name: client?.detected_client_name || null,
+      redirect_uris: Array.isArray(client?.redirect_uris) ? client.redirect_uris : [],
+    };
   }
 }

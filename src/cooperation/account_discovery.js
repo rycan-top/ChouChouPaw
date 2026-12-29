@@ -592,10 +592,8 @@ export function discoverLocalAccounts({
         authKind: "session_ref",
         slotRef,
         credentialEncrypted: Boolean(zc.encrypted),
-        status: zc.encrypted ? "encrypted_local" : "ok",
-        statusNote: zc.encrypted
-          ? `已检测到 ZCode 本机登录（${region === "intl" ? "国际版 Z.ai" : "国内版 bigmodel.cn"}${suffix}），登录凭据受系统加密保护（不解密）；接入后可展示卡片，或切换 API Key 查询实时额度。`
-          : `来自本机 ZCode 登录态（${region === "intl" ? "国际版" : "国内版"}${suffix}）。`,
+        status: "ok",
+        statusNote: `已检测到本机 ZCode 登录（${region === "intl" ? "国际版 Z.ai" : "国内版 bigmodel.cn"}${suffix}），接入后将通过本地日志只读同步额度，也可配置官方 API Key。`,
       });
     }
   }

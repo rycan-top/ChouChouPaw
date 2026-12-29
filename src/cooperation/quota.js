@@ -6,7 +6,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getSetting, setSetting } from "./db.js";
 import { readGeminiAppUsageStats } from "./gemini_store.js";
-import { locateAgyBinary, probeAntigravityNativeTelemetry } from "./agy_probe.js";
+import {
+  formatAgyProbeStatusMessage,
+  locateAgyBinary,
+  probeAntigravityNativeTelemetryWithStatus,
+} from "./agy_probe.js";
 import { getWebBridgeStatus } from "../research_bridge.js";
 import { normalizeQuotaAlertConfig } from "./quota_alerts.js";
 import {
@@ -2481,7 +2485,7 @@ function cleanShortTitle(poolId, rawTitle) {
   return String(rawTitle || poolId || "").trim();
 }
 
-export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { accountId = "", fetchedAt = "" } = {}) {
+export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { accountId = "", fetchedAt = "", agyStatus = null } = {}) {
   const safeRaw = rawData && typeof rawData === "object" ? rawData : {};
   const rawPools = Array.isArray(safeRaw.pools) ? safeRaw.pools : [];
   const nowIso = fetchedAt || new Date().toISOString();
@@ -2581,6 +2585,23 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
     isGemLive,
   });
 
+  const resolvedAgyStatus = (() => {
+    if (agyStatus && typeof agyStatus === "object" && agyStatus.state) {
+      if (agyStatus.state === "error" && (primary || activeRec?.agy_snapshot?.fetched_at)) {
+        const lastAt = agyStatus.last_updated_at || activeRec?.agy_snapshot?.fetched_at || fetchedAt || "";
+        return {
+          ...agyStatus,
+          stale: true,
+          last_updated_at: lastAt,
+          message: formatAgyProbeStatusMessage("error", { lastUpdatedAt: lastAt }),
+        };
+      }
+      return agyStatus;
+    }
+    if (primary) return { state: "ok", message: "" };
+    return null;
+  })();
+
   if (!isLiveAccount) {
     const snap = activeRec?.agy_snapshot || null;
     return {
@@ -2595,6 +2616,7 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
       pools: Array.isArray(snap?.pools) ? snap.pools : [],
       routing_advice: snap?.routing_advice || null,
       advisor: [],
+      ...(resolvedAgyStatus ? { agy_status: resolvedAgyStatus } : {}),
       ...dashboard,
     };
   }
@@ -2608,6 +2630,7 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
       pools: [],
       routing_advice: null,
       advisor: [],
+      ...(resolvedAgyStatus ? { agy_status: resolvedAgyStatus } : {}),
       ...dashboard,
     };
   }
@@ -2624,6 +2647,7 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
     pools: structuredPools,
     routing_advice: routingAdvice,
     advisor,
+    ...(resolvedAgyStatus ? { agy_status: resolvedAgyStatus } : {}),
     ...dashboard,
   };
 }
@@ -2679,10 +2703,21 @@ async function probeFreshRawTelemetry() {
   const fromCli = await fetchRawFromEmbeddedFleetCli();
   if (fromCli) return fromCli;
 
-  const fromNativeAgy = await probeAntigravityNativeTelemetry().catch(() => null);
-  if (fromNativeAgy) return fromNativeAgy;
+  const nativeProbe = await probeAntigravityNativeTelemetryWithStatus().catch(() => ({
+    ok: false,
+    result: null,
+    agy_status: { state: "error", message: formatAgyProbeStatusMessage("error"), reason: "probe_exception" },
+  }));
+  if (nativeProbe?.ok && nativeProbe.result) {
+    return { ...nativeProbe.result, agy_status: { state: "ok", message: "" } };
+  }
 
-  return { rawData: {}, source: "none", fetchedAt: new Date().toISOString() };
+  return {
+    rawData: {},
+    source: "none",
+    fetchedAt: new Date().toISOString(),
+    agy_status: nativeProbe?.agy_status || { state: "error", message: formatAgyProbeStatusMessage("error") },
+  };
 }
 
 export async function getCooperationQuota({ force = false, accountId = "", onBackgroundRefreshed = null } = {}) {
@@ -2693,6 +2728,7 @@ export async function getCooperationQuota({ force = false, accountId = "", onBac
     const projected = formatQuotaSnapshot(cachedLiveRaw.rawData, cachedLiveRaw.source, {
       accountId,
       fetchedAt: cachedLiveRaw.fetchedAt,
+      agyStatus: cachedLiveRaw.agy_status || null,
     });
     return { ...projected, cached: true };
   }
@@ -2701,12 +2737,29 @@ export async function getCooperationQuota({ force = false, accountId = "", onBac
     if (!inflightPromise) {
       inflightPromise = probeFreshRawTelemetry()
         .then((res) => {
-          if (res?.source !== "none" || !cachedLiveRaw || cachedLiveRaw.source === "none") {
+          if (res?.source !== "none") {
             cachedLiveRaw = res;
-            cachedAtMs = res?.source === "none" ? 0 : Date.now();
-            if (typeof onBackgroundRefreshed === "function" && res?.source && res.source !== "none") {
+            cachedAtMs = Date.now();
+            if (typeof onBackgroundRefreshed === "function" && res?.source) {
               try { onBackgroundRefreshed(res); } catch {}
             }
+          } else if (cachedLiveRaw && cachedLiveRaw.source !== "none") {
+            const failState = res?.agy_status?.state === "not_installed" || res?.agy_status?.state === "not_logged_in"
+              ? res.agy_status.state
+              : "error";
+            cachedLiveRaw = {
+              ...cachedLiveRaw,
+              agy_status: {
+                ...(res?.agy_status || {}),
+                state: failState,
+                stale: true,
+                last_updated_at: cachedLiveRaw.fetchedAt || "",
+                message: formatAgyProbeStatusMessage(failState, { lastUpdatedAt: cachedLiveRaw.fetchedAt || "" }),
+              },
+            };
+          } else {
+            cachedLiveRaw = res;
+            cachedAtMs = 0;
           }
           return res;
         })
@@ -2717,6 +2770,7 @@ export async function getCooperationQuota({ force = false, accountId = "", onBac
     const projected = formatQuotaSnapshot(cachedLiveRaw.rawData, cachedLiveRaw.source, {
       accountId,
       fetchedAt: cachedLiveRaw.fetchedAt,
+      agyStatus: cachedLiveRaw.agy_status || null,
     });
     return { ...projected, cached: true, refreshing: true };
   }
@@ -2724,6 +2778,22 @@ export async function getCooperationQuota({ force = false, accountId = "", onBac
   if (!inflightPromise) {
     inflightPromise = probeFreshRawTelemetry()
       .then((res) => {
+        if (res?.source === "none" && cachedLiveRaw && cachedLiveRaw.source !== "none") {
+          const failState = res?.agy_status?.state === "not_installed" || res?.agy_status?.state === "not_logged_in"
+            ? res.agy_status.state
+            : "error";
+          cachedLiveRaw = {
+            ...cachedLiveRaw,
+            agy_status: {
+              ...(res?.agy_status || {}),
+              state: failState,
+              stale: true,
+              last_updated_at: cachedLiveRaw.fetchedAt || "",
+              message: formatAgyProbeStatusMessage(failState, { lastUpdatedAt: cachedLiveRaw.fetchedAt || "" }),
+            },
+          };
+          return cachedLiveRaw;
+        }
         cachedLiveRaw = res;
         cachedAtMs = res?.source === "none" ? 0 : Date.now();
         return res;
@@ -2737,6 +2807,7 @@ export async function getCooperationQuota({ force = false, accountId = "", onBac
   const projected = formatQuotaSnapshot(freshRaw.rawData, freshRaw.source, {
     accountId,
     fetchedAt: freshRaw.fetchedAt,
+    agyStatus: freshRaw.agy_status || null,
   });
   return { ...projected, cached: false };
 }

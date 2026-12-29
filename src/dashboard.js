@@ -983,6 +983,7 @@ function renderAuditHtml() {
         </label>
       </div>
     </div>
+    <div id="auditDrilldownBar" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;"></div>
     <div id="auditSummaryStrip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px;"></div>
     <div id="content" class="table-card"></div>
   </div>
@@ -990,6 +991,8 @@ function renderAuditHtml() {
 let activeTab = 'audit';
 let auditWindow = '24h';
 let auditOutcomeFilter = '';
+let auditCallerFilter = '';
+let auditErrorKindFilter = '';
 let includeShellNonZero = true;
 let auditData = { path: '', entries: [], summary: null };
 let snapData = { dir: '', snapshots: [] };
@@ -1048,15 +1051,41 @@ function render() {
         '<div style="font-size:18px;font-weight:600;margin:2px 0;">' + val + '</div>' +
         '<div style="font-size:11px;opacity:0.72;word-break:break-word;">' + sub + '</div></div>';
       const totalCharsWindow = (sum.by_caller || []).reduce((acc, x) => acc + (x.total_response_chars || 0), 0);
+      const estTokWindow = (Math.round(totalCharsWindow / 3.8) / 1000).toFixed(1);
       sumEl.style.display = 'grid';
       sumEl.innerHTML =
-        fmtCard('窗口总调用 (' + esc(sum.window) + ')', esc(c.total ?? 0), '成功 ' + esc(c.ok ?? 0) + ' · 总返回 ' + (totalCharsWindow / 1000).toFixed(1) + 'k字') +
+        fmtCard('窗口总调用 (' + esc(sum.window) + ')', esc(c.total ?? 0), '成功 ' + esc(c.ok ?? 0) + ' · 总返回 ' + (totalCharsWindow / 1000).toFixed(1) + 'k字 (约 ' + estTokWindow + 'k tok)') +
         fmtCard('执行错误率', esc((sum.error_rate ?? 0) + '%'), '失败 ' + esc(sum.effective_errors ?? c.error ?? 0) + ' (shell非零 ' + esc(c.shell_nonzero ?? 0) + ')') +
         fmtCard('安全拦截 / 待确认', esc((c.blocked ?? 0) + ' / ' + (c.pending_approval ?? 0)), '不计入错误率') +
         fmtCard('批量节省调用(估)', esc(be.estimated_saved_calls ?? 0), 'batch ' + esc((be.do_all_process_calls ?? 0) + (be.batch_invoke_calls ?? 0)) + ' · wait ' + esc(be.wait_for_task_calls ?? 0)) +
         fmtCard('按客户端统计 (调用 / 返回字数)', esc((sum.by_caller || []).length) + ' 端', topCallers);
+      const drillEl = document.getElementById('auditDrilldownBar');
+      if (drillEl) {
+        const callers = (sum.by_caller || []).slice(0, 8);
+        const errKinds = Object.entries(sum.by_error_kind || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+        const callerHtml = callers.length
+          ? '<span class="meta" style="font-size:11.5px;">调用方:</span>' +
+            '<button class="tab' + (!auditCallerFilter ? ' active' : '') + '" data-caller-filter="" style="padding:2px 8px;font-size:11.5px;">全部</button>' +
+            callers.map(x => '<button class="tab' + (auditCallerFilter === x.caller ? ' active' : '') + '" data-caller-filter="' + esc(x.caller) + '" style="padding:2px 8px;font-size:11.5px;">' + esc(x.caller) + ' (' + x.calls + ')</button>').join('')
+          : '';
+        const errHtml = errKinds.length
+          ? '<span style="opacity:0.35;margin:0 4px;">|</span><span class="meta" style="font-size:11.5px;">错误类:</span>' +
+            '<button class="tab' + (!auditErrorKindFilter ? ' active' : '') + '" data-errkind-filter="" style="padding:2px 8px;font-size:11.5px;">全部</button>' +
+            errKinds.map(([k, n]) => '<button class="tab' + (auditErrorKindFilter === k ? ' active' : '') + '" data-errkind-filter="' + esc(k) + '" style="padding:2px 8px;font-size:11.5px;">' + esc(k) + ' (' + n + ')</button>').join('')
+          : '';
+        drillEl.style.display = (callerHtml || errHtml) ? 'flex' : 'none';
+        drillEl.innerHTML = callerHtml + errHtml;
+        drillEl.querySelectorAll('[data-caller-filter]').forEach(btn => {
+          btn.onclick = () => { auditCallerFilter = btn.dataset.callerFilter || ''; loadAll(); };
+        });
+        drillEl.querySelectorAll('[data-errkind-filter]').forEach(btn => {
+          btn.onclick = () => { auditErrorKindFilter = btn.dataset.errkindFilter || ''; loadAll(); };
+        });
+      }
     } else if (sumEl) {
       sumEl.style.display = 'none';
+      const drillEl = document.getElementById('auditDrilldownBar');
+      if (drillEl) drillEl.style.display = 'none';
     }
     const rows = (auditData.entries || []).filter(e => !q || JSON.stringify(e).toLowerCase().includes(q));
     if (!rows.length) {
@@ -1127,6 +1156,8 @@ async function loadAll() {
     include_shell_nonzero: includeShellNonZero ? '1' : '0',
   });
   if (auditOutcomeFilter) qs.set('outcome', auditOutcomeFilter);
+  if (auditCallerFilter) qs.set('caller', auditCallerFilter);
+  if (auditErrorKindFilter) qs.set('error_kind', auditErrorKindFilter);
   const [a, s, t, c] = await Promise.all([
     fetch('/api/dashboard/audit?' + qs.toString()).then(r => r.json()).catch(() => ({ path: '', entries: [], summary: null })),
     fetch('/api/dashboard/snapshots?limit=80').then(r => r.json()).catch(() => ({ dir: '', snapshots: [] })),

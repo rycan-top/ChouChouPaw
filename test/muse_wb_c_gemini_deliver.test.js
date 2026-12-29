@@ -56,7 +56,7 @@ try {
   assert.notEqual(museSnapEmpty.status, "unavailable", "Muse must NEVER fall back to unavailable dead card");
 
   // === Item 3: WorkBuddy C-route panel sync ===
-  defaultQuotaEngine.setChannelEnabled("workbuddy", false); // even when unofficial API switch is OFF
+  defaultQuotaEngine.setChannelEnabled("workbuddy", false, "workbuddy-main"); // even when unofficial API switch is OFF
   const wbCfg = sanitizeConfig({
     version: 2,
     activeProviderId: "workbuddy",

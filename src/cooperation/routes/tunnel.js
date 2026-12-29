@@ -121,19 +121,20 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
       const rawProvider = String(body?.provider || "").trim();
       let mappedProvider = rawProvider;
       let tailscaleMode = String(body?.tailscale_mode || "").trim().toLowerCase();
+      let pendingPrefsPatch = null;
       if (rawProvider === "tailscale_serve") {
         mappedProvider = "tailscale";
         tailscaleMode = "serve";
-        saveNetworkingPrefs({ tailscale_mode: "serve" });
+        pendingPrefsPatch = { tailscale_mode: "serve" };
       } else if (rawProvider === "tailscale_funnel") {
         mappedProvider = "tailscale";
         tailscaleMode = "funnel";
-        saveNetworkingPrefs({ tailscale_mode: "funnel" });
+        pendingPrefsPatch = { tailscale_mode: "funnel" };
       } else if (rawProvider === "cloudflare_quick") {
         mappedProvider = "cloudflare";
       } else if (rawProvider === "cloudflare_named") {
         mappedProvider = "custom";
-        if (body?.custom_public_url) saveNetworkingPrefs({ cloudflare_named_url: String(body.custom_public_url).trim() });
+        if (body?.custom_public_url) pendingPrefsPatch = { cloudflare_named_url: String(body.custom_public_url).trim() };
       }
       const status = await switchTunnel({
         provider: mappedProvider,
@@ -149,6 +150,9 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
           ctx.broadcastSse?.("tunnel_updated", nextStatus);
         },
       });
+      if (pendingPrefsPatch) {
+        saveNetworkingPrefs(pendingPrefsPatch);
+      }
       ctx.broadcastSse?.("tunnel_updated", status);
       const prefs = loadNetworkingPrefs();
       sendJson(res, 200, {

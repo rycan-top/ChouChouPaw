@@ -104,6 +104,7 @@
   let tunnelSwitchSeq = 0;
   let tunnelStartingFallbackTimer = null;
   let autoTunnelApplyAttempted = false;
+  let lastToastedSelfHealAt = "";
   let oauthClientsOpen = false;
   let oauthClientsLoading = false;
   let oauthClientsList = null;
@@ -475,18 +476,18 @@
       const text = u.quota_exhausted
         ? "本月额度已用完（下月 1 日恢复）"
         : ("本机估算 " + fmtReq(u.requests || 0) + "/20k 次 · " + fmtMb(u.outbound_bytes || 0) + "/1GB");
-      return '<span class="ops-ngrok-usage-pill' + cls + '" title="基于本机 ngrok 4040 接口累计估算，精确总量请点下方「用量与后台」">' + esc(text) + '</span>';
+      return '<span class="ops-ngrok-usage-pill' + cls + '" title="基于本机 ngrok 4040 接口累计估算，精确总量请点右侧「用量与后台」">' + esc(text) + '</span>';
     })();
     const aiPromptBtnsHtml = selectedTab === "off" ? ''
       : '<span class="ops-net-ai-btns">'
-        + extLinksHtml
         + (!isSelectedToolInstalled ? '<button type="button" class="btn xs ghost" id="btnNetAiInstallPrompt">让 AI 帮我装</button>' : '')
         + '<button type="button" class="btn xs ghost" id="btnNetAiConfigurePrompt">让 AI 帮我配</button></span>';
 
-    const copyIconSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const copyIconSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const copiedCheckSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
     const emptyAddrText = effectiveTargetId === "cloudflare_quick"
-      ? "应用后自动生成（也可点右侧编辑自定义）"
-      : "尚未填写连接地址，点击右侧编辑填写";
+      ? "应用后自动生成（双击或点编辑自定义）"
+      : "尚未填写连接地址，双击或点编辑填写";
     const canEditAddr = selectedTab !== "off";
     const hasPendingNetChange = Boolean(isPendingChange || window.__gcNetAddrDirty || tunnelAddrDirtyForApply);
     const applyDisabled = Boolean(tunnelSwitching || selectedOpt?.quota_exhausted || !hasPendingNetChange);
@@ -500,52 +501,76 @@
           : (!hasPendingNetChange
               ? "当前已生效"
               : (effectiveTargetId === "off" ? "应用（断开连接）" : "应用更改")));
+    const applyActionsHtml =
+      '<span class="ops-net-apply-actions">' +
+        (isPendingChange ? '<button id="btnCancelTunnelChoice" class="btn xs ghost" type="button"' + (tunnelSwitching ? ' disabled' : '') + '>取消更改</button>' : '') +
+        '<button id="btnApplyTunnelChoice" class="' + applyBtnClass + '" type="button" title="' + esc(hasPendingNetChange ? ('已选择「' + selectedTitle + '」，点击应用生效') : '当前方式正在运行，无需重复应用') + '"' + (applyDisabled ? ' disabled' : '') + '>' +
+          esc(applyBtnText) +
+        '</button>' +
+      '</span>';
+
+    const addrTitleHint = currentInputDefault
+      ? (currentInputDefault + "（双击编辑地址）")
+      : "双击或点击「编辑」填写地址";
 
     const panelAddrBlock = selectedTab === "off"
       ? '<div class="ops-net-addr-block"><span class="ops-net-field-label">说明</span><span class="card-meta">关闭远程连接后，云端 AI 将无法访问这台电脑；仅本机本地服务可用。</span></div>'
       : (tunnelUrlEditing
-          ? '<div class="ops-net-addr-block">'
+          ? '<div class="ops-net-addr-block is-editing">'
               + '<span class="ops-net-field-label">对外地址</span>'
               + '<span class="ops-net-addr-edit-wrap">'
                 + '<input id="tunnelFullUrlInput" type="url" value="' + esc(currentInputDefault) + '" placeholder="' + esc(inputPlaceholder) + '" class="ops-net-addr-edit-input"' + (tunnelSwitching ? ' disabled' : '') + ' />'
                 + '<button type="button" class="btn xs primary" id="btnNetSaveAddr">保存地址</button>'
                 + '<button type="button" class="btn xs ghost" id="btnNetCancelAddr">取消</button>'
               + '</span>'
+              + aiPromptBtnsHtml
             + '</div>'
           : '<div class="ops-net-addr-block">'
               + '<span class="ops-net-field-label">对外地址</span>'
               + '<span class="ops-net-addr-inline">'
-                + '<code class="ops-net-addr-code ops-net-addr-inline-code' + (currentInputDefault ? '' : ' is-placeholder') + '" data-net-addr-text="1" title="双击或点击编辑修改地址">' + esc(currentInputDefault || emptyAddrText) + '</code>'
+                + '<code class="ops-net-addr-code ops-net-addr-inline-code' + (currentInputDefault ? '' : ' is-placeholder') + '" data-net-addr-text="1" title="' + esc(addrTitleHint) + '">' + esc(currentInputDefault || emptyAddrText) + '</code>'
                 + (currentInputDefault
-                    ? '<button type="button" class="btn xs ghost ops-net-copy-btn" data-net-copy-addr="' + esc(currentInputDefault) + '" aria-label="复制地址" title="复制地址">' + copyIconSvg + '<span>复制</span></button>'
+                    ? '<button type="button" class="btn xs ghost ops-net-copy-btn is-icon-only" data-net-copy-addr="' + esc(currentInputDefault) + '" aria-label="复制地址" title="复制地址">' + copyIconSvg + '</button>'
                     : '')
                 + (canEditAddr
-                    ? '<button type="button" class="btn xs ghost" data-net-edit-addr="1" title="编辑连接地址">编辑</button>'
+                    ? '<button type="button" class="btn xs ghost ops-net-edit-btn" data-net-edit-addr="1" title="编辑连接地址">编辑</button>'
                     : '')
                 + (currentInputDefault && effectiveTargetId === "cloudflare_quick" ? '<span class="card-meta" style="font-size:11px;">自动生成</span>' : '')
+                + aiPromptBtnsHtml
               + '</span>'
             + '</div>');
 
+    const selfHealInfo = tunnelState?.self_heal && typeof tunnelState.self_heal === "object" && selectedTab === activeTab
+      ? tunnelState.self_heal
+      : null;
+    const selfHealNoticeHtml = (() => {
+      if (!selfHealInfo || !selfHealInfo.message) return "";
+      const hm = formatVerifiedHm(selfHealInfo.at);
+      const isOk = selfHealInfo.status === "recovered";
+      const isWarn = selfHealInfo.status === "foreign_port";
+      const borderColor = isOk ? "var(--ok, #1f7a53)" : (isWarn ? "var(--warn, #b45309)" : "var(--danger, #b91c1c)");
+      const textColor = isOk ? "var(--ok, #1f7a53)" : (isWarn ? "var(--warn, #b45309)" : "var(--danger, #b91c1c)");
+      const prefix = isOk ? "✓ " : (isWarn ? "⚠ " : "✕ ");
+      return '<div class="ops-net-self-heal-note" style="margin-top:4px;padding:5px 9px;border-radius:7px;border:1px solid ' + borderColor + ';color:' + textColor + ';font-size:11.5px;line-height:1.4;">'
+        + esc(prefix + selfHealInfo.message + (hm ? "（" + hm + "）" : ""))
+        + '</div>';
+    })();
+
     const panelHtml =
       '<div class="ops-net-card ops-net-detail-panel">' +
-        subModeSegHtml +
         '<div class="ops-net-status-row">' +
-          '<span class="ink-dot ' + panelStatusDot + '"></span>' +
-          '<strong class="ops-net-panel-name">' + esc(selectedTitle) + '</strong>' +
-          '<span class="ops-net-panel-state">' + esc(panelStatusLabel) + '</span>' +
-          ngrokUsageHtml +
-        '</div>' +
-        (modeDesc ? '<div class="ops-net-mode-desc">' + esc(modeDesc) + '</div>' : '') +
-        panelAddrBlock +
-        '<div class="ops-net-footer-bar">' +
-          aiPromptBtnsHtml +
-          '<span class="ops-net-apply-actions">' +
-            (isPendingChange ? '<button id="btnCancelTunnelChoice" class="btn xs ghost" type="button"' + (tunnelSwitching ? ' disabled' : '') + '>取消更改</button>' : '') +
-            '<button id="btnApplyTunnelChoice" class="' + applyBtnClass + '" type="button" title="' + esc(hasPendingNetChange ? ('已选择「' + selectedTitle + '」，点击应用生效') : '当前方式正在运行，无需重复应用') + '"' + (applyDisabled ? ' disabled' : '') + '>' +
-              esc(applyBtnText) +
-            '</button>' +
+          '<span class="ops-net-status-main">' +
+            '<span class="ink-dot ' + panelStatusDot + '"></span>' +
+            '<strong class="ops-net-panel-name"' + (modeDesc ? ' title="' + esc(modeDesc) + '"' : '') + '>' + esc(selectedTitle) + '</strong>' +
+            '<span class="ops-net-panel-state">' + esc(panelStatusLabel) + '</span>' +
+            subModeSegHtml +
+            ngrokUsageHtml +
+            (extLinksHtml ? '<span class="ops-net-ext-links">' + extLinksHtml + '</span>' : '') +
           '</span>' +
+          applyActionsHtml +
         '</div>' +
+        selfHealNoticeHtml +
+        panelAddrBlock +
       '</div>';
 
 
@@ -671,7 +696,21 @@
     root.querySelectorAll("[data-net-copy-addr]").forEach((btn) => {
       btn.onclick = () => {
         const addr = btn.dataset.netCopyAddr || "";
-        if (addr) { copyText(addr); toast("✓ 已复制远程地址"); }
+        if (!addr) return;
+        copyText(addr);
+        toast("✓ 已复制远程地址");
+        btn.classList.add("is-copied");
+        btn.setAttribute("title", "已复制");
+        btn.setAttribute("aria-label", "已复制地址");
+        btn.innerHTML = copiedCheckSvg;
+        if (btn.__copyTimer) clearTimeout(btn.__copyTimer);
+        btn.__copyTimer = setTimeout(() => {
+          if (!btn.isConnected) return;
+          btn.classList.remove("is-copied");
+          btn.setAttribute("title", "复制地址");
+          btn.setAttribute("aria-label", "复制地址");
+          btn.innerHTML = copyIconSvg;
+        }, 1500);
       };
     });
     root.querySelector("[data-net-addr-text]")?.addEventListener("dblclick", openAddrEdit);
@@ -1706,14 +1745,242 @@
     }
   }
 
-  // Automatic long-session handoff reminders are removed: handoff is strictly manual-trigger only.
-  function renderLongSessionBanner() {
-    const banner = document.getElementById("longSessionBanner");
-    if (banner) banner.style.display = "none";
+  // Server-side context-weight 3-tier handoff controller (auto | remind | off; pure chat never triggers)
+  let quotaSaverControlState = {
+    quotaSaverEnabled: true,
+    budgetTier: "saver",
+    effectiveBudgetTier: "saver",
+    handoffMode: "remind",
+    contextWeightCharThreshold: 50_000,
+    contextWeightCallThreshold: 15,
+  };
+  let latestSessionBudgetStats = null;
+  let ctxWeightDismissed = false;
+  let ctxWeightSnoozeUntilCalls = 0;
+  let autoHandoffCancelled = false;
+  let autoHandoffInFlight = false;
+
+  function renderContextWeightBanner() {
+    const banner = document.getElementById("contextWeightHandoffBanner");
+    const textEl = document.getElementById("contextWeightBannerText");
+    const btnNow = document.getElementById("btnCtxWeightHandoffNow");
+    const btnSnooze = document.getElementById("btnCtxWeightSnooze");
+    const btnDismiss = document.getElementById("btnCtxWeightDismiss");
+    const btnCancel = document.getElementById("btnCtxWeightCancelAuto");
+    if (!banner || !textEl) return;
+
+    if (autoHandoffInFlight) {
+      banner.style.display = "flex";
+      textEl.textContent = "正在生成结构化检查点总结并准备新会话续接…（可随时取消并保留旧会话）";
+      if (btnNow) btnNow.style.display = "none";
+      if (btnSnooze) btnSnooze.style.display = "none";
+      if (btnDismiss) btnDismiss.style.display = "none";
+      if (btnCancel) btnCancel.style.display = "inline-flex";
+      return;
+    }
+
+    if (btnNow) btnNow.style.display = "";
+    if (btnSnooze) btnSnooze.style.display = "";
+    if (btnDismiss) btnDismiss.style.display = "";
+    if (btnCancel) btnCancel.style.display = "none";
+
+    const mode = quotaSaverControlState.handoffMode || "remind";
+    if (mode !== "remind" || ctxWeightDismissed || window.__MCP_ENABLED__ === false) {
+      banner.style.display = "none";
+      return;
+    }
+    const st = latestSessionBudgetStats;
+    const calls = Number(st?.call_count ?? st?.entries ?? 0);
+    const chars = Number(st?.total_chars ?? 0);
+    const charThresh = Number(st?.warn_threshold_chars || quotaSaverControlState.contextWeightCharThreshold || 50_000);
+    const callThresh = Number(st?.call_threshold || quotaSaverControlState.contextWeightCallThreshold || 15);
+    const exceeded = calls > 0 && (chars >= charThresh || calls >= callThresh);
+    if (!exceeded || (ctxWeightSnoozeUntilCalls > 0 && calls < ctxWeightSnoozeUntilCalls)) {
+      banner.style.display = "none";
+      return;
+    }
+    const charsK = (chars / 1000).toFixed(1);
+    const estTokK = (Math.round(chars / 3.8) / 1000).toFixed(1);
+    textEl.textContent =
+      "近 30 分钟 MCP 已回传 " + charsK + "k 字（" + calls + " 次调用，约 " + estTokK + "k tok 估算），建议结构化交接新开会话以省额度";
+    banner.style.display = "flex";
   }
 
+  async function refreshSessionBudgetStats() {
+    try {
+      const res = await api("/api/cooperation/session-budget");
+      if (res && res.ok) {
+        latestSessionBudgetStats = res;
+        renderContextWeightBanner();
+      }
+    } catch {}
+  }
+
+  let ctxWeightRefreshTimer = null;
+  function scheduleSessionBudgetRefresh(delayMs = 1200) {
+    if (ctxWeightRefreshTimer) clearTimeout(ctxWeightRefreshTimer);
+    ctxWeightRefreshTimer = setTimeout(() => {
+      ctxWeightRefreshTimer = null;
+      refreshSessionBudgetStats();
+    }, delayMs);
+  }
+
+  async function maybeRunAutoContextWeightHandoff({ target, userMessage } = {}) {
+    const mode = quotaSaverControlState.handoffMode || "remind";
+    if (mode !== "auto" || ctxWeightDismissed || window.__MCP_ENABLED__ === false) {
+      return { handedOff: false, cancelled: false };
+    }
+    await refreshSessionBudgetStats();
+    const st = latestSessionBudgetStats;
+    const calls = Number(st?.call_count ?? st?.entries ?? 0);
+    const chars = Number(st?.total_chars ?? 0);
+    const charThresh = Number(st?.warn_threshold_chars || quotaSaverControlState.contextWeightCharThreshold || 50_000);
+    const callThresh = Number(st?.call_threshold || quotaSaverControlState.contextWeightCallThreshold || 15);
+    if (!(calls > 0 && (chars >= charThresh || calls >= callThresh))) {
+      return { handedOff: false, cancelled: false };
+    }
+    if (ctxWeightSnoozeUntilCalls > 0 && calls < ctxWeightSnoozeUntilCalls) {
+      return { handedOff: false, cancelled: false };
+    }
+
+    autoHandoffCancelled = false;
+    autoHandoffInFlight = true;
+    renderContextWeightBanner();
+    try {
+      const qs = new URLSearchParams();
+      if (target?.session_key) qs.set("session_key", target.session_key);
+      if (target?.gemini_conv_id) qs.set("gemini_conv_id", target.gemini_conv_id);
+      if (target?.session_title) qs.set("title", target.session_title);
+      const handoff = await api("/api/cooperation/sessions/handoff?" + qs.toString());
+      if (autoHandoffCancelled) return { handedOff: false, cancelled: true };
+      const summaryText = String(handoff?.text || handoff?.assembled_text || "").trim();
+      if (!summaryText) return { handedOff: false, cancelled: false };
+      // Only reset server context-weight counter AFTER structured handoff payload is confirmed ready
+      await api("/api/cooperation/session-budget/reset", { method: "POST", body: "{}" }).catch(() => {});
+      if (autoHandoffCancelled) return { handedOff: false, cancelled: true };
+      latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), total_chars: 0, call_count: 0, entries: 0, exceeded: false };
+      ctxWeightSnoozeUntilCalls = 0;
+      const composed = summaryText + "\n\n" + String(userMessage || "").trim();
+      toast("✓ 已生成结构化交接并切换新会话发送");
+      return { handedOff: true, cancelled: false, composedText: composed };
+    } catch {
+      return { handedOff: false, cancelled: false };
+    } finally {
+      autoHandoffInFlight = false;
+      renderContextWeightBanner();
+    }
+  }
+
+  document.getElementById("btnCtxWeightHandoffNow")?.addEventListener("click", () => {
+    const btn = document.getElementById("btnQueueHandoff");
+    if (btn) {
+      document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+      setTimeout(() => btn.click(), 60);
+    }
+  });
+  document.getElementById("btnCtxWeightSnooze")?.addEventListener("click", () => {
+    const curCalls = Number(latestSessionBudgetStats?.call_count ?? latestSessionBudgetStats?.entries ?? 0);
+    ctxWeightSnoozeUntilCalls = curCalls + 10;
+    renderContextWeightBanner();
+    toast("已延后 10 次 MCP 调用再提醒");
+  });
+  document.getElementById("btnCtxWeightDismiss")?.addEventListener("click", () => {
+    ctxWeightDismissed = true;
+    renderContextWeightBanner();
+    toast("本会话不再弹出上下文交接提醒");
+  });
+  document.getElementById("btnCtxWeightCancelAuto")?.addEventListener("click", () => {
+    autoHandoffCancelled = true;
+    autoHandoffInFlight = false;
+    renderContextWeightBanner();
+  });
+
   window.__onLongSessionTurnUpdate = () => {};
-  window.__onSessionBudgetEvent = () => {};
+  window.__onSessionBudgetEvent = (payload) => {
+    if (payload && typeof payload === "object") {
+      latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), ...payload };
+      renderContextWeightBanner();
+    }
+  };
+
+  function applyQuotaSaverUi(control) {
+    if (!control) return;
+    const saverOn = control.quotaSaverEnabled !== undefined ? Boolean(control.quotaSaverEnabled) : true;
+    const tier = String(control.budgetTier || "saver");
+    const hMode = String(control.handoffMode || "remind");
+    const charThresh = Number(control.contextWeightCharThreshold || 50_000);
+    const callThresh = Number(control.contextWeightCallThreshold || 15);
+    quotaSaverControlState = {
+      quotaSaverEnabled: saverOn,
+      budgetTier: tier,
+      effectiveBudgetTier: saverOn ? tier : "full",
+      handoffMode: hMode,
+      contextWeightCharThreshold: charThresh,
+      contextWeightCallThreshold: callThresh,
+    };
+    const chkSaver = document.getElementById("chkQuotaSaverEnabled");
+    if (chkSaver) chkSaver.checked = saverOn;
+    const tierRow = document.getElementById("settingsBudgetTierRow");
+    if (tierRow) tierRow.classList.toggle("is-disabled", !saverOn);
+    document.querySelectorAll("[data-budget-tier]").forEach((btn) => {
+      const active = btn.dataset.budgetTier === (saverOn ? tier : "full");
+      btn.classList.toggle("active", active);
+      btn.disabled = !saverOn;
+    });
+    document.querySelectorAll("[data-handoff-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.handoffMode === hMode);
+    });
+    const threshRow = document.getElementById("settingsCtxWeightThresholdRow");
+    if (threshRow) threshRow.classList.toggle("is-disabled", hMode === "off");
+    const inpChars = document.getElementById("inpCtxWeightCharsK");
+    if (inpChars && document.activeElement !== inpChars) inpChars.value = String(Math.round(charThresh / 1000));
+    const inpCalls = document.getElementById("inpCtxWeightCalls");
+    if (inpCalls && document.activeElement !== inpCalls) inpCalls.value = String(callThresh);
+    const badge = document.getElementById("quotaSaverStateBadge");
+    if (badge) {
+      const tierLbl = !saverOn ? "完整" : (tier === "saver" ? "省额度" : (tier === "balanced" ? "均衡" : "完整"));
+      const modeLbl = hMode === "auto" ? "自动交接" : (hMode === "remind" ? "提醒交接" : "交接关");
+      badge.textContent = tierLbl + " · " + modeLbl;
+    }
+    renderContextWeightBanner();
+  }
+
+  async function saveQuotaSaverConfig(partial) {
+    try {
+      const res = await api("/api/cooperation/control/quota-saver", {
+        method: "POST",
+        body: JSON.stringify(partial),
+      });
+      applyMcpIdentityUi(res?.control);
+      toast("✓ 已保存省额度与交接配置");
+    } catch (err) {
+      toast("保存省额度配置失败：" + (err?.message || err));
+    }
+  }
+
+  document.getElementById("chkQuotaSaverEnabled")?.addEventListener("change", (e) => {
+    saveQuotaSaverConfig({ quota_saver_enabled: Boolean(e.currentTarget.checked) });
+  });
+  document.querySelectorAll("[data-budget-tier]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveQuotaSaverConfig({ budget_tier: btn.dataset.budgetTier, quota_saver_enabled: true });
+    });
+  });
+  document.querySelectorAll("[data-handoff-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctxWeightDismissed = false;
+      ctxWeightSnoozeUntilCalls = 0;
+      saveQuotaSaverConfig({ handoff_mode: btn.dataset.handoffMode });
+    });
+  });
+  document.getElementById("inpCtxWeightCharsK")?.addEventListener("change", (e) => {
+    const valK = Math.max(15, Math.min(500, Number(e.currentTarget.value) || 50));
+    saveQuotaSaverConfig({ context_weight_char_threshold: valK * 1000 });
+  });
+  document.getElementById("inpCtxWeightCalls")?.addEventListener("change", (e) => {
+    const valC = Math.max(5, Math.min(200, Number(e.currentTarget.value) || 15));
+    saveQuotaSaverConfig({ context_weight_call_threshold: valC });
+  });
 
   function applyMcpIdentityUi(control) {
     if (!control) return;
@@ -1739,7 +2006,7 @@
     }
     const wrapSkip = document.getElementById("wrapReplyNotifySkipFront");
     if (wrapSkip) wrapSkip.classList.toggle("is-disabled", !notifyOn);
-    renderLongSessionBanner();
+    applyQuotaSaverUi(control);
 
     try {
       window.webkit?.messageHandlers?.setReplyNotifyConfig?.postMessage({
@@ -2279,7 +2546,7 @@
     else if (id.includes("workbuddy")) file = "workbuddy-color.svg";
     else if (id.includes("zcode")) file = "zcode.svg";
     else if (id.includes("qoder")) file = "qoder-color.svg";
-    else if (id.includes("bailian") || id.includes("qwen")) file = "bailian-plan.svg";
+    else if (id.includes("bailian") || id.includes("qwen")) file = "alibabacloud-color.svg";
     else if (id.includes("doubao")) file = "doubao-color.svg";
     else if (id.includes("amp")) file = "amp-color.svg";
     else if (id.includes("factory") || id.includes("droid")) file = "factory-droid.svg";
@@ -3253,22 +3520,17 @@
 
     if (summaryEl) {
       summaryEl.innerHTML =
-        '<div class="tool-stat-block">' +
-          '<div class="tool-stat-head">' +
-            '<strong>共 ' + total + ' 个内置工具</strong>' +
-            '<span class="tool-stat-split">只读 ' + totalRo + ' · 写/执行 ' + totalRw + '</span>' +
-          '</div>' +
-          '<div class="tool-stat-bar" aria-hidden="true">' +
+        '<div class="tool-stat-inline">' +
+          '<strong class="tool-stat-total">共 ' + total + ' 个工具</strong>' +
+          '<span class="tool-stat-split">只读 ' + totalRo + ' · 写/执行 ' + totalRw + '</span>' +
+          '<span class="tool-stat-bar" aria-hidden="true">' +
             '<span class="tool-stat-bar-ro" style="width:' + roPct + '%;"></span>' +
             '<span class="tool-stat-bar-rw" style="width:' + (100 - roPct) + '%;"></span>' +
-          '</div>' +
+          '</span>' +
         '</div>' +
-        '<div class="tool-stat-block is-core">' +
-          '<div class="tool-stat-head">' +
-            '<strong>' + frozenCoreCount + ' 个核心门面</strong>' +
-            '<span class="tool-stat-tag">远程默认直接暴露</span>' +
-          '</div>' +
-          '<div class="tool-stat-note">连云端 AI 时仅直接露出这 ' + frozenCoreCount + ' 个高频工具以省 Token，其余 ' + onDemandCount + ' 个通过 find_tools / invoke_tool 按需调起。</div>' +
+        '<div class="tool-stat-core-inline" title="连云端 AI 时仅直接露出这 ' + frozenCoreCount + ' 个高频工具以省 Token，其余 ' + onDemandCount + ' 个通过 find_tools / invoke_tool 按需调起">' +
+          '<span class="tool-stat-tag">核心门面 ' + frozenCoreCount + '</span>' +
+          '<span class="tool-stat-note">远程默认暴露，其余 ' + onDemandCount + ' 个按需调起</span>' +
         '</div>';
     }
 
@@ -3429,7 +3691,6 @@
                           '</span>' +
                           '<span class="tool-row-trailing">' +
                             '<span class="tool-perm-badge ' + (isRo ? "is-ro" : "is-rw") + '">' + (isRo ? "只读" : "写/执行") + '</span>' +
-                            '<span class="tool-row-chevron" aria-hidden="true">›</span>' +
                           '</span>' +
                         '</button>'
                       );
@@ -3492,6 +3753,7 @@
     if (searchInp) searchInp.value = "";
 
     toolCatalogDrawerOpen = true;
+    drawer.classList.add("tool-inspector", "tool-modal");
     drawer.hidden = false;
     backdrop.hidden = false;
     drawer.setAttribute("aria-hidden", "false");
@@ -3605,6 +3867,9 @@
 
   // ===== 6. IN-APP AUDIT MODAL (NO EXTERNAL LINK JUMP) =====
   let auditOnlyErrors = false;
+  let auditModalWindow = "24h";
+  let auditModalOutcome = "";
+  let auditModalCaller = "";
   function formatCompactAuditArgs(args) {
     if (!args || typeof args !== "object") return "{}";
     const parts = [];
@@ -3651,6 +3916,8 @@
     const countPill = document.getElementById("auditModalCountPill");
     const traceBar = document.getElementById("auditModalTraceBar");
     if (traceBar) traceBar.style.display = auditModalTab === "trace" ? "flex" : "none";
+    const winBar = document.getElementById("auditModalWindowBar");
+    if (winBar) winBar.style.display = auditModalTab === "audit" ? "flex" : "none";
     if (!contentEl) return;
 
     const formatAuditTimeShort = (iso) => {
@@ -3727,24 +3994,40 @@
         contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
         return;
       }
-      const errCount = errRows.length;
-      const errRate = mcpRows.length ? ((errCount / mcpRows.length) * 100).toFixed(1) : "0.0";
-      const durs = mcpRows
-        .map((e) => Number(e.durationMs))
-        .filter((n) => Number.isFinite(n) && n >= 0)
-        .sort((a, b) => a - b);
-      const p95Ms = durs.length ? durs[Math.min(durs.length - 1, Math.max(0, Math.ceil(durs.length * 0.95) - 1))] : 0;
-      const totalChars = mcpRows.reduce((sum, e) => sum + (typeof e.response_chars === "number" ? e.response_chars : 0), 0);
+      const sum = auditModalData.audit?.summary || null;
+      const sumCounts = sum?.counts || null;
+      const be = sum?.batch_efficiency || {};
+      const byCaller = Array.isArray(sum?.by_caller) ? sum.by_caller : [];
+      const errCount = sumCounts ? Number(sum?.effective_errors ?? sumCounts.error ?? 0) : errRows.length;
+      const totalCallsVal = sumCounts ? Number(sumCounts.total ?? mcpRows.length) : mcpRows.length;
+      const errRate = sumCounts ? Number(sum?.error_rate ?? 0).toFixed(1) : (mcpRows.length ? ((errCount / mcpRows.length) * 100).toFixed(1) : "0.0");
+      const totalChars = byCaller.length
+        ? byCaller.reduce((acc, c) => acc + (Number(c.total_response_chars) || 0), 0)
+        : mcpRows.reduce((s, e) => s + (typeof e.response_chars === "number" ? e.response_chars : 0), 0);
       const estTokens = Math.round(totalChars / 3.8);
       const charsFmt = totalChars >= 1000 ? ((totalChars / 1000).toFixed(1) + "k 字") : (totalChars + " 字");
-      const tokFmt = estTokens >= 1000 ? ("~" + (estTokens / 1000).toFixed(1) + "k tok") : ("~" + estTokens + " tok");
+      const tokFmt = estTokens >= 1000 ? ("约 " + (estTokens / 1000).toFixed(1) + "k tok") : ("约 " + estTokens + " tok");
+      const savedCalls = Number(be.estimated_saved_calls ?? 0);
       const kpiHtml =
         '<div class="audit-kpi-strip">' +
-          '<button type="button" id="auditKpiAllBtn" class="audit-kpi-cell is-clickable' + (!auditOnlyErrors ? ' is-active' : '') + '" title="显示全部调用日志"><span class="audit-kpi-lbl">调用次数</span><strong class="audit-kpi-val">' + mcpRows.length + '</strong></button>' +
-          '<button type="button" id="auditKpiErrorsBtn" class="audit-kpi-cell is-clickable' + (auditOnlyErrors ? ' is-active-err' : '') + '" title="' + (errCount > 0 ? '点击筛选并查看失败原因' : '当前无失败记录') + '"><span class="audit-kpi-lbl">错误率' + (errCount > 0 ? (auditOnlyErrors ? ' · 仅看错误' : ' · 点击查看') : '') + '</span><strong class="audit-kpi-val' + (errCount > 0 ? ' is-warn' : '') + '">' + errRate + '% (' + errCount + ')</strong></button>' +
-          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">P95 耗时</span><strong class="audit-kpi-val">' + p95Ms + ' ms</strong></div>' +
-          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">累计回传 / 估算</span><strong class="audit-kpi-val">' + esc(charsFmt + " · " + tokFmt) + '</strong></div>' +
-        '</div>';
+          '<button type="button" id="auditKpiAllBtn" class="audit-kpi-cell is-clickable' + (!auditOnlyErrors ? ' is-active' : '') + '" title="显示全部调用日志"><span class="audit-kpi-lbl">窗口调用 (' + esc(auditModalWindow) + ')</span><strong class="audit-kpi-val">' + totalCallsVal + '</strong></button>' +
+          '<button type="button" id="auditKpiErrorsBtn" class="audit-kpi-cell is-clickable' + (auditOnlyErrors ? ' is-active-err' : '') + '" title="' + (errCount > 0 ? '点击筛选并查看失败原因' : '当前无失败记录') + '"><span class="audit-kpi-lbl">执行错误率' + (errCount > 0 ? (auditOnlyErrors ? ' · 仅看错误' : ' · 点击查看') : '') + '</span><strong class="audit-kpi-val' + (errCount > 0 ? ' is-warn' : '') + '">' + errRate + '% (' + errCount + ')</strong></button>' +
+          '<div class="audit-kpi-cell" title="do_all_process / batch_invoke / wait_for_task 合并节省的轮次估算"><span class="audit-kpi-lbl">批量节省调用(估)</span><strong class="audit-kpi-val">' + savedCalls + ' 次</strong></div>' +
+          '<div class="audit-kpi-cell" title="服务端精确累计返回字符量与估算 token（按约 3.8 字符/token）"><span class="audit-kpi-lbl">累计回传 / 估算</span><strong class="audit-kpi-val">' + esc(charsFmt + " · " + tokFmt) + '</strong></div>' +
+        '</div>' +
+        (byCaller.length
+          ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 8px;">' +
+              '<span class="card-meta" style="font-size:11px;">按客户端：</span>' +
+              '<button type="button" class="btn xs' + (!auditModalCaller ? ' primary' : ' ghost') + '" data-audit-caller="">全部</button>' +
+              byCaller.slice(0, 6).map((c) => {
+                const cCharsK = ((Number(c.total_response_chars) || 0) / 1000).toFixed(1);
+                const active = auditModalCaller === c.caller;
+                return '<button type="button" class="btn xs' + (active ? ' primary' : '') + '" data-audit-caller="' + esc(c.caller) + '" title="大返回(>8k)占比 ' + esc(c.large_response_rate) + '% · 失败 ' + esc(c.error_count) + '">' +
+                  esc(c.caller) + ' · ' + esc(c.calls) + '次 / ' + esc(cCharsK) + 'k字 (' + esc(c.large_response_rate) + '%大)' +
+                '</button>';
+              }).join("") +
+            '</div>'
+          : '');
       const copyPayloads = [];
       contentEl.innerHTML =
         kpiHtml +
@@ -3811,6 +4094,12 @@
           auditOnlyErrors = false;
           renderAuditModalBody();
         }
+      });
+      contentEl.querySelectorAll("[data-audit-caller]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          auditModalCaller = btn.dataset.auditCaller || "";
+          loadAuditModalData();
+        });
       });
       contentEl.querySelectorAll("tr.audit-row").forEach((tr) => {
         tr.addEventListener("click", () => {
@@ -3945,8 +4234,11 @@
     if (contentEl && !auditModalData.audit.entries.length && !auditModalData.snapshots.snapshots.length) {
       contentEl.innerHTML = '<div class="empty">正在加载审计数据…</div>';
     }
+    const qs = new URLSearchParams({ limit: "200", window: auditModalWindow });
+    if (auditModalOutcome) qs.set("outcome", auditModalOutcome);
+    if (auditModalCaller) qs.set("caller", auditModalCaller);
     const [a, s, t, c] = await Promise.all([
-      fetch("/api/dashboard/audit?limit=120").then((r) => r.json()).catch(() => ({ path: "", entries: [] })),
+      fetch("/api/dashboard/audit?" + qs.toString()).then((r) => r.json()).catch(() => ({ path: "", entries: [] })),
       fetch("/api/dashboard/snapshots?limit=80").then((r) => r.json()).catch(() => ({ dir: "", snapshots: [] })),
       fetch("/api/dashboard/trace?limit=120").then((r) => r.json()).catch(() => ({ enabled: false, path: "", entries: [] })),
       fetch("/api/dashboard/control").then((r) => r.json()).catch(() => ({ paused: false, reason: "", updatedAt: null })),
@@ -3976,6 +4268,20 @@
       auditModalTab = btn.dataset.auditTab || "audit";
       document.querySelectorAll("[data-audit-tab]").forEach((b) => b.classList.toggle("active", b === btn));
       renderAuditModalBody();
+    });
+  });
+  document.querySelectorAll("[data-audit-win]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      auditModalWindow = btn.dataset.auditWin || "24h";
+      document.querySelectorAll("[data-audit-win]").forEach((b) => b.classList.toggle("active", b === btn));
+      loadAuditModalData();
+    });
+  });
+  document.querySelectorAll("[data-audit-outcome]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      auditModalOutcome = btn.dataset.auditOutcome || "";
+      document.querySelectorAll("[data-audit-outcome]").forEach((b) => b.classList.toggle("active", b === btn));
+      loadAuditModalData();
     });
   });
   document.getElementById("chkAuditTraceEnabled")?.addEventListener("change", async (e) => {
@@ -4053,8 +4359,16 @@
         renderTunnelSelector();
       }
       renderMcpStatusPill();
-      if (payload?.last_error) {
-        toast("隧道启动失败：" + payload.last_error);
+      const sh = payload?.self_heal;
+      if (sh && sh.message && sh.at && sh.at !== lastToastedSelfHealAt) {
+        lastToastedSelfHealAt = sh.at;
+        if (sh.status === "recovered") {
+          toast("✓ " + sh.message);
+        } else {
+          toast(sh.message);
+        }
+      } else if (payload?.last_error) {
+        toast("隧道异常：" + payload.last_error);
       } else if (prevStarting && !payload?.starting && payload?.mcp_url) {
         toast("✓ 隧道已就绪：" + payload.mcp_url);
         setTimeout(() => {
@@ -4068,6 +4382,19 @@
         renderExternalMcpHubView(payload);
       } else {
         refreshExternalMcpHub();
+      }
+    } else if (evtName === "tool_event" && payload?.status && payload.status !== "running") {
+      scheduleSessionBudgetRefresh(1200);
+    } else if (evtName === "session_budget_warn" || evtName === "session_budget_reset") {
+      if (evtName === "session_budget_reset") {
+        ctxWeightDismissed = false;
+        ctxWeightSnoozeUntilCalls = 0;
+      }
+      if (payload && typeof payload === "object") {
+        latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), ...payload };
+        renderContextWeightBanner();
+      } else {
+        refreshSessionBudgetStats();
       }
     } else if (evtName === "research_job") {
       refreshResearchJobs();
@@ -4089,6 +4416,8 @@
     refreshPinStatus,
     refreshResearchJobs,
     refreshToolCatalog,
+    refreshSessionBudgetStats,
+    maybeRunAutoContextWeightHandoff,
     refreshAgentQuotaBadges: () => {
       if (localAgentsLastData) renderLocalAgentsView(localAgentsLastData);
     },
@@ -4213,18 +4542,24 @@
   setTimeout(() => {
     renderMcpStatusPill();
     refreshMcpIdentity();
+    refreshSessionBudgetStats();
     refreshTunnelStatus({ probe: true });
     refreshPinStatus().then(updateMcpTabBadge);
     refreshResearchJobs();
     refreshToolCatalog();
   }, 800);
 
-  // Periodically refresh Web Extension online/offline state while panel is visible
+  // Periodically refresh Web Extension online/offline state & dual-port session budget while panel is visible
+  let budgetPollTick = 0;
   setInterval(() => {
     if (document.visibilityState === "hidden") return;
     const mcpPanelActive = document.getElementById("tab-mcp")?.classList.contains("active");
     if (mcpPanelActive || researchState?.web_bridge?.online) {
       refreshResearchJobs();
+    }
+    budgetPollTick += 1;
+    if (budgetPollTick % 3 === 0 && window.__MCP_ENABLED__ !== false) {
+      refreshSessionBudgetStats();
     }
   }, 6000);
 })();

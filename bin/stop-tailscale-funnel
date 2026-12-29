@@ -8,9 +8,18 @@ if [[ "${1:-}" == "--funnel-only" ]]; then
 fi
 
 TAILSCALE_BIN="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
+PORT="${MAC_MCP_PORT:-3847}"
 if [[ -x "$TAILSCALE_BIN" ]]; then
-  "${TAILSCALE_BIN}" funnel --https=443 off >/dev/null 2>&1 || "${TAILSCALE_BIN}" funnel reset >/dev/null 2>&1 || true
-  echo "Stopped Tailscale Funnel"
+  # Guard: never run `tailscale funnel reset` (which wipes all user routes/ports).
+  # Only turn off port 443 when `/` proxies our MCP port.
+  STATUS_JSON="$("${TAILSCALE_BIN}" serve status --json 2>/dev/null || true)"
+  if echo "${STATUS_JSON}" | grep -Eq "\"/\"[[:space:]]*:[[:space:]]*\{[^}]*(127\.0\.0\.1|localhost|\[::1\]):${PORT}\b"; then
+    "${TAILSCALE_BIN}" funnel --https=443 off >/dev/null 2>&1 || true
+    "${TAILSCALE_BIN}" serve --https=443 --set-path=/ off >/dev/null 2>&1 || true
+    echo "Stopped Tailscale Funnel (port ${PORT})"
+  else
+    echo "Skipped Tailscale Funnel stop (/ is not proxying port ${PORT})"
+  fi
 fi
 
 if [[ "${FUNNEL_ONLY}" -eq 0 ]]; then

@@ -32,6 +32,8 @@ function getNgrokUsagePath() {
 
 export const DEFAULT_WATCHDOG_INTERVAL_MS = 30_000;
 export const DEFAULT_PUBLIC_PROBE_INTERVAL_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_MAX_HEAL_ATTEMPTS = 5;
+export const DEFAULT_HEAL_CAP_COOLDOWN_MS = 30 * 60 * 1000;
 export const NGROK_FREE_MONTHLY_REQUEST_LIMIT = 20_000;
 export const NGROK_FREE_MONTHLY_OUTBOUND_BYTES = 1024 * 1024 * 1024;
 export const NGROK_QUOTA_EXHAUSTED_MSG = "ngrok 本月额度已用完，下月 1 日恢复";
@@ -506,7 +508,299 @@ function parseTailscaleJsonOutput(rawText) {
   }
 }
 
-async function probeTailscale() {
+function parseLoopbackProxyPort(proxyTarget) {
+  const raw = String(proxyTarget || "").trim();
+  if (!raw) return null;
+  const m = raw.match(/^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(?:\/|$)/i);
+  if (!m) return null;
+  const p = Number(m[1]);
+  return Number.isInteger(p) && p > 0 && p <= 65535 ? p : null;
+}
+
+/**
+ * Pure parser for `tailscale funnel status --json` / `tailscale serve status --json` (with text fallback).
+ * Inspects port 443's `/` handler proxy target, AllowFunnel flag, and any other routes/ports
+ * so watchdog & teardown only manage Cooperation's `/ -> <expectedPort>` route.
+ */
+export function inspectTailscaleServeConfig({
+  funnelJson = null,
+  serveJson = null,
+  rawText = "",
+  expectedPort = Number(process.env.MAC_MCP_PORT || 3847),
+} = {}) {
+  const portNum = Number(expectedPort) || 3847;
+  const pickObj = (a, b) => {
+    const aKeys = a && typeof a === "object" ? Object.keys(a) : [];
+    const bKeys = b && typeof b === "object" ? Object.keys(b) : [];
+    if (aKeys.length && bKeys.length) return { ...b, ...a };
+    if (aKeys.length) return a;
+    if (bKeys.length) return b;
+    return {};
+  };
+
+  const hasJson = Boolean((funnelJson && typeof funnelJson === "object") || (serveJson && typeof serveJson === "object"));
+  const webObj = pickObj(funnelJson?.Web, serveJson?.Web);
+  const allowFunnelObj = pickObj(funnelJson?.AllowFunnel, serveJson?.AllowFunnel);
+  const tcpObj = pickObj(funnelJson?.TCP, serveJson?.TCP);
+
+  const webKeys = Object.keys(webObj);
+  const hostKey443 =
+    webKeys.find((k) => /:443$/.test(k) && allowFunnelObj[k] === true) ||
+    webKeys.find((k) => /:443$/.test(k)) ||
+    Object.keys(allowFunnelObj).find((k) => /:443$/.test(k) && allowFunnelObj[k] === true) ||
+    "";
+
+  const otherWebPorts = webKeys.filter((k) => k !== hostKey443);
+  const otherTcpPorts = Object.keys(tcpObj).filter((p) => String(p) !== "443");
+
+  if (hasJson) {
+    const webEntry = hostKey443 ? webObj[hostKey443] : null;
+    const handlers = webEntry?.Handlers && typeof webEntry.Handlers === "object" ? webEntry.Handlers : {};
+    const handlerKeys = Object.keys(handlers);
+    const rootHandler = Object.prototype.hasOwnProperty.call(handlers, "/") ? handlers["/"] : null;
+    const otherPathsOn443 = handlerKeys.filter((p) => p !== "/");
+    const hasOtherPathsOn443 = otherPathsOn443.length > 0;
+    const hasOtherPorts = otherWebPorts.length > 0 || otherTcpPorts.length > 0;
+    const otherRoutesCount = otherPathsOn443.length + otherWebPorts.length + otherTcpPorts.length;
+
+    const rootProxy = String(rootHandler?.Proxy || "").trim();
+    const rootProxyPort = parseLoopbackProxyPort(rootProxy);
+    const rootDescriptor = rootProxy || String(rootHandler?.Path || rootHandler?.Text || "").trim();
+    const allowFunnel = Boolean(
+      (hostKey443 && allowFunnelObj[hostKey443] === true) ||
+      Object.entries(allowFunnelObj).some(([k, v]) => /:443$/.test(k) && v === true),
+    );
+
+    const dnsName = hostKey443 ? hostKey443.replace(/:\d+$/, "") : "";
+    const publicUrl = dnsName && dnsName.includes(".ts.net") ? `https://${dnsName}` : "";
+    const hasConfig = Boolean(hostKey443 && (handlerKeys.length > 0 || allowFunnel));
+    const mode = !hasConfig ? "off" : (allowFunnel ? "funnel" : "serve");
+
+    return {
+      parsedFrom: "json",
+      hasConfig,
+      hostKey: hostKey443,
+      dnsName,
+      publicUrl,
+      mode,
+      funnelActive: mode === "funnel",
+      serveActive: mode === "serve",
+      allowFunnel,
+      hasRootHandler: Boolean(rootHandler),
+      rootProxy,
+      rootDescriptor,
+      rootProxyPort,
+      rootMatchesPort: rootProxyPort === portNum,
+      otherPathsOn443,
+      hasOtherPathsOn443,
+      hasOtherPorts,
+      hasOtherRoutes: otherRoutesCount > 0,
+      otherRoutesCount,
+    };
+  }
+
+  // Fallback text parser when `--json` is unavailable
+  const text = String(rawText || "").trim();
+  if (!text || /no serve config/i.test(text)) {
+    return {
+      parsedFrom: "text",
+      hasConfig: false,
+      hostKey: "",
+      dnsName: "",
+      publicUrl: "",
+      mode: "off",
+      funnelActive: false,
+      serveActive: false,
+      allowFunnel: false,
+      hasRootHandler: false,
+      rootProxy: "",
+      rootDescriptor: "",
+      rootProxyPort: null,
+      rootMatchesPort: false,
+      otherPathsOn443: [],
+      hasOtherPathsOn443: false,
+      hasOtherPorts: false,
+      hasOtherRoutes: false,
+      otherRoutesCount: 0,
+    };
+  }
+
+  const urlMatch = text.match(/https:\/\/([a-zA-Z0-9.-]+\.ts\.net)(?::(\d+))?/);
+  const dnsName = urlMatch && (!urlMatch[2] || urlMatch[2] === "443") ? urlMatch[1] : "";
+  const publicUrl = dnsName ? `https://${dnsName}` : "";
+  const allowFunnel = /funnel on/i.test(text);
+  const rootLineMatch = text.match(/^[|`\s-]*\/\s+proxy\s+(\S+)/im);
+  const rootProxy = rootLineMatch ? rootLineMatch[1].trim() : "";
+  const rootProxyPort = parseLoopbackProxyPort(rootProxy);
+  const otherPathMatches = [...text.matchAll(/^[|`\s-]*(\/[^\s]+)\s+(?:proxy|path|text)\s+/gim)].map((m) => m[1]);
+  const hasConfig = Boolean(publicUrl || rootProxy);
+  const mode = !hasConfig ? "off" : (allowFunnel ? "funnel" : "serve");
+
+  return {
+    parsedFrom: "text",
+    hasConfig,
+    hostKey: dnsName ? `${dnsName}:443` : "",
+    dnsName,
+    publicUrl,
+    mode,
+    funnelActive: mode === "funnel",
+    serveActive: mode === "serve",
+    allowFunnel,
+    hasRootHandler: Boolean(rootProxy),
+    rootProxy,
+    rootDescriptor: rootProxy,
+    rootProxyPort,
+    rootMatchesPort: rootProxyPort === portNum,
+    otherPathsOn443: otherPathMatches,
+    hasOtherPathsOn443: otherPathMatches.length > 0,
+    hasOtherPorts: false,
+    hasOtherRoutes: otherPathMatches.length > 0,
+    otherRoutesCount: otherPathMatches.length,
+  };
+}
+
+/**
+ * Resolve the user's desired Tailscale mode consistently across restore, switch, and watchdog.
+ */
+export function resolveDesiredTailscaleMode(saved = {}, prefs = {}) {
+  if (saved?.tailscale_mode === "serve" || saved?.tailscale_mode === "funnel") {
+    return saved.tailscale_mode;
+  }
+  if (prefs?.tailscale_mode === "serve" || prefs?.tailscale_mode === "funnel") {
+    return prefs.tailscale_mode;
+  }
+  return "funnel";
+}
+
+/**
+ * Pure evaluator comparing live Tailscale serve/funnel config against desired mode & expectedPort.
+ *
+ * Boundary for foreign `/` routes:
+ * - Missing config, missing `/` route, mode drift (serve <-> funnel on expectedPort), or Cooperation's
+ *   own previous `savedManagedPort` -> `shouldHeal: true`.
+ * - `/` bound to an unknown foreign port or non-proxy handler (e.g. user manually configured `:8080`)
+ *   -> `shouldHeal: false` (`status: "foreign_port"`), preserving the user's manual config with a clear notice.
+ */
+export function evaluateTailscaleConfigState({
+  processInfo = null,
+  config = null,
+  desiredMode = "funnel",
+  expectedPort = Number(process.env.MAC_MCP_PORT || 3847),
+  savedManagedPort = null,
+} = {}) {
+  const modeWanted = desiredMode === "serve" ? "serve" : "funnel";
+  const portNum = Number(expectedPort) || 3847;
+  const managedPortNum = Number(savedManagedPort) || null;
+  const modeLabel = modeWanted === "funnel" ? "Funnel" : "Tailscale 私有组网";
+
+  const cfg = config || processInfo?.config || null;
+
+  // Backward-compatibility for lightweight test mocks that only pass `{ running, public_url }`
+  if (!cfg && processInfo) {
+    const hasExplicitMode =
+      typeof processInfo.funnel_active === "boolean" ||
+      typeof processInfo.serve_active === "boolean" ||
+      (typeof processInfo.mode === "string" && processInfo.mode !== "");
+    const hasExplicitPort =
+      processInfo.root_proxy_port !== undefined ||
+      typeof processInfo.root_matches_port === "boolean";
+    if (!hasExplicitMode && !hasExplicitPort) {
+      if (processInfo.running) {
+        return { status: "ok", shouldHeal: false, reasonLabel: "", recoveryMessage: "" };
+      }
+      return {
+        status: "missing_config",
+        shouldHeal: true,
+        reasonLabel: `${modeLabel} 配置缺失`,
+        recoveryMessage: `${modeLabel} 配置丢失，已自动恢复`,
+      };
+    }
+    // Synthesize minimal config from explicit fields on processInfo
+    const actualMode = processInfo.mode || (processInfo.funnel_active ? "funnel" : (processInfo.serve_active ? "serve" : "off"));
+    const rootPort = processInfo.root_proxy_port !== undefined ? processInfo.root_proxy_port : null;
+    const rootMatches = typeof processInfo.root_matches_port === "boolean"
+      ? processInfo.root_matches_port
+      : (rootPort !== null ? rootPort === portNum : Boolean(processInfo.running));
+    const hasRoot = rootPort !== null || Boolean(processInfo.root_proxy) || Boolean(processInfo.running);
+    return evaluateTailscaleConfigState({
+      config: {
+        hasConfig: Boolean(processInfo.running || actualMode !== "off"),
+        mode: actualMode,
+        funnelActive: actualMode === "funnel",
+        serveActive: actualMode === "serve",
+        allowFunnel: actualMode === "funnel",
+        hasRootHandler: hasRoot,
+        rootProxy: String(processInfo.root_proxy || (rootPort ? `http://127.0.0.1:${rootPort}` : "")),
+        rootDescriptor: String(processInfo.root_proxy || (rootPort ? `http://127.0.0.1:${rootPort}` : "")),
+        rootProxyPort: rootPort,
+        rootMatchesPort: rootMatches,
+      },
+      desiredMode: modeWanted,
+      expectedPort: portNum,
+      savedManagedPort: managedPortNum,
+    });
+  }
+
+  if (!cfg || !cfg.hasConfig || cfg.mode === "off") {
+    return {
+      status: "missing_config",
+      shouldHeal: true,
+      reasonLabel: `${modeLabel} 配置缺失`,
+      recoveryMessage: `${modeLabel} 配置丢失，已自动恢复`,
+    };
+  }
+
+  if (!cfg.hasRootHandler) {
+    return {
+      status: "missing_root_route",
+      shouldHeal: true,
+      reasonLabel: `${modeLabel} 根路径 / 代理缺失`,
+      recoveryMessage: `${modeLabel} 配置丢失，已自动恢复`,
+    };
+  }
+
+  const rootMatches = cfg.rootProxyPort !== null
+    ? cfg.rootProxyPort === portNum
+    : Boolean(cfg.rootMatchesPort);
+
+  if (!rootMatches) {
+    // Only auto-overwrite `/` when it still points to Cooperation's own previous port
+    if (managedPortNum && cfg.rootProxyPort === managedPortNum && managedPortNum !== portNum) {
+      return {
+        status: "stale_managed_port",
+        shouldHeal: true,
+        reasonLabel: `${modeLabel} 根路径 / 仍指向旧端口 :${managedPortNum}（应为 :${portNum}）`,
+        recoveryMessage: `${modeLabel} 代理端口已自动恢复至 :${portNum}`,
+      };
+    }
+    const targetDesc = cfg.rootDescriptor || cfg.rootProxy || "其他服务";
+    return {
+      status: "foreign_port",
+      shouldHeal: false,
+      foreignProxy: targetDesc,
+      foreignPort: cfg.rootProxyPort,
+      reasonLabel: `根路径 / 正代理到其他目标（${targetDesc}）`,
+      skipMessage: `检测到 Tailscale 根路径 / 当前代理到其他目标（${targetDesc}），为避免误伤手动配置已跳过自动覆盖；如需切回本机 MCP（:${portNum}），请在网络连接页手动点击应用。`,
+    };
+  }
+
+  if (cfg.mode !== modeWanted) {
+    return {
+      status: "mode_mismatch",
+      shouldHeal: true,
+      reasonLabel: modeWanted === "funnel"
+        ? "Funnel 公网模式未开启（当前仅私有组网）"
+        : "当前处于公网 Funnel 模式（期望为私有组网）",
+      recoveryMessage: modeWanted === "funnel"
+        ? "Funnel 配置丢失，已自动恢复"
+        : "Tailscale 私有组网模式已自动恢复",
+    };
+  }
+
+  return { status: "ok", shouldHeal: false, reasonLabel: "", recoveryMessage: "" };
+}
+
+async function probeTailscale(expectedPort = Number(process.env.MAC_MCP_PORT || 3847)) {
   const bin = findBinary([
     ...tunnelBinaryCandidates("tailscale"),
     ...(process.platform === "darwin"
@@ -523,6 +817,8 @@ async function probeTailscale() {
   let keyExpiryIso = "";
   let relayed = false;
   let detail = "";
+  let config = null;
+  let probeError = "";
   const edition = !bin
     ? "unknown"
     : (String(bin).includes("/Applications/Tailscale.app/")
@@ -530,8 +826,8 @@ async function probeTailscale() {
         : "oss");
   if (bin) {
     const [serveRes, funnelRes, statusRes] = await Promise.all([
-      execFileAsync(bin, ["serve", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "" })),
-      execFileAsync(bin, ["funnel", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "" })),
+      execFileAsync(bin, ["serve", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "", error: err })),
+      execFileAsync(bin, ["funnel", "status", "--json"], { timeout: 3500 }).catch((err) => ({ stdout: err?.stdout || "", stderr: err?.stderr || "", error: err })),
       execFileAsync(bin, ["status", "--json"], { timeout: 3500 }).catch(() => ({ stdout: "" })),
     ]);
 
@@ -545,48 +841,23 @@ async function probeTailscale() {
 
     const serveJson = parseTailscaleJsonOutput(serveRes?.stdout);
     const funnelJson = parseTailscaleJsonOutput(funnelRes?.stdout);
-    const mergedCfg = funnelJson || serveJson;
+    const rawText = String(funnelRes?.stdout || serveRes?.stdout || "").trim();
 
-    const webHosts = mergedCfg?.Web && typeof mergedCfg.Web === "object" ? Object.keys(mergedCfg.Web) : [];
-    const allowFunnelObj = mergedCfg?.AllowFunnel && typeof mergedCfg.AllowFunnel === "object" ? mergedCfg.AllowFunnel : {};
-    const funnelHostKey = Object.keys(allowFunnelObj).find((k) => allowFunnelObj[k] === true) || "";
-    const activeHostKey = funnelHostKey || webHosts[0] || "";
-
-    if (activeHostKey) {
-      const hostOnly = activeHostKey.replace(/:\d+$/, "");
-      if (hostOnly && hostOnly.includes(".ts.net")) {
-        publicUrl = `https://${hostOnly}`;
-        if (!dnsName) dnsName = hostOnly;
-      }
-      if (funnelHostKey) {
-        funnelActive = true;
-        serveActive = false;
-        mode = "funnel";
-        running = true;
-      } else {
-        serveActive = true;
-        funnelActive = false;
-        mode = "serve";
-        running = true;
-      }
-    } else {
-      const rawText = String(funnelRes?.stdout || serveRes?.stdout || "").trim();
-      const urlMatch = rawText.match(/https:\/\/[a-zA-Z0-9.-]+\.ts\.net/);
-      if (urlMatch && !/no serve config/i.test(rawText)) {
-        publicUrl = urlMatch[0];
-        running = true;
-        if (/funnel on/i.test(rawText)) {
-          funnelActive = true;
-          mode = "funnel";
-        } else {
-          serveActive = true;
-          mode = "serve";
-        }
-      }
-      detail = rawText.slice(0, 180);
+    if (!serveJson && !funnelJson && serveRes?.error && funnelRes?.error) {
+      probeError = String(funnelRes.stderr || serveRes.stderr || funnelRes.error?.message || "无法读取 Tailscale 状态").trim().slice(0, 180);
     }
-    if (!detail && mergedCfg) {
-      detail = `${mode}:${publicUrl || dnsName}`;
+
+    config = inspectTailscaleServeConfig({ funnelJson, serveJson, rawText, expectedPort });
+    if (config.dnsName && !dnsName) dnsName = config.dnsName;
+    if (config.publicUrl) publicUrl = config.publicUrl;
+    if (config.hasConfig) {
+      running = true;
+      mode = config.mode;
+      funnelActive = config.funnelActive;
+      serveActive = config.serveActive;
+      detail = `${mode}:${publicUrl || dnsName}${config.rootProxy ? ` -> ${config.rootProxy}` : ""}`;
+    } else {
+      detail = probeError || rawText.slice(0, 180);
     }
   }
   return {
@@ -605,6 +876,12 @@ async function probeTailscale() {
     relayed,
     public_url: publicUrl,
     mcp_url: publicUrl ? `${publicUrl}/mcp` : "",
+    root_proxy: config?.rootProxy || "",
+    root_proxy_port: config?.rootProxyPort ?? null,
+    root_matches_port: Boolean(config?.rootMatchesPort),
+    has_other_routes: Boolean(config?.hasOtherRoutes),
+    config,
+    ...(probeError ? { probe_error: probeError } : {}),
     detail,
   };
 }
@@ -1031,7 +1308,7 @@ export async function getTunnelStatus({
   const [ngrok, cloudflare, tailscale, localMcp] = await Promise.all([
     probeNgrok(),
     probeCloudflare(),
-    probeTailscale(),
+    probeTailscale(port),
     probeLocalMcp(port),
   ]);
   const saved = loadTunnelState();
@@ -1109,12 +1386,22 @@ export async function getTunnelStatus({
   const savedErrorCode = publicProbe?.ok
     ? null
     : (publicProbe?.error_code || saved.error_code || (ngrokUsage?.quota_exhausted && activeProvider === "ngrok" ? "ngrok_quota_exhausted" : null));
+  const savedSelfHeal =
+    saved.self_heal && typeof saved.self_heal === "object" && activeProvider !== "off" && (!saved.active_provider || saved.active_provider === activeProvider)
+      ? saved.self_heal
+      : null;
+  const tsSelfHealError =
+    activeProvider === "tailscale" && savedSelfHeal && (savedSelfHeal.status === "failed" || savedSelfHeal.status === "paused" || savedSelfHeal.status === "foreign_port")
+      ? (savedSelfHeal.message || saved.last_error || "")
+      : "";
   const tunnelLayer = buildTunnelLayer({
     activeProvider,
     publicUrl: activePublicUrl,
     mcpUrl: activeMcpUrl,
     starting: false,
-    lastError: !preferred && fallbackSavedProvider ? (saved.last_error || "隧道未运行") : (savedErrorCode === "ngrok_quota_exhausted" ? NGROK_QUOTA_EXHAUSTED_MSG : ""),
+    lastError: !preferred && fallbackSavedProvider
+      ? (saved.last_error || "隧道未运行")
+      : (savedErrorCode === "ngrok_quota_exhausted" ? NGROK_QUOTA_EXHAUSTED_MSG : tsSelfHealError),
     lastErrorCode: savedErrorCode,
     publicProbe,
     sessionConfirmed,
@@ -1152,6 +1439,7 @@ export async function getTunnelStatus({
     tunnel_layer: tunnelLayer,
     health_layers: healthLayers,
     connectivity,
+    ...(savedSelfHeal ? { self_heal: savedSelfHeal } : {}),
     ...(ngrokUsage ? { ngrok_usage: ngrokUsage } : {}),
     public_probe_interval_ms: getEffectivePublicProbeIntervalMs(),
     updated_at: saved.updated_at || null,
@@ -1249,38 +1537,60 @@ async function stopCloudflareOnly() {
   await fsp.unlink(pidFile).catch(() => {});
 }
 
-async function stopTailscaleOnly(expectedPort = Number(process.env.MAC_MCP_PORT || 3847)) {
-  const bin = findBinary([
+export async function stopTailscaleOnly(
+  expectedPort = Number(process.env.MAC_MCP_PORT || 3847),
+  { binOverride = null, execFn = execFileAsync } = {},
+) {
+  const bin = binOverride || findBinary([
     ...tunnelBinaryCandidates("tailscale"),
     ...(process.platform === "darwin"
       ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
       : []),
   ]);
   // Zero-cost skip when Tailscale is not installed (avoids spawning bash on every switch!)
-  if (!bin) return;
-  // Non-destructive port-ownership guard (borrowed from gemini-pc-agent):
-  // inspect `tailscale funnel status --json` and skip teardown if `/` proxies a foreign port.
+  if (!bin) return { stopped: false, reason: "not_installed" };
+
+  // Non-destructive port-ownership guard:
+  // Inspect `tailscale serve status --json` and `funnel status --json` via structured JSON parsing.
+  // Fail closed if status cannot be read, and skip teardown if `/` proxies a foreign port/target.
+  let cfg;
   try {
-    const { stdout } = await execFileAsync(bin, ["serve", "status", "--json"], { timeout: 2500 });
-    const raw = String(stdout || "").trim();
-    if (raw) {
-      const portRe = new RegExp(`:(?:${expectedPort})\\b`);
-      if (raw === "{}" || raw === "null" || !/(?:127\.0\.0\.1|localhost):\d+/.test(raw)) {
-        return;
-      }
-      if (!portRe.test(raw)) {
-        return;
-      }
+    const [serveRes, funnelRes] = await Promise.all([
+      execFn(bin, ["serve", "status", "--json"], { timeout: 2500 }).catch((err) => ({ stdout: err?.stdout || "", error: err })),
+      execFn(bin, ["funnel", "status", "--json"], { timeout: 2500 }).catch((err) => ({ stdout: err?.stdout || "", error: err })),
+    ]);
+    const serveJson = parseTailscaleJsonOutput(serveRes?.stdout);
+    const funnelJson = parseTailscaleJsonOutput(funnelRes?.stdout);
+    const rawText = String(funnelRes?.stdout || serveRes?.stdout || "").trim();
+    if (!serveJson && !funnelJson && serveRes?.error && funnelRes?.error && !/no serve config/i.test(rawText)) {
+      console.error("[tunnel] stopTailscaleOnly skipped: unable to inspect Tailscale serve/funnel config safely");
+      return { stopped: false, reason: "status_unavailable" };
     }
+    cfg = inspectTailscaleServeConfig({ funnelJson, serveJson, rawText, expectedPort });
   } catch {
-    // proceed to best-effort stop when status JSON is unavailable
+    console.error("[tunnel] stopTailscaleOnly skipped: failed to inspect Tailscale config");
+    return { stopped: false, reason: "status_unavailable" };
   }
-  await execFileAsync(bin, ["funnel", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
-  await execFileAsync(bin, ["serve", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
-  const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
-  if (fs.existsSync(stopScript)) {
-    await runBashScript(stopScript, ["--funnel-only"], { timeout: 3000 }).catch(() => {});
+
+  if (!cfg.hasConfig || !cfg.hasRootHandler) {
+    return { stopped: false, reason: "no_config" };
   }
+  if (!cfg.rootMatchesPort) {
+    return { stopped: false, reason: "foreign_port", rootProxy: cfg.rootDescriptor || cfg.rootProxy };
+  }
+
+  // Never run `tailscale funnel reset` (which wipes all ports and routes).
+  // If user has other paths on :443 (e.g. /api -> 9000), only remove `/`.
+  if (cfg.hasOtherPathsOn443) {
+    await execFn(bin, ["serve", "--https=443", "--set-path=/", "off"], { timeout: 3000 }).catch(() => {});
+    return { stopped: true, scope: "root_path_only" };
+  }
+
+  if (cfg.allowFunnel) {
+    await execFn(bin, ["funnel", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
+  }
+  await execFn(bin, ["serve", "--https=443", "off"], { timeout: 3000 }).catch(() => {});
+  return { stopped: true, scope: "https_443" };
 }
 
 async function spawnNgrokProcess({ port = 3847, ngrokDomain = "" } = {}) {
@@ -1391,17 +1701,30 @@ async function startTailscaleTunnel({ port = 3847, mode = "funnel" } = {}) {
   ]);
   if (!bin) throw new Error("未检测到 Tailscale，请先安装并登录 Tailscale。");
   if (mode === "serve") {
-    await execFileAsync(bin, ["funnel", "--https=443", "off"], { timeout: 5000 }).catch(() => {});
-    await execFileAsync(bin, ["serve", "--bg", String(port)], { timeout: 15_000 });
-    const probed = await probeTailscale();
-    if (!probed.running || !probed.public_url) {
-      throw new Error("Tailscale 私有组网启动后未获取到 ts.net 地址，请确认 Tailscale 已登录并开启 HTTPS。");
+    const before = await probeTailscale(port).catch(() => null);
+    const hadFunnelOnOurPort = Boolean(before?.funnel_active && before?.root_matches_port);
+    if (before?.funnel_active) {
+      await execFileAsync(bin, ["funnel", "--https=443", "off"], { timeout: 5000 }).catch(() => {});
     }
-    return probed;
+    try {
+      await execFileAsync(bin, ["serve", "--bg", String(port)], { timeout: 15_000 });
+      const probed = await probeTailscale(port);
+      if (!probed.running || !probed.public_url || !probed.root_matches_port) {
+        throw new Error("Tailscale 私有组网启动后未获取到 ts.net 地址或端口代理未生效，请确认 Tailscale 已登录并开启 HTTPS。");
+      }
+      return probed;
+    } catch (err) {
+      // If turning off Funnel succeeded but `serve --bg` failed, restore Funnel immediately to avoid broken intermediate state
+      if (hadFunnelOnOurPort) {
+        await execFileAsync(bin, ["funnel", "--bg", String(port)], { timeout: 15_000 }).catch(() => {});
+      }
+      throw err;
+    }
   }
+  // Never run `funnel off` before enabling Funnel: `funnel --bg <port>` updates `/` in-place without tearing down other routes
   await execFileAsync(bin, ["funnel", "--bg", String(port)], { timeout: 15_000 });
-  const probed = await probeTailscale();
-  if (!probed.running || !probed.funnel_active || !probed.public_url) {
+  const probed = await probeTailscale(port);
+  if (!probed.running || !probed.funnel_active || !probed.public_url || !probed.root_matches_port) {
     throw new Error("Tailscale 公网直连（Funnel）未生效，请确认已使用开源版命令行并在后台开启 Funnel 权限。");
   }
   return probed;
@@ -1541,7 +1864,7 @@ export async function switchTunnel({
   }
 
   const prev = loadTunnelState();
-  const prevTsProbe = prev.active_provider === "tailscale" ? await probeTailscale().catch(() => null) : null;
+  const prevTsProbe = prev.active_provider === "tailscale" ? await probeTailscale(port).catch(() => null) : null;
   const prevTsMode = prevTsProbe?.funnel_active ? "funnel" : (prevTsProbe?.serve_active ? "serve" : (prev.tailscale_mode || "funnel"));
 
   const nextNgrokDomain =
@@ -1569,9 +1892,34 @@ export async function switchTunnel({
     }
   }
 
+  let otherProvidersStopped = false;
+  const shouldStopTailscale =
+    normalized !== "tailscale" &&
+    (prev.active_provider === "tailscale" || String(prev.public_url || "").includes(".ts.net"));
+
+  const stopOtherProviders = async () => {
+    if (otherProvidersStopped) return;
+    otherProvidersStopped = true;
+    await Promise.all([
+      normalized !== "ngrok" ? stopNgrokOnly() : Promise.resolve(),
+      normalized !== "cloudflare" ? stopCloudflareOnly() : Promise.resolve(),
+      shouldStopTailscale ? stopTailscaleOnly(port) : Promise.resolve(),
+    ]);
+  };
+
   const tryRollback = async (errMessage) => {
     if (!rollbackOnFail || !prev?.active_provider || prev.active_provider === "off") return;
     if (prev.active_provider === normalized && (normalized !== "tailscale" || prevTsMode === tailscaleMode)) return;
+    // Clean up failed newly-spawned provider process
+    if (normalized === "ngrok" && prev.active_provider !== "ngrok") {
+      await stopNgrokOnly().catch(() => {});
+    } else if (normalized === "cloudflare" && prev.active_provider !== "cloudflare") {
+      await stopCloudflareOnly().catch(() => {});
+    }
+    // If previous provider was never torn down (deferred stop), keep it untouched!
+    if (!otherProvidersStopped && prev.active_provider !== normalized) {
+      throw new Error(`切换失败（${errMessage}），已保持原连接不变。`);
+    }
     try {
       await switchTunnel({
         provider: prev.active_provider,
@@ -1590,21 +1938,10 @@ export async function switchTunnel({
   };
 
   const mySeq = ++switchSeq;
-
-  const shouldStopTailscale =
-    normalized !== "tailscale" &&
-    (prev.active_provider === "tailscale" || String(prev.public_url || "").includes(".ts.net"));
-
-  // Stop all other providers in parallel (zero-fork when idle -> <2ms)
-  await Promise.all([
-    normalized !== "ngrok" ? stopNgrokOnly() : Promise.resolve(),
-    normalized !== "cloudflare" ? stopCloudflareOnly() : Promise.resolve(),
-    shouldStopTailscale ? stopTailscaleOnly() : Promise.resolve(),
-  ]);
-
   const nowTs = new Date().toISOString();
 
   if (normalized === "off") {
+    await stopOtherProviders();
     await saveTunnelState({
       active_provider: "off",
       user_disabled: true,
@@ -1613,6 +1950,7 @@ export async function switchTunnel({
       ngrok_domain: nextNgrokDomain,
       custom_public_url: nextCustomPublicUrl,
       last_error: "",
+      self_heal: null,
       updated_at: nowTs,
     });
     return buildFastStatusSnapshot({
@@ -1626,6 +1964,7 @@ export async function switchTunnel({
   }
 
   if (normalized === "custom") {
+    await stopOtherProviders();
     const mcpUrl = `${nextCustomPublicUrl}/mcp`;
     await fsp.mkdir(getRunDir(), { recursive: true });
     await Promise.all([
@@ -1638,6 +1977,7 @@ export async function switchTunnel({
         ngrok_domain: nextNgrokDomain,
         custom_public_url: nextCustomPublicUrl,
         last_error: "",
+        self_heal: null,
         ...(customPreProbe?.ok ? { last_verified_at: customPreProbe.checked_at } : {}),
         updated_at: nowTs,
       }),
@@ -1667,6 +2007,7 @@ export async function switchTunnel({
       if (probed.api_online && targetsPort && probed.public_url.toLowerCase() === expectedPublicUrl.toLowerCase()) {
         if (!localMcp.healthy) await ensureLocalMcpServer(port);
         const refreshedLocal = localMcp.healthy ? localMcp : await probeLocalMcp(port);
+        await stopOtherProviders();
         await Promise.all([
           fsp.mkdir(getRunDir(), { recursive: true }).then(() =>
             fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {}),
@@ -1679,6 +2020,7 @@ export async function switchTunnel({
             ngrok_domain: nextNgrokDomain,
             custom_public_url: nextCustomPublicUrl,
             last_error: "",
+            self_heal: null,
             updated_at: nowTs,
           }),
         ]);
@@ -1697,27 +2039,42 @@ export async function switchTunnel({
       }
     }
 
+    // Preserve previous provider (especially Tailscale Funnel) until the new provider is ready & verified.
+    const preservePrevUntilReady = Boolean(
+      (waitForReady && rollbackOnFail && prev?.active_provider && prev.active_provider !== normalized && prev.active_provider !== "off") ||
+      shouldStopTailscale,
+    );
+
     let procInfo;
-    if (normalized === "ngrok") {
-      await stopNgrokOnly();
-      procInfo = await spawnNgrokProcess({ port, ngrokDomain: nextNgrokDomain });
-    } else {
-      await stopCloudflareOnly();
-      procInfo = await spawnCloudflareProcess({ port });
+    try {
+      if (normalized === "ngrok") {
+        await stopNgrokOnly();
+        procInfo = await spawnNgrokProcess({ port, ngrokDomain: nextNgrokDomain });
+      } else {
+        await stopCloudflareOnly();
+        procInfo = await spawnCloudflareProcess({ port });
+      }
+    } catch (err) {
+      await tryRollback(err?.message || `${normalized} 启动失败`);
+      throw err;
     }
 
-    await saveTunnelState({
-      active_provider: normalized,
-      user_disabled: false,
-      public_url: expectedPublicUrl,
-      mcp_url: expectedMcpUrl,
-      ngrok_domain: nextNgrokDomain,
-      custom_public_url: nextCustomPublicUrl,
-      last_error: "",
-      updated_at: nowTs,
-    });
-    if (expectedMcpUrl) {
-      await fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {});
+    if (!preservePrevUntilReady) {
+      await stopOtherProviders();
+      await saveTunnelState({
+        active_provider: normalized,
+        user_disabled: false,
+        public_url: expectedPublicUrl,
+        mcp_url: expectedMcpUrl,
+        ngrok_domain: nextNgrokDomain,
+        custom_public_url: nextCustomPublicUrl,
+        last_error: "",
+        self_heal: null,
+        updated_at: nowTs,
+      });
+      if (expectedMcpUrl) {
+        await fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {});
+      }
     }
 
     const finalizeBg = async () => {
@@ -1739,19 +2096,24 @@ export async function switchTunnel({
         const pub = result.probed.public_url;
         const mcp = result.probed.mcp_url || `${pub}/mcp`;
         clearPublicProbeCache(pub);
-        await Promise.all([
-          fsp.writeFile(getPublicUrlPath(), `${mcp}\n`, "utf8").catch(() => {}),
-          saveTunnelState({
-            active_provider: normalized,
-            user_disabled: false,
-            public_url: pub,
-            mcp_url: mcp,
-            ngrok_domain: nextNgrokDomain,
-            custom_public_url: nextCustomPublicUrl,
-            last_error: "",
-            updated_at: doneTs,
-          }),
-        ]);
+        // When verifying synchronously before switching, defer tearing down previous provider & saving state until probe passes
+        if (!(waitForReady && verifyBeforeSwitch)) {
+          await stopOtherProviders();
+          await Promise.all([
+            fsp.writeFile(getPublicUrlPath(), `${mcp}\n`, "utf8").catch(() => {}),
+            saveTunnelState({
+              active_provider: normalized,
+              user_disabled: false,
+              public_url: pub,
+              mcp_url: mcp,
+              ngrok_domain: nextNgrokDomain,
+              custom_public_url: nextCustomPublicUrl,
+              last_error: "",
+              self_heal: null,
+              updated_at: doneTs,
+            }),
+          ]);
+        }
         const localMcp = await probeLocalMcp(port);
         const sessionConfirmed = Boolean(normalized === "ngrok" && result.probed?.api_online && localMcp?.healthy);
         const readySnap = buildFastStatusSnapshot({
@@ -1766,22 +2128,25 @@ export async function switchTunnel({
           updatedAt: doneTs,
           elapsedMs: Date.now() - t0,
         });
-        onUpdate?.(readySnap);
+        if (!(waitForReady && verifyBeforeSwitch)) {
+          onUpdate?.(readySnap);
+        }
         return readySnap;
       }
       const errMsg = result.error || `${normalized} 启动失败`;
-      // Never overwrite active_provider to "off" on transient startup failure:
-      // preserve the user's desired provider so auto-restore on reboot/reinstall still works.
-      await saveTunnelState({
-        active_provider: normalized,
-        user_disabled: false,
-        public_url: "",
-        mcp_url: expectedMcpUrl,
-        ngrok_domain: nextNgrokDomain,
-        custom_public_url: nextCustomPublicUrl,
-        last_error: errMsg,
-        updated_at: doneTs,
-      }).catch(() => {});
+      // When preserving previous healthy provider on rollback/deferred stop, do NOT overwrite tunnel-state.json with failed target
+      if (!preservePrevUntilReady) {
+        await saveTunnelState({
+          active_provider: normalized,
+          user_disabled: false,
+          public_url: "",
+          mcp_url: expectedMcpUrl,
+          ngrok_domain: nextNgrokDomain,
+          custom_public_url: nextCustomPublicUrl,
+          last_error: errMsg,
+          updated_at: doneTs,
+        }).catch(() => {});
+      }
       const localMcp = await probeLocalMcp(port);
       const failSnap = buildFastStatusSnapshot({
         activeProvider: normalized,
@@ -1795,7 +2160,9 @@ export async function switchTunnel({
         updatedAt: doneTs,
         elapsedMs: Date.now() - t0,
       });
-      onUpdate?.(failSnap);
+      if (!preservePrevUntilReady) {
+        onUpdate?.(failSnap);
+      }
       return failSnap;
     };
 
@@ -1824,18 +2191,35 @@ export async function switchTunnel({
         await tryRollback(check?.error || "新地址健康检查未通过");
         throw new Error(check?.error || "新地址健康检查未通过");
       }
-      await saveTunnelState({
-        ...loadTunnelState(),
-        last_verified_at: check.checked_at,
-      }).catch(() => {});
+      await stopOtherProviders();
+      const verifiedMcp = done.mcp_url || `${done.public_url}/mcp`;
+      await Promise.all([
+        fsp.mkdir(getRunDir(), { recursive: true }).then(() =>
+          fsp.writeFile(getPublicUrlPath(), `${verifiedMcp}\n`, "utf8").catch(() => {}),
+        ),
+        saveTunnelState({
+          active_provider: normalized,
+          user_disabled: false,
+          public_url: done.public_url,
+          mcp_url: verifiedMcp,
+          ngrok_domain: nextNgrokDomain,
+          custom_public_url: nextCustomPublicUrl,
+          last_error: "",
+          self_heal: null,
+          last_verified_at: check.checked_at,
+          updated_at: check.checked_at,
+        }).catch(() => {}),
+      ]);
+      onUpdate?.(done);
     }
     return done || getTunnelStatus({ probePublic: true, forceProbe: true });
   }
 
   // Tailscale (Serve or Funnel)
+  const targetTsMode = tailscaleMode === "serve" ? "serve" : "funnel";
   let started;
   try {
-    started = await startTailscaleTunnel({ port, mode: tailscaleMode === "serve" ? "serve" : "funnel" });
+    started = await startTailscaleTunnel({ port, mode: targetTsMode });
   } catch (err) {
     await tryRollback(err?.message || "Tailscale 启动失败");
     throw err;
@@ -1843,28 +2227,31 @@ export async function switchTunnel({
   let tsProbe = null;
   if (verifyBeforeSwitch && started?.public_url) {
     tsProbe = await probePublicTunnelHealth(started.public_url, { force: true, timeoutMs: 6000 });
-    if (!tsProbe?.ok && tailscaleMode === "funnel") {
+    if (!tsProbe?.ok && targetTsMode === "funnel") {
       await tryRollback(tsProbe?.error || "Tailscale Funnel 地址无法连通");
       throw new Error(tsProbe?.error || "Tailscale Funnel 地址无法连通");
     }
   }
+  await stopOtherProviders();
   if (started?.mcp_url) {
     await fsp.mkdir(getRunDir(), { recursive: true });
     await fsp.writeFile(getPublicUrlPath(), `${started.mcp_url}\n`, "utf8");
   }
   await saveTunnelState({
     active_provider: normalized,
-    tailscale_mode: started?.mode || (tailscaleMode === "serve" ? "serve" : "funnel"),
+    tailscale_mode: started?.mode || targetTsMode,
+    managed_port: port,
     user_disabled: false,
     public_url: started?.public_url || "",
     mcp_url: started?.mcp_url || "",
     ngrok_domain: nextNgrokDomain,
     custom_public_url: nextCustomPublicUrl,
     last_error: "",
+    self_heal: null,
     ...(tsProbe?.ok ? { last_verified_at: tsProbe.checked_at } : {}),
     updated_at: nowTs,
   });
-  return getTunnelStatus({ probePublic: Boolean(verifyBeforeSwitch), forceProbe: Boolean(verifyBeforeSwitch) });
+  return getTunnelStatus({ port, probePublic: Boolean(verifyBeforeSwitch), forceProbe: Boolean(verifyBeforeSwitch) });
 }
 
 /**
@@ -2164,27 +2551,29 @@ export async function restoreSavedTunnelIfNeeded({
   }
 
   if (provider === "tailscale") {
-    const desiredMode = saved.tailscale_mode === "serve"
-      ? "serve"
-      : (saved.tailscale_mode === "funnel" ? "funnel" : (prefs.tailscale_mode === "serve" ? "serve" : "funnel"));
-    const probed = tsProbeForDefault || await probeTailscale().catch(() => ({ installed: false, running: false }));
-    const modeMatches = desiredMode === "serve" ? Boolean(probed.serve_active) : Boolean(probed.funnel_active);
-    if (probed.running && probed.public_url && modeMatches) {
+    const desiredMode = resolveDesiredTailscaleMode(saved, prefs);
+    const probed = tsProbeForDefault || await probeTailscale(port).catch(() => ({ installed: false, running: false }));
+    const tsEval = evaluateTailscaleConfigState({
+      processInfo: probed,
+      desiredMode,
+      expectedPort: port,
+      savedManagedPort: saved.managed_port,
+    });
+    if (tsEval.status === "ok" && probed.public_url) {
       const tsProbe = desiredMode === "funnel"
         ? await probePublicTunnelHealth(probed.public_url, { force: true, timeoutMs: 6000 }).catch(() => null)
         : null;
-      if (tsProbe?.ok) {
-        await saveTunnelState({
-          ...saved,
-          active_provider: "tailscale",
-          tailscale_mode: desiredMode,
-          public_url: probed.public_url,
-          mcp_url: probed.mcp_url || `${probed.public_url}/mcp`,
-          last_error: "",
-          last_verified_at: tsProbe.checked_at,
-          updated_at: tsProbe.checked_at,
-        }).catch(() => {});
-      }
+      await saveTunnelState({
+        ...saved,
+        active_provider: "tailscale",
+        tailscale_mode: desiredMode,
+        managed_port: port,
+        public_url: probed.public_url,
+        mcp_url: probed.mcp_url || `${probed.public_url}/mcp`,
+        last_error: "",
+        ...(tsProbe?.ok ? { last_verified_at: tsProbe.checked_at } : {}),
+        updated_at: tsProbe?.checked_at || new Date().toISOString(),
+      }).catch(() => {});
       const freshSnap = await getTunnelStatus({ port, probePublic: Boolean(tsProbe), forceProbe: false }).catch(() => null);
       if (freshSnap) onUpdate?.(freshSnap);
       return {
@@ -2193,6 +2582,28 @@ export async function restoreSavedTunnelIfNeeded({
         provider: "tailscale",
         public_url: probed.public_url,
         mcp_url: probed.mcp_url || `${probed.public_url}/mcp`,
+      };
+    }
+    if (tsEval.status === "foreign_port") {
+      const nowIso = new Date().toISOString();
+      await saveTunnelState({
+        ...saved,
+        last_error: tsEval.skipMessage,
+        self_heal: {
+          status: "foreign_port",
+          reason: "foreign_port",
+          message: tsEval.skipMessage,
+          foreign_proxy: tsEval.foreignProxy,
+          at: nowIso,
+        },
+        updated_at: nowIso,
+      }).catch(() => {});
+      return {
+        restored: false,
+        skipped: true,
+        provider: "tailscale",
+        reason: "foreign_port",
+        message: tsEval.skipMessage,
       };
     }
     if (probed.installed) {
@@ -2259,9 +2670,12 @@ export async function runTunnelWatchdogTick({
   state,
   nowMs = Date.now(),
   failureThreshold = 2,
+  maxHealAttempts = DEFAULT_MAX_HEAL_ATTEMPTS,
+  healCapCooldownMs = DEFAULT_HEAL_CAP_COOLDOWN_MS,
   publicProbeIntervalMs,
   loadStateFn = loadTunnelState,
   saveStateFn = saveTunnelState,
+  loadPrefsFn = loadNetworkingPrefs,
   probeLocalFn = probeLocalMcp,
   ensureLocalFn = ensureLocalMcpServer,
   probeTunnelProcessFn = null,
@@ -2272,9 +2686,12 @@ export async function runTunnelWatchdogTick({
   const safePublicIntervalMs = getEffectivePublicProbeIntervalMs(publicProbeIntervalMs);
   const wd = state || {
     consecutiveFailures: 0,
+    healFailureCount: 0,
     lastHealAtMs: 0,
     backoffMs: 15_000,
     healing: false,
+    healCapNotified: false,
+    lastForeignPortKey: "",
     lastPublicProbeAtMs: 0,
     pendingPublicVerify: false,
     publicProbeCount: 0,
@@ -2282,20 +2699,31 @@ export async function runTunnelWatchdogTick({
   if (wd.lastPublicProbeAtMs === undefined) wd.lastPublicProbeAtMs = 0;
   if (wd.pendingPublicVerify === undefined) wd.pendingPublicVerify = false;
   if (wd.publicProbeCount === undefined) wd.publicProbeCount = 0;
+  if (wd.healFailureCount === undefined) wd.healFailureCount = 0;
+  if (wd.healCapNotified === undefined) wd.healCapNotified = false;
+  if (wd.lastForeignPortKey === undefined) wd.lastForeignPortKey = "";
   if (wd.healing) return { action: "busy", state: wd };
 
   const saved = loadStateFn() || {};
   if (saved.user_disabled === true) {
     wd.consecutiveFailures = 0;
+    wd.healFailureCount = 0;
+    wd.healCapNotified = false;
+    wd.lastForeignPortKey = "";
     wd.pendingPublicVerify = false;
     return { action: "disabled", state: wd };
   }
   const provider = String(saved.active_provider || "").trim().toLowerCase();
   if (!provider || provider === "off") {
     wd.consecutiveFailures = 0;
+    wd.healFailureCount = 0;
+    wd.healCapNotified = false;
+    wd.lastForeignPortKey = "";
     wd.pendingPublicVerify = false;
     return { action: "skip_no_fixed_tunnel", state: wd };
   }
+  const prefs = typeof loadPrefsFn === "function" ? (loadPrefsFn() || {}) : {};
+  const desiredTsMode = provider === "tailscale" ? resolveDesiredTailscaleMode(saved, prefs) : "funnel";
   const fixedDomain =
     safeNormalizeNgrokDomain(saved.ngrok_domain) ||
     safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
@@ -2326,6 +2754,15 @@ export async function runTunnelWatchdogTick({
     };
   }
 
+  const persistState = (nextState) => {
+    // Safety guard: if caller injected a mock loadStateFn without a custom saveStateFn,
+    // never pollute the real ~/.gemini/mac-mcp-run/tunnel-state.json on disk!
+    if (loadStateFn !== loadTunnelState && saveStateFn === saveTunnelState) {
+      return Promise.resolve();
+    }
+    return Promise.resolve(saveStateFn(nextState)).catch(() => {});
+  };
+
   // 1. Check local :3847 MCP server health first (loopback only)
   let localOk = alreadyServingMcpPort;
   let localSnap = alreadyServingMcpPort ? { port, healthy: true } : null;
@@ -2339,9 +2776,10 @@ export async function runTunnelWatchdogTick({
     }
   }
 
-  // 2. Check local tunnel process state (loopback/PID only — zero public requests)
+  // 2. Check local tunnel process / Tailscale Funnel config state (loopback/local CLI only — zero public requests)
   let processOk = true;
   let processInfo = null;
+  let tsConfigEval = null;
   const shouldCheckRealProcess = Boolean(probeTunnelProcessFn) || !probePublicHealthFn;
   if (shouldCheckRealProcess) {
     if (probeTunnelProcessFn) {
@@ -2353,14 +2791,72 @@ export async function runTunnelWatchdogTick({
     } else if (provider === "cloudflare") {
       processInfo = await probeCloudflare().catch(() => ({ running: false }));
     } else if (provider === "tailscale") {
-      processInfo = await probeTailscale().catch(() => ({ running: false }));
+      processInfo = await probeTailscale(port).catch(() => ({ running: false }));
     } else {
       processInfo = { running: true, external: true };
     }
     if (!publicBase && processInfo?.public_url) {
       publicBase = String(processInfo.public_url).trim().replace(/\/+$/, "");
     }
-    if (provider !== "custom") {
+    if (provider === "tailscale") {
+      tsConfigEval = evaluateTailscaleConfigState({
+        processInfo,
+        desiredMode: desiredTsMode,
+        expectedPort: port,
+        savedManagedPort: saved.managed_port,
+      });
+      if (tsConfigEval.status === "ok") {
+        processOk = true;
+        wd.lastForeignPortKey = "";
+        wd.healFailureCount = 0;
+        wd.healCapNotified = false;
+      } else if (tsConfigEval.status === "foreign_port") {
+        // Protect user's manual `/` route pointing to another port/service — never silently overwrite!
+        const fk = `${tsConfigEval.foreignProxy || ""}|${port}`;
+        if (wd.lastForeignPortKey !== fk) {
+          wd.lastForeignPortKey = fk;
+          const nowIso = new Date(nowMs).toISOString();
+          console.error(`[tunnel-watchdog] ${tsConfigEval.skipMessage}`);
+          const selfHealRecord = {
+            status: "foreign_port",
+            reason: "foreign_port",
+            message: tsConfigEval.skipMessage,
+            foreign_proxy: tsConfigEval.foreignProxy,
+            at: nowIso,
+          };
+          await persistState({
+            ...saved,
+            last_error: tsConfigEval.skipMessage,
+            self_heal: selfHealRecord,
+            updated_at: nowIso,
+          });
+          const conflictSnap = buildFastStatusSnapshot({
+            activeProvider: "tailscale",
+            publicUrl: processInfo?.public_url || savedPublicUrl,
+            mcpUrl: saved.mcp_url || (savedPublicUrl ? `${savedPublicUrl}/mcp` : ""),
+            ngrokDomain: fixedDomain,
+            customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+            localMcp: localSnap,
+            lastError: tsConfigEval.skipMessage,
+            updatedAt: nowIso,
+          });
+          conflictSnap.self_heal = selfHealRecord;
+          onUpdate?.(conflictSnap);
+        }
+        return {
+          action: "tailscale_foreign_port_skipped",
+          provider: "tailscale",
+          reason: "foreign_port",
+          foreignProxy: tsConfigEval.foreignProxy,
+          message: tsConfigEval.skipMessage,
+          publicProbeSkipped: true,
+          state: wd,
+        };
+      } else {
+        processOk = false;
+        wd.pendingPublicVerify = true;
+      }
+    } else if (provider !== "custom") {
       processOk = Boolean(processInfo?.running);
       if (!processOk) {
         wd.pendingPublicVerify = true;
@@ -2383,7 +2879,7 @@ export async function runTunnelWatchdogTick({
     };
   }
 
-  // 4. If the tunnel process itself is dead, act without wasting a public request
+  // 4. If the tunnel process or Tailscale Funnel config is missing/mismatched, act without wasting a public request
   if (!processOk) {
     // Cloudflare Quick Tunnel has a random URL per restart — never rotate silently!
     if (provider === "cloudflare") {
@@ -2408,30 +2904,139 @@ export async function runTunnelWatchdogTick({
       return { action: "process_down", provider: "cloudflare", localOk, processOk: false, publicProbeSkipped: true, state: wd };
     }
     if ((provider === "ngrok" && fixedDomain) || provider === "tailscale") {
+      if (provider === "tailscale" && processInfo?.installed === false) {
+        return {
+          action: "heal_skipped_not_installed",
+          provider: "tailscale",
+          reason: "tailscale_not_installed",
+          publicProbeSkipped: true,
+          state: wd,
+        };
+      }
+      // Enforce consecutive heal failure cap with cooldown so we never hammer tailscaled or spam logs
+      if (wd.healFailureCount >= maxHealAttempts) {
+        if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < healCapCooldownMs) {
+          return {
+            action: "heal_cap_reached",
+            provider,
+            reason: tsConfigEval?.status || "process_down",
+            consecutiveHealFailures: wd.healFailureCount,
+            publicProbeSkipped: true,
+            state: wd,
+          };
+        }
+        // Cooldown elapsed: allow a fresh probe attempt
+        wd.healFailureCount = Math.max(0, maxHealAttempts - 1);
+      }
+
       wd.consecutiveFailures += 1;
       if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
-        return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, publicProbeSkipped: true, state: wd };
+        return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, consecutiveHealFailures: wd.healFailureCount, publicProbeSkipped: true, state: wd };
       }
       wd.healing = true;
       wd.lastHealAtMs = nowMs;
-      wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
+      const healReason = provider === "tailscale" ? (tsConfigEval?.status || "missing_config") : "process_down";
+      if (provider === "tailscale") {
+        console.error(
+          `[tunnel-watchdog] Tailscale ${desiredTsMode} 配置异常（${tsConfigEval?.reasonLabel || healReason}），正在自动恢复 -> 127.0.0.1:${port}...`,
+        );
+      }
       try {
         const doHeal = healTunnelFn || (async () =>
           switchTunnel({
             provider,
             port,
-            ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : {}),
+            ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : { tailscaleMode: desiredTsMode }),
             forceRestart: true,
             waitForReady: true,
             onUpdate,
           }));
         const snap = await doHeal();
-        onUpdate?.(snap);
+        const nowIso = new Date(nowMs).toISOString();
         wd.consecutiveFailures = 0;
+        wd.healFailureCount = 0;
+        wd.healCapNotified = false;
+        wd.lastForeignPortKey = "";
+        wd.backoffMs = 15_000;
         wd.pendingPublicVerify = true; // Verify public endpoint once after reconnect
-        return { action: "healed", reason: "process_down", provider, publicProbeSkipped: true, state: wd };
+
+        const recoveryMessage = provider === "tailscale"
+          ? (tsConfigEval?.recoveryMessage || (desiredTsMode === "funnel" ? "Funnel 配置丢失，已自动恢复" : "Tailscale 私有组网配置丢失，已自动恢复"))
+          : `${PROVIDER_LABELS[provider] || provider} 进程异常，已自动恢复`;
+        const selfHealRecord = {
+          status: "recovered",
+          reason: healReason,
+          message: recoveryMessage,
+          at: nowIso,
+        };
+        if (provider === "tailscale") {
+          console.error(`[tunnel-watchdog] ${recoveryMessage}`);
+        }
+        await persistState({
+          ...saved,
+          ...(provider === "tailscale" ? { active_provider: "tailscale", tailscale_mode: desiredTsMode, managed_port: port } : {}),
+          ...(snap?.public_url ? { public_url: snap.public_url } : {}),
+          ...(snap?.mcp_url ? { mcp_url: snap.mcp_url } : {}),
+          last_error: "",
+          self_heal: selfHealRecord,
+          updated_at: nowIso,
+        });
+        const outSnap = snap && typeof snap === "object" ? { ...snap, self_heal: selfHealRecord } : snap;
+        onUpdate?.(outSnap);
+        return {
+          action: "healed",
+          reason: healReason,
+          provider,
+          message: recoveryMessage,
+          publicProbeSkipped: true,
+          state: wd,
+        };
       } catch (err) {
-        return { action: "heal_failed", reason: "process_down", error: err?.message || String(err), state: wd };
+        const nowIso = new Date(nowMs).toISOString();
+        wd.healFailureCount += 1;
+        wd.backoffMs = Math.min(300_000, wd.backoffMs * 2);
+        const errMsg = err?.message || String(err);
+        const capReached = wd.healFailureCount >= maxHealAttempts;
+        const failMsg = capReached
+          ? `自动恢复失败（已连续失败 ${wd.healFailureCount} 次，暂缓重试）：${errMsg}`
+          : `自动恢复失败：${errMsg}`;
+        console.error(`[tunnel-watchdog] ${failMsg}`);
+        const selfHealRecord = {
+          status: capReached ? "paused" : "failed",
+          reason: healReason,
+          message: failMsg,
+          error: errMsg,
+          failures: wd.healFailureCount,
+          at: nowIso,
+        };
+        await persistState({
+          ...saved,
+          last_error: failMsg,
+          self_heal: selfHealRecord,
+          updated_at: nowIso,
+        });
+        const failSnap = buildFastStatusSnapshot({
+          activeProvider: provider,
+          publicUrl: "",
+          mcpUrl: saved.mcp_url || (publicBase ? `${publicBase}/mcp` : ""),
+          ngrokDomain: fixedDomain,
+          customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+          localMcp: localSnap,
+          lastError: failMsg,
+          updatedAt: nowIso,
+        });
+        failSnap.self_heal = selfHealRecord;
+        onUpdate?.(failSnap);
+        return {
+          action: "heal_failed",
+          reason: healReason,
+          provider,
+          error: errMsg,
+          message: failMsg,
+          consecutiveHealFailures: wd.healFailureCount,
+          capReached,
+          state: wd,
+        };
       } finally {
         wd.healing = false;
       }
@@ -2468,12 +3073,12 @@ export async function runTunnelWatchdogTick({
     wd.lastPublicProbeAtMs = nowMs;
     if (!probePublicHealthFn) {
       markNgrokQuotaExhausted(classified.ngrok_code, nowMs);
-      await saveStateFn({
+      await persistState({
         ...saved,
         last_error: NGROK_QUOTA_EXHAUSTED_MSG,
         error_code: "ngrok_quota_exhausted",
         updated_at: new Date(nowMs).toISOString(),
-      }).catch(() => {});
+      });
       const fo = await executeConfiguredFailover({
         failedProvider: provider,
         reason: NGROK_QUOTA_EXHAUSTED_MSG,
@@ -2530,14 +3135,12 @@ export async function runTunnelWatchdogTick({
     wd.lastPublicProbeAtMs = nowMs;
     if (shouldBroadcast && onUpdate) {
       const verifiedIso = new Date(nowMs).toISOString();
-      try {
-        await saveStateFn({
-          ...saved,
-          last_error: "",
-          last_verified_at: verifiedIso,
-          updated_at: verifiedIso,
-        });
-      } catch {}
+      await persistState({
+        ...saved,
+        last_error: "",
+        last_verified_at: verifiedIso,
+        updated_at: verifiedIso,
+      });
       if (!probePublicHealthFn) {
         const freshSnap = await getTunnelStatus({ port, probePublic: true, forceProbe: false }).catch(() => null);
         if (freshSnap) onUpdate(freshSnap);
@@ -2563,13 +3166,18 @@ export async function runTunnelWatchdogTick({
   if (wd.consecutiveFailures < failureThreshold) {
     return { action: "degraded_wait", consecutiveFailures: wd.consecutiveFailures, status: pub?.status ?? 0, state: wd };
   }
+  if (wd.healFailureCount >= maxHealAttempts) {
+    if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < healCapCooldownMs) {
+      return { action: "heal_cap_reached", provider, consecutiveHealFailures: wd.healFailureCount, status: pub?.status ?? 0, state: wd };
+    }
+    wd.healFailureCount = Math.max(0, maxHealAttempts - 1);
+  }
   if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
     return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, status: pub?.status ?? 0, state: wd };
   }
 
   wd.healing = true;
   wd.lastHealAtMs = nowMs;
-  wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
   try {
     console.error(
       `[tunnel-watchdog] public /health failed (status=${pub?.status ?? 0}, localOk=${localOk}, processOk=${processOk}, streak=${wd.consecutiveFailures}); self-healing ${provider}...`,
@@ -2582,37 +3190,85 @@ export async function runTunnelWatchdogTick({
         switchTunnel({
           provider,
           port,
-          ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : { tailscaleMode: saved.tailscale_mode === "serve" ? "serve" : "funnel" }),
+          ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : { tailscaleMode: desiredTsMode }),
           forceRestart: true,
           waitForReady: true,
           onUpdate,
         }));
       const snap = await doHeal();
-      onUpdate?.(snap);
+      const nowIso = new Date(nowMs).toISOString();
       wd.consecutiveFailures = 0;
+      wd.healFailureCount = 0;
+      wd.backoffMs = 15_000;
       wd.pendingPublicVerify = true;
-      return { action: "healed", provider, status: pub?.status ?? 0, state: wd };
+      const recoveryMsg = provider === "tailscale"
+        ? (desiredTsMode === "funnel" ? "Funnel 连通异常，已自动恢复" : "Tailscale 私有组网异常，已自动恢复")
+        : `${PROVIDER_LABELS[provider] || provider} 公网连通异常，已自动恢复`;
+      const selfHealRecord = { status: "recovered", reason: "public_health_failed", message: recoveryMsg, at: nowIso };
+      await persistState({
+        ...saved,
+        last_error: "",
+        self_heal: selfHealRecord,
+        updated_at: nowIso,
+      });
+      onUpdate?.(snap && typeof snap === "object" ? { ...snap, self_heal: selfHealRecord } : snap);
+      return { action: "healed", provider, status: pub?.status ?? 0, message: recoveryMsg, state: wd };
     }
     wd.consecutiveFailures = 0;
     return { action: localOk ? "unhealable_custom" : "healed_local", provider, status: pub?.status ?? 0, state: wd };
   } catch (err) {
-    console.error(`[tunnel-watchdog] self-heal failed: ${err?.message || err}`);
+    const nowIso = new Date(nowMs).toISOString();
+    wd.healFailureCount += 1;
+    wd.backoffMs = Math.min(300_000, wd.backoffMs * 2);
+    const errMsg = err?.message || String(err);
+    const capReached = wd.healFailureCount >= maxHealAttempts;
+    const failMsg = capReached
+      ? `自动恢复失败（已连续失败 ${wd.healFailureCount} 次，暂缓重试）：${errMsg}`
+      : `自动恢复失败：${errMsg}`;
+    console.error(`[tunnel-watchdog] ${failMsg}`);
+    const selfHealRecord = {
+      status: capReached ? "paused" : "failed",
+      reason: "public_health_failed",
+      message: failMsg,
+      error: errMsg,
+      failures: wd.healFailureCount,
+      at: nowIso,
+    };
+    await persistState({
+      ...saved,
+      last_error: failMsg,
+      self_heal: selfHealRecord,
+      updated_at: nowIso,
+    });
     if (!probePublicHealthFn) {
       const fo = await executeConfiguredFailover({
         failedProvider: provider,
-        reason: err?.message || String(err),
+        reason: errMsg,
         port,
         saved,
-        prefs: loadNetworkingPrefs(),
+        prefs: loadPrefsFn(),
         ngrokExhausted: false,
         onUpdate,
       });
       if (fo?.restored) {
         wd.consecutiveFailures = 0;
-        return { action: "failover", from: provider, provider: fo.provider, error: err?.message || String(err), state: wd };
+        wd.healFailureCount = 0;
+        return { action: "failover", from: provider, provider: fo.provider, error: errMsg, state: wd };
       }
     }
-    return { action: "heal_failed", error: err?.message || String(err), state: wd };
+    const failSnap = buildFastStatusSnapshot({
+      activeProvider: provider,
+      publicUrl: "",
+      mcpUrl: saved.mcp_url || (publicBase ? `${publicBase}/mcp` : ""),
+      ngrokDomain: fixedDomain,
+      customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+      localMcp: localSnap,
+      lastError: failMsg,
+      updatedAt: nowIso,
+    });
+    failSnap.self_heal = selfHealRecord;
+    onUpdate?.(failSnap);
+    return { action: "heal_failed", error: errMsg, message: failMsg, consecutiveHealFailures: wd.healFailureCount, state: wd };
   } finally {
     wd.healing = false;
   }
@@ -2664,9 +3320,12 @@ export function startTunnelHealthWatchdog({
   const safePublicInterval = getEffectivePublicProbeIntervalMs(publicProbeIntervalMs);
   const wdState = {
     consecutiveFailures: 0,
+    healFailureCount: 0,
     lastHealAtMs: 0,
     backoffMs: 15_000,
     healing: false,
+    healCapNotified: false,
+    lastForeignPortKey: "",
     lastPublicProbeAtMs: 0,
     pendingPublicVerify: false,
     publicProbeCount: 0,
