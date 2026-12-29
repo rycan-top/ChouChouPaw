@@ -153,8 +153,18 @@ export const CLIENT_SCRIPT_PART = `
       }
       bucket.ledgers.push(p);
     }
-    // Sort ledgers inside each brand bucket deterministically: CN first, INTL second
+    // Sort ledgers inside each brand bucket deterministically: CN first, INTL second.
+    // Unified rule across ALL dual-region brands (WorkBuddy, ZCode/Z.ai, Kimi, MiniMax, etc.):
+    // if one region has real account data and the sibling is only an empty default placeholder,
+    // hide the hollow sibling so single-region brands consistently show a single region badge
+    // instead of a fake [国内 | 国际] tab.
     for (const b of brandBuckets.values()) {
+      if (b.ledgers.length >= 2) {
+        const realLedgers = b.ledgers.filter((lp) => provHasRealAccountData(lp));
+        if (realLedgers.length >= 1 && realLedgers.length < b.ledgers.length) {
+          b.ledgers = realLedgers;
+        }
+      }
       b.ledgers.sort((a, c) => {
         const ra = (a.region === "intl" || a.id === b.brandDef.intl?.providerId) ? 1 : 0;
         const rc = (c.region === "intl" || c.id === b.brandDef.intl?.providerId) ? 1 : 0;
@@ -402,6 +412,20 @@ export const CLIENT_SCRIPT_PART = `
       ev.stopPropagation();
       provDrawerClosing = false;
       window.__gcOpenManageModelsDrawer?.();
+      return;
+    }
+    const collapseHead = ev.target?.closest?.("[data-prov-collapse-head]");
+    if (collapseHead) {
+      if (ev.target?.closest?.('button, a, input, select, .prov-menu-wrap, [data-stop-toggle="1"], [data-prov-brand-tab]')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pid = collapseHead.dataset.provCollapseHead;
+      if (!pid) return;
+      provOpenMenuPid = "";
+      provOpenAcctPopPid = "";
+      provExpandedOverrides.set(pid, !provIsCardExpanded(pid));
+      provSaveExpandedOverrides();
+      provRender();
       return;
     }
     const collapseBtn = ev.target?.closest?.("[data-prov-collapse]");
@@ -1027,19 +1051,18 @@ export const CLIENT_SCRIPT_PART = `
     '</div>';
 
     return '<div class="prov-card" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-card="' + esc(item.id) + '">' +
-      '<div class="prov-card-head">' +
+      '<div class="prov-card-head is-collapsible" data-prov-collapse-head="' + esc(item.id) + '" title="点击收起卡片">' +
         provBrandIconHtml(item.id, item.name) +
         '<span class="prov-card-name">' + esc(item.name) + '</span>' +
         (item.plan ? '<span class="prov-plan-pill">' + esc(item.plan) + '</span>' : '') +
         statusPillHtml +
         '<span class="prov-head-spacer"></span>' +
         wakeBtnHtml +
-        '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-collapse="' + esc(item.id) + '" title="折叠为环形图">⌃</button>' +
         '<div class="prov-menu-wrap">' +
           '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(item.id) + '" title="更多操作">⋯</button>' +
           '<div class="prov-menu-pop' + (provOpenMenuPid === item.id ? ' is-open' : '') + '">' +
             '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">编辑</button>' +
-            (item.wakePool ? '<button type="button" class="prov-menu-item" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '">' + esc(wakeBtnLabel) + '</button>' : '') +
+            (item.wakePool && !wakeBtnHtml ? '<button type="button" class="prov-menu-item" data-wake-pool="' + esc(item.wakePool) + '" data-wake-title="' + esc(item.wakeTitle || item.name) + '">' + esc(wakeBtnLabel) + '</button>' : '') +
             '<button type="button" class="prov-menu-item" data-prov-refresh-all="1">刷新</button>' +
             '<button type="button" class="prov-menu-item" data-builtin-hide="' + esc(item.id) + '">从面板隐藏</button>' +
           '</div>' +
@@ -2903,8 +2926,8 @@ export const CLIENT_SCRIPT_PART = `
     };
 
     let card = '<div class="prov-card" draggable="true" data-prov-drag="' + esc(dragId) + '" data-prov-card="' + esc(pid) + '">';
-    // Header: brand icon + name + region badge + plan pill + inline dual-region switch + auth status + collapse toggle + overflow menu
-    card += '<div class="prov-card-head">' +
+    // Header: click model/row to collapse; interactive controls (tabs/wakeup/menu) stay independent
+    card += '<div class="prov-card-head is-collapsible" data-prov-collapse-head="' + esc(pid) + '" title="' + (isCollapsed ? "点击展开详情" : "点击收起卡片") + '">' +
       provBrandIconHtml(pid, cardDisplayName) +
       '<span class="prov-card-name">' + esc(cardDisplayName) + '</span>' +
       regionBadgeHtml +
@@ -2913,12 +2936,10 @@ export const CLIENT_SCRIPT_PART = `
       provAuthStatusBadgeHtml(p, acct, snap, supportsKey) +
       '<span class="prov-head-spacer"></span>' +
       extWakeBtnHtml +
-      '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-collapse="' + esc(pid) + '" title="' + (isCollapsed ? "展开详情" : "折叠详情") + '">' + (isCollapsed ? "⌄" : "⌃") + '</button>' +
       '<div class="prov-menu-wrap">' +
         '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(pid) + '" title="更多操作">⋯</button>' +
         '<div class="prov-menu-pop' + (provOpenMenuPid === pid ? ' is-open' : '') + '">' +
           '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑</button>' +
-          (wakeupShownOnCard ? '<button type="button" class="prov-menu-item" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(cardDisplayName) + '">' + esc(extWakeLabel) + '</button>' : '') +
           (isMuseApp ? '<button type="button" class="prov-menu-item" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
           (isWorkBuddy ? '<button type="button" class="prov-menu-item" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
           '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>' +
@@ -2979,7 +3000,7 @@ export const CLIENT_SCRIPT_PART = `
         card += '<div class="card-meta" style="color:var(--warn,#b45309);margin-bottom:4px;">连续失败退避中 · 约 ' + retryMins + ' 分钟后自动重试（手动刷新不受限）</div>';
       }
       const errCap = provAuthCapFor(p);
-      const isZcodeEncryptedLocal = (pid === "zcode" || pid === "zhipu-coding") && !acct.hasKey && !wins.length && snap?.zcodeDegraded === "encrypted_local";
+      const isZcodeEncryptedLocal = (pid === "zcode" || pid === "zhipu-coding" || pid === "zai") && !acct.hasKey && !wins.length && snap?.zcodeDegraded === "encrypted_local";
       if (isChannelDisabled) {
         const disabledMsg = hasPreservedNumbers
           ? ("已关闭" + (snap?.updatedAt ? ("（更新于 " + provFormatLocalHm(snap.updatedAt) + "）") : "") + " · 已保留上次同步数据与趋势")
@@ -3340,7 +3361,7 @@ export const CLIENT_SCRIPT_PART = `
 
   const PROV_VENDOR_IDS = new Set([
     "anthropic", "openai", "gemini", "deepseek", "xai",
-    "moonshot", "moonshot-intl", "kimi-code", "kimi-code-intl", "zhipu", "zhipu-coding", "zcode", "zai", "minimax", "minimax-intl", "qwen", "bailian-plan", "bailian-intl",
+    "moonshot", "moonshot-intl", "kimi-code", "kimi-code-intl", "zhipu", "zhipu-coding", "zcode", "zai", "minimax", "minimax-intl", "minimax-plan", "minimax-plan-intl", "qwen", "bailian-plan", "bailian-intl",
   ]);
 
   function provCategoryOf(it) {
@@ -3772,13 +3793,23 @@ export const CLIENT_SCRIPT_PART = `
         '</div>' +
         '<div class="prov-add-sec-note">订阅账号由本机客户端或 CLI 自动扫描识别，无需手填邮箱或密码；凭据仅在本机使用、绝不上传。</div>';
       })();
-      const isWbModal = sel.id === "workbuddy" || sel.id === "workbuddy-intl";
-      const wbRegionSwitchHtml = isWbModal
+      const modalBrandDef = provFindBrandDef(sel.brand || sel.id);
+      const hasDualRegionSwitch = Boolean(
+        modalBrandDef &&
+        modalBrandDef.cn?.providerId &&
+        modalBrandDef.intl?.providerId &&
+        modalBrandDef.cn.providerId !== modalBrandDef.intl.providerId
+      );
+      const isSelIntl = Boolean(
+        hasDualRegionSwitch &&
+        (sel.id === modalBrandDef.intl.providerId || sel.region === "intl")
+      );
+      const dualRegionSwitchHtml = hasDualRegionSwitch
         ? '<div class="prov-add-mode-row">' +
             '<span class="prov-add-mode-lbl">服务区域</span>' +
             '<div class="prov-seg" role="group" aria-label="服务区域">' +
-              '<button type="button" class="prov-seg-btn' + (sel.id === "workbuddy" ? ' active' : '') + '" data-prov-modal-wb-region="workbuddy">国内版</button>' +
-              '<button type="button" class="prov-seg-btn' + (sel.id === "workbuddy-intl" ? ' active' : '') + '" data-prov-modal-wb-region="workbuddy-intl">国际版</button>' +
+              '<button type="button" class="prov-seg-btn' + (!isSelIntl ? ' active' : '') + '" data-prov-modal-brand-region="' + esc(modalBrandDef.cn.providerId) + '">' + esc(modalBrandDef.cn.tabLabel || "国内版") + '</button>' +
+              '<button type="button" class="prov-seg-btn' + (isSelIntl ? ' active' : '') + '" data-prov-modal-brand-region="' + esc(modalBrandDef.intl.providerId) + '">' + esc(modalBrandDef.intl.tabLabel || "国际版") + '</button>' +
             '</div>' +
           '</div>'
         : '';
@@ -3795,7 +3826,7 @@ export const CLIENT_SCRIPT_PART = `
             '<span class="card-meta">' + esc(cap.modeLabel || sel.modeLabel) + '</span>' +
           '</div>' +
         '</div>' +
-        wbRegionSwitchHtml +
+        dualRegionSwitchHtml +
         modeSwitchHtml +
         (isKeyMode
           ? '<label class="prov-add-field">' +
@@ -4012,16 +4043,7 @@ export const CLIENT_SCRIPT_PART = `
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
     const supportsKey = isPureBalance || isOpenCode || pid === "workbuddy" || pid === "workbuddy-intl" || pid === "bailian-plan" || pid === "bailian-intl" || pid === "cursor" || pid === "github-copilot" || pid === "zcode" || pid === "zhipu-coding" || pid === "zai" || pid === "zhipu" || pid === "kimi-code" || pid === "kimi-code-intl" || pid === "minimax-plan" || pid === "minimax-plan-intl" || pid === "minimax" || pid === "deepseek" || pid === "moonshot" || pid === "moonshot-intl" || pid === "openrouter" || pid === "doubao-coding" || pid === "doubao-agent" || pid === "doubao-api" || pid === "gemini-api" || pid === "anthropic-api" || pid === "openai-api" || pid === "xai" || pid === "ollama-cloud";
     const isTokenProvider = pid === "workbuddy" || pid === "workbuddy-intl" || pid === "cursor" || pid === "github-copilot";
-    const dualBrandDef = provFindBrandDef(p.brand || pid) || (
-      (pid === "minimax-plan" || pid === "minimax-plan-intl")
-        ? {
-            brand: "minimax-plan",
-            name: "MiniMax M Plan",
-            cn: { providerId: "minimax-plan", tabLabel: "国内版", badgeLabel: "国内版", baseUrl: "https://api.minimax.cn" },
-            intl: { providerId: "minimax-plan-intl", tabLabel: "国际版", badgeLabel: "国际版", baseUrl: "https://api.minimax.io" },
-          }
-        : null
-    );
+    const dualBrandDef = provFindBrandDef(p.brand || pid);
     const canBindCli = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode;
     const isUnofficialChannel = provIsUnofficialToggleable(pid, acct);
     const isChannelEnabled = isUnofficialChannel ? provIsAccountChannelEnabled(pid, acct.id) : false;
@@ -5690,24 +5712,37 @@ export const CLIENT_SCRIPT_PART = `
         inp.focus();
       };
     });
-    portal.querySelectorAll("[data-prov-modal-wb-region]").forEach((b) => {
+    portal.querySelectorAll("[data-prov-modal-brand-region]").forEach((b) => {
       b.onclick = () => {
-        const nextPid = b.dataset.provModalWbRegion;
-        if ((nextPid !== "workbuddy" && nextPid !== "workbuddy-intl") || !provAddModalPreset) return;
-        const isIntl = nextPid === "workbuddy-intl";
+        const nextPid = String(b.dataset.provModalBrandRegion || "").trim();
+        if (!nextPid || !provAddModalPreset) return;
+        const bDef = provFindBrandDef(nextPid);
+        if (!bDef) return;
+        const isIntl = nextPid === bDef.intl?.providerId;
+        const slot = isIntl ? bDef.intl : bDef.cn;
         const nextCap = provAuthCapFor({ id: nextPid });
+        const existingProv = provExternalProviders().find((x) => x.id === nextPid) || null;
+        const nextName = existingProv?.name || (slot?.tabLabel ? (bDef.name + " · " + slot.badgeLabel) : bDef.name);
         provAddModalPreset = {
           ...provAddModalPreset,
           id: nextPid,
-          brand: "workbuddy",
-          name: isIntl ? "WorkBuddy（国际版）" : "WorkBuddy",
-          baseUrl: isIntl ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn",
+          brand: bDef.brand,
+          region: isIntl ? "intl" : "cn",
+          name: nextName,
+          baseUrl: slot?.baseUrl || existingProv?.baseUrl || provAddModalPreset.baseUrl || "",
           modeLabel: nextCap.modeLabel || provAddModalPreset.modeLabel,
         };
+        const allowedModes = Array.isArray(nextCap.modes) && nextCap.modes.length ? nextCap.modes : ["api_key"];
+        if (!allowedModes.includes(provAddModalAuthMode)) {
+          provAddModalAuthMode = nextCap.defaultMode || allowedModes[0];
+        }
+        provAddModalRegionChoice = null;
         provAddModalScanError = "";
         provRender();
         if (provAddModalAuthMode === "account") {
           provModalRefreshScan(provAddModalPreset, { silent: true });
+        } else {
+          portal.querySelector('[data-prov-key-input="__modal__"]')?.focus();
         }
       };
     });

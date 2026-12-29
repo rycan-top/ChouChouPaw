@@ -1375,18 +1375,14 @@ extension AppDelegate {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let restoreCooperationFocus = self.panel?.isVisible ?? false
+            let wasCoopFocused = self.isCooperationActivelyFocused()
             let prevFrontApp = NSWorkspace.shared.frontmostApplication
             let finishAndRestore: ([String: Any]) -> Void = { payload in
-                DispatchQueue.main.async { [weak self] in
-                    if restoreCooperationFocus {
-                        self?.showPanel()
-                    } else if let prev = prevFrontApp,
-                              prev.bundleIdentifier != "com.google.GeminiMacOS",
-                              prev.bundleIdentifier != Bundle.main.bundleIdentifier {
-                        prev.activate(options: [])
-                    }
-                }
+                self.restoreFocusAfterTemporarySwitch(
+                    wasCoopFocused: wasCoopFocused,
+                    previousApp: prevFrontApp,
+                    temporaryTargetBundleIds: ["com.google.GeminiMacOS"]
+                )
                 completion(payload)
             }
 

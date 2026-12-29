@@ -789,10 +789,7 @@
     } else if (layer.state === "connecting") {
       tunnelInfo = { state: "connecting", stateClass: "is-warn", label: "连接中…", providerLabel: layer.label, detail: layer.mcp_url || "等待分配公网地址" };
     } else if (layer.error_code === "ngrok_quota_exhausted") {
-      pillClass = "is-local-only";
-      pillText = "ngrok 额度已用完";
-      metaText = `本地 MCP 服务 · ${layer.label} 额度已用完`;
-      hint = "ngrok 本月额度已用完，下月 1 日恢复，请切换 Cloudflare 或 Tailscale。";
+      tunnelInfo = { state: "disconnected", stateClass: "is-err", label: "额度已用完", providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
     } else if (layer.state === "disconnected") {
       tunnelInfo = { state: "disconnected", stateClass: "is-err", label: layer.probe_error || "未连通", providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
     } else if (layer.state === "unknown") {
@@ -996,7 +993,14 @@
         if (focusEdit) {
           tunnelUrlEditing = true;
           if (!tunnelConfigFocus || tunnelConfigFocus === "off") {
-            tunnelConfigFocus = st.providers?.ngrok?.installed !== false ? "ngrok" : "custom";
+            const ngrokQuotaDead = Boolean(st.ngrok_usage?.quota_exhausted || st.tunnel_layer?.error_code === "ngrok_quota_exhausted");
+            tunnelConfigFocus = st.providers?.tailscale?.installed
+              ? "tailscale"
+              : (st.custom_public_url
+                  ? "custom"
+                  : (st.providers?.cloudflare?.installed
+                      ? "cloudflare"
+                      : (!ngrokQuotaDead && st.providers?.ngrok?.installed !== false ? "ngrok" : "custom")));
           }
           renderTunnelSelector();
           setTimeout(() => document.getElementById("tunnelFullUrlInput")?.focus(), 40);
@@ -1004,9 +1008,9 @@
       };
 
       // 2. Not filled yet: pop open config & focus single address input
-      if (!hasAddress) {
+      if (!hasAddress && activeProv !== "tailscale" && activeProv !== "cloudflare") {
         openTunnelConfigFold(true);
-        toast("请填写完整公网隧道地址并点击保存");
+        toast("请先选择或填写公网隧道方式并点击应用");
         return;
       }
 
@@ -1017,24 +1021,36 @@
         return;
       }
 
-      // 3. Filled but disconnected/failed: try auto-reconnect; only pop open if still failed
+      // 3. Filled but disconnected/failed: strictly reconnect the CURRENT active provider first;
+      //    never let a leftover ngrok_domain hijack Tailscale / Cloudflare / Custom back to ngrok.
       toast("公网隧道未连通，正在自动重连…");
-      if ((activeProv === "custom" || (!ngrokDom && customUrl)) && customUrl) {
+      if (activeProv === "tailscale") {
+        await submitTunnelSwitch(
+          { provider: "tailscale", tailscale_mode: st.tailscale_mode || "funnel", force_restart: true },
+          "✓ 已重连 Tailscale 隧道",
+        );
+      } else if (activeProv === "cloudflare") {
+        await submitTunnelSwitch(
+          { provider: "cloudflare", force_restart: true },
+          "✓ 已重连 Cloudflare 隧道",
+        );
+      } else if (activeProv === "custom" && customUrl) {
         await submitTunnelSwitch(
           { provider: "custom", custom_public_url: customUrl, force_restart: true },
           "✓ 已重连自定义公网地址",
         );
         await refreshTunnelStatus({ probe: true, force: true });
-      } else if ((activeProv === "ngrok" || ngrokDom) && st.providers?.ngrok?.installed !== false) {
+      } else if (activeProv === "ngrok" && st.providers?.ngrok?.installed !== false) {
         await submitTunnelSwitch(
           { provider: "ngrok", ngrok_domain: ngrokDom, force_restart: true },
           "✓ 已重连 ngrok 公网隧道",
         );
-      } else if (activeProv === "cloudflare" || activeProv === "tailscale") {
+      } else if (customUrl) {
         await submitTunnelSwitch(
-          { provider: activeProv, force_restart: true },
-          "✓ 已重连 " + activeProv + " 隧道",
+          { provider: "custom", custom_public_url: customUrl, force_restart: true },
+          "✓ 已重连自定义公网地址",
         );
+        await refreshTunnelStatus({ probe: true, force: true });
       } else {
         openTunnelConfigFold(true);
         return;
@@ -1058,8 +1074,8 @@
       if (optRes?.options) tunnelOptionsView = optRes;
       renderTunnelSelector();
       renderMcpStatusPill();
-      // Auto-apply safety net after startup/reinstall: only when ngrok is the active
-      // (or unset) provider and NOT in monthly quota_exhausted state!
+      // Auto-apply safety net after startup/reinstall: strictly honor the saved active_provider
+      // (Tailscale or non-exhausted ngrok); never blindly force-start ngrok when active_provider is unset.
       if (
         !autoTunnelApplyAttempted &&
         tunnelState &&
@@ -1068,17 +1084,26 @@
         tunnelState.local_mcp?.healthy === true &&
         tunnelState.tunnel_layer?.state === "disconnected" &&
         tunnelState.tunnel_layer?.error_code !== "ngrok_quota_exhausted" &&
-        tunnelState.connectivity?.status !== "quota_exhausted" &&
-        (!tunnelState.active_provider || tunnelState.active_provider === "ngrok")
+        tunnelState.connectivity?.status !== "quota_exhausted"
       ) {
-        const savedNgrok = String(tunnelState.ngrok_domain || "").trim();
-        if (savedNgrok && tunnelState.providers?.ngrok?.installed !== false) {
+        const curProv = String(tunnelState.active_provider || "").toLowerCase();
+        if (curProv === "tailscale" && tunnelState.providers?.tailscale?.installed) {
           autoTunnelApplyAttempted = true;
           submitTunnelSwitch(
-            { provider: "ngrok", ngrok_domain: savedNgrok, force_restart: true },
-            "已自动恢复 ngrok 公网隧道",
+            { provider: "tailscale", tailscale_mode: tunnelState.tailscale_mode || "funnel", force_restart: true },
+            "已自动恢复 Tailscale 公网隧道",
             { silent: true },
           );
+        } else if (curProv === "ngrok") {
+          const savedNgrok = String(tunnelState.ngrok_domain || "").trim();
+          if (savedNgrok && tunnelState.providers?.ngrok?.installed !== false && !tunnelState.ngrok_usage?.quota_exhausted) {
+            autoTunnelApplyAttempted = true;
+            submitTunnelSwitch(
+              { provider: "ngrok", ngrok_domain: savedNgrok, force_restart: true },
+              "已自动恢复 ngrok 公网隧道",
+              { silent: true },
+            );
+          }
         }
       }
     } catch (err) {

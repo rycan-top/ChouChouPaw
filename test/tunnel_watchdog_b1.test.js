@@ -10,6 +10,8 @@ import {
   buildNgrokUsageSummary,
   classifyNgrokError,
   mergeNgrokUsageSamples,
+  resolveAutoRestoreProvider,
+  resolveFailoverTarget,
   restoreSavedTunnelIfNeeded,
   runTunnelWatchdogTick,
 } from "../src/tunnel.js";
@@ -304,6 +306,122 @@ import {
     tunnelSrc.includes('if (provider === "tailscale")'),
     "restoreSavedTunnelIfNeeded must include a tailscale fast-restore branch",
   );
+}
+
+// 11. Smart default provider priority (never blindly default to ngrok) + failover target planner + ops.js regression guards
+{
+  // When active_provider is unset, prefer Tailscale over ngrok even when ngrok_domain exists
+  assert.equal(
+    resolveAutoRestoreProvider({
+      saved: {},
+      tailscaleProbe: { installed: true, running: true, dns_name: "mac.tail.ts.net" },
+      ngrokDomain: "demo.ngrok-free.dev",
+      ngrokInstalled: true,
+      ngrokExhausted: false,
+    }),
+    "tailscale",
+    "unset active_provider must prefer running/configured Tailscale over ngrok",
+  );
+  // When active_provider is unset and Tailscale is absent, prefer Custom over ngrok
+  assert.equal(
+    resolveAutoRestoreProvider({
+      saved: {},
+      tailscaleProbe: { installed: false, running: false },
+      customPublicUrl: "https://mcp.example.com",
+      ngrokDomain: "demo.ngrok-free.dev",
+      ngrokInstalled: true,
+      ngrokExhausted: false,
+    }),
+    "custom",
+    "unset active_provider must prefer configured Custom/Cloudflare Named over ngrok",
+  );
+  // When active_provider is unset and ngrok quota is exhausted, do NOT pick ngrok
+  assert.equal(
+    resolveAutoRestoreProvider({
+      saved: {},
+      tailscaleProbe: { installed: false, running: false },
+      ngrokDomain: "demo.ngrok-free.dev",
+      ngrokInstalled: true,
+      ngrokExhausted: true,
+    }),
+    "off",
+    "unset active_provider must skip quota-exhausted ngrok",
+  );
+  // Explicit user selection is always preserved
+  assert.equal(
+    resolveAutoRestoreProvider({
+      saved: { active_provider: "tailscale" },
+      ngrokDomain: "demo.ngrok-free.dev",
+      ngrokInstalled: true,
+    }),
+    "tailscale",
+  );
+  assert.equal(
+    resolveAutoRestoreProvider({
+      saved: { active_provider: "off", user_disabled: true },
+      tailscaleProbe: { installed: true, running: true, dns_name: "mac.tail.ts.net" },
+    }),
+    "off",
+  );
+
+  // Failover planner respects auto_failover flag & secondary_option
+  assert.equal(
+    resolveFailoverTarget({
+      failedProvider: "ngrok",
+      prefs: { auto_failover: false, secondary_option: "tailscale_funnel" },
+    }),
+    null,
+    "auto_failover=false must disable failover",
+  );
+  assert.deepEqual(
+    resolveFailoverTarget({
+      failedProvider: "ngrok",
+      prefs: { auto_failover: true, secondary_option: "tailscale_funnel" },
+    }),
+    { optionId: "tailscale_funnel", provider: "tailscale", tailscaleMode: "funnel" },
+    "auto_failover=true with secondary_option=tailscale_funnel must route failed ngrok to tailscale funnel",
+  );
+  assert.equal(
+    resolveFailoverTarget({
+      failedProvider: "tailscale",
+      prefs: { auto_failover: true, secondary_option: "ngrok" },
+      saved: { ngrok_domain: "demo.ngrok-free.dev" },
+      ngrokExhausted: true,
+    }),
+    null,
+    "failover must skip exhausted ngrok as secondary",
+  );
+
+  // Tailscale watchdog self-heals on consecutive public failures
+  let tsHealCalls = 0;
+  const tsWd = { consecutiveFailures: 1, lastHealAtMs: 0, backoffMs: 15_000, healing: false, lastPublicProbeAtMs: 0, pendingPublicVerify: true, publicProbeCount: 1 };
+  const tsHealed = await runTunnelWatchdogTick({
+    alreadyServingMcpPort: true,
+    state: tsWd,
+    nowMs: 60_000,
+    loadStateFn: () => ({ active_provider: "tailscale", tailscale_mode: "funnel", public_url: "https://mac.tail.ts.net", user_disabled: false }),
+    probeTunnelProcessFn: async () => ({ running: true, public_url: "https://mac.tail.ts.net" }),
+    probePublicHealthFn: async () => ({ ok: false, status: 502 }),
+    healTunnelFn: async () => { tsHealCalls += 1; return { ok: true }; },
+  });
+  assert.equal(tsHealed.action, "healed", "tailscale must self-heal after consecutive public health failures");
+  assert.equal(tsHealCalls, 1);
+
+  // ops.js must not crash with pillClass TDZ on ngrok_quota_exhausted and must not hijack tailscale back to ngrok
+  const opsSrc = fs.readFileSync(path.join(process.cwd(), "src", "cooperation", "hud", "ops.js"), "utf8");
+  assert.equal(
+    opsSrc.includes('else if ((activeProv === "ngrok" || ngrokDom)'),
+    false,
+    "ops.js reconnect must not hijack non-ngrok active_provider back to ngrok",
+  );
+  assert.equal(
+    opsSrc.includes('(!tunnelState.active_provider || tunnelState.active_provider === "ngrok")'),
+    false,
+    "ops.js auto-apply must not force-start ngrok when active_provider is unset",
+  );
+  const pillDeclIdx = opsSrc.indexOf('let pillClass = "is-local-only";');
+  const firstPillAssignIdx = opsSrc.indexOf('pillClass = "is-local-only";');
+  assert.ok(pillDeclIdx > 0 && (firstPillAssignIdx === -1 || firstPillAssignIdx > pillDeclIdx), "ops.js must not assign pillClass before declaration (TDZ bug)");
 }
 
 console.log("PASS: tunnel_watchdog_b1.test.js (24h probe cap, kill-process heal, ERR_NGROK_727/725, estimator, 3-layer health, cf/ts & restore guards)");

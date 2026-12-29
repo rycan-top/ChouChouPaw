@@ -288,6 +288,25 @@ try {
   assert.ok(client.includes("onLateResult = null"), "callNativeDeleteConversation supports late remote delete confirmation");
   const auditSrc = fs.readFileSync(new URL("../src/audit.js", import.meta.url), "utf8");
   assert.ok(auditSrc.includes("readRecentDiskAuditEvents"), "getRecentToolEvents merges cross-process audit.jsonl entries (:3847 -> :3848)");
+
+  // Focus-stealing & unexpected popup prevention guards (macOS native shell)
+  const mainSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/main.swift", import.meta.url), "utf8");
+  const menubarSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/menubar.swift", import.meta.url), "utf8");
+  const quotaSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_quota.swift", import.meta.url), "utf8");
+  assert.ok(mainSwift.includes("var globalHotKeysEnabled = false"), "global hotkeys default OFF to avoid hijacking Cmd+Shift+G/R/E/S in other apps");
+  assert.ok(menubarSwift.includes("func unregisterGlobalHotKeys()"), "menubar supports releasing global hotkeys cleanly");
+  assert.ok(menubarSwift.includes("func isCooperationActivelyFocused() -> Bool"), "focus restore requires active key window, not mere panel.isVisible");
+  assert.ok(menubarSwift.includes("func restoreFocusAfterTemporarySwitch("), "focus restore aborts if user switched to another app mid-operation");
+  assert.equal(menubarSwift.includes(": [.moveToActiveSpace]"), false, "unpinned panel must not use .moveToActiveSpace to teleport onto active Space");
+  assert.equal(quotaSwift.includes("self?.panel?.isVisible ?? false"), false, "quota sync must not pop background-visible panel to front");
+  assert.equal(ax.includes("self.panel?.isVisible ?? false"), false, "remote delete must not pop background-visible panel to front");
+
+  // Multi-image + text rich paste guards (WKWebView native readClipboardRich + HTML data:image + text preservation)
+  assert.ok(menubarSwift.includes('name: "readClipboardRich"'), "menubar registers readClipboardRich message handler");
+  assert.ok(bridge.includes('message.name == "readClipboardRich"'), "bridge implements native NSPasteboard multi-image + text reader");
+  assert.ok(client.includes("function handleRichComposerPaste("), "composer uses unified rich multi-image + text paste handler");
+  assert.ok(client.includes("function extractHtmlDataImageUrls("), "paste extracts all data:image <img> tags from text/html");
+  assert.ok(client.includes("function insertTextIntoTextareaAtCaret("), "paste preserves text alongside pasted images instead of swallowing it");
 }
 
 // --- Ghost conversation deduplication (empty conv_id merged into real conv_id; distinct real IDs kept) ---

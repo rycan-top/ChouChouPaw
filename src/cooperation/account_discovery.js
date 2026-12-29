@@ -471,7 +471,7 @@ export function discoverLocalAccounts({
         candidateId: computeAccountFingerprint(pid, slotRef, identityLabel),
         providerId: pid,
         providerName: isIntl ? "Kimi Code（国际）" : "Kimi Code",
-        brand: "kimi",
+        brand: "kimi-code",
         region: isIntl ? "intl" : "cn",
         sourceTool: "Kimi Code CLI",
         identityLabel,

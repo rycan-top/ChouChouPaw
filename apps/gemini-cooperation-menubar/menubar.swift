@@ -273,6 +273,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "installAppUpdate")
         config.userContentController.add(self, name: "speechBridge")
         config.userContentController.add(self, name: "copyToClipboard")
+        config.userContentController.add(self, name: "readClipboardRich")
         config.userContentController.add(self, name: "showNativeUpdateAlert")
         config.userContentController.add(self, name: "openExternalUrl")
         config.userContentController.add(self, name: "getNativeAppPrefs")
@@ -390,46 +391,72 @@ extension AppDelegate {
         ])
     }
 
-    // Register global hotkeys:
+    func unregisterGlobalHotKeys() {
+        if let ref = hotKeyToggleRef {
+            UnregisterEventHotKey(ref)
+            hotKeyToggleRef = nil
+        }
+        if let ref = hotKeyQuoteRef {
+            UnregisterEventHotKey(ref)
+            hotKeyQuoteRef = nil
+        }
+        if let ref = hotKeyErrorRef {
+            UnregisterEventHotKey(ref)
+            hotKeyErrorRef = nil
+        }
+        if let ref = hotKeyShotRef {
+            UnregisterEventHotKey(ref)
+            hotKeyShotRef = nil
+        }
+    }
+
+    // Register global hotkeys (opt-in only; disabled by default so common ⌘⇧G/R/E/S combos
+    // never hijack Chrome reload, IDE explorer, Finder Go-to-Folder, or Save As):
     // 1) Command + Shift + G -> Toggle Cooperation floating panel
     // 2) Command + Shift + R -> Quote current selection into Cooperation input
     func registerGlobalHotKeys() {
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, event, userData -> OSStatus in
-                guard let userData, let event else { return noErr }
-                var hkID = EventHotKeyID()
-                let status = GetEventParameter(
-                    event,
-                    EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID),
-                    nil,
-                    MemoryLayout<EventHotKeyID>.size,
-                    nil,
-                    &hkID
-                )
-                let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
-                let id = (status == noErr) ? hkID.id : 1
-                DispatchQueue.main.async {
-                    if id == 2 {
-                        delegate.quoteSelectionToCooperation()
-                    } else if id == 3 {
-                        delegate.captureErrorToCooperation()
-                    } else if id == 4 {
-                        delegate.captureRegionScreenshotToCooperation()
-                    } else {
-                        delegate.togglePanel()
+        unregisterGlobalHotKeys()
+        guard globalHotKeysEnabled else { return }
+
+        if hotKeyHandlerRef == nil {
+            var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                { _, event, userData -> OSStatus in
+                    guard let userData, let event else { return noErr }
+                    var hkID = EventHotKeyID()
+                    let status = GetEventParameter(
+                        event,
+                        EventParamName(kEventParamDirectObject),
+                        EventParamType(typeEventHotKeyID),
+                        nil,
+                        MemoryLayout<EventHotKeyID>.size,
+                        nil,
+                        &hkID
+                    )
+                    let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                    guard delegate.globalHotKeysEnabled else { return noErr }
+                    let id = (status == noErr) ? hkID.id : 1
+                    DispatchQueue.main.async {
+                        if id == 2 {
+                            delegate.quoteSelectionToCooperation()
+                        } else if id == 3 {
+                            delegate.captureErrorToCooperation()
+                        } else if id == 4 {
+                            delegate.captureRegionScreenshotToCooperation()
+                        } else {
+                            delegate.togglePanel()
+                        }
                     }
-                }
-                return noErr
-            },
-            1,
-            &eventType,
-            selfPtr,
-            nil
-        )
+                    return noErr
+                },
+                1,
+                &eventType,
+                selfPtr,
+                &hotKeyHandlerRef
+            )
+        }
 
         let modifiers = UInt32(cmdKey | shiftKey)
         let toggleID = EventHotKeyID(signature: OSType(0x47434D50), id: 1) // 'GCMP'
@@ -1082,6 +1109,7 @@ extension AppDelegate {
         return [
             "ok": true,
             "isPinnedOnTop": isPinnedOnTop,
+            "globalHotKeysEnabled": globalHotKeysEnabled,
             "showDockIcon": showDockIcon,
             "launchAtLogin": isLaunchAtLoginEnabled(),
             "axTrusted": AXIsProcessTrusted(),
@@ -1146,6 +1174,39 @@ extension AppDelegate {
         }
     }
 
+    func isCooperationActivelyFocused() -> Bool {
+        guard let p = panel else { return false }
+        return NSApp.isActive && p.isVisible && (p.isKeyWindow || NSApp.keyWindow === p)
+    }
+
+    /// Safely restore focus after a temporary AX switch to another app (e.g. Gemini/Muse/WorkBuddy):
+    /// - Never pop Gemini Cooperation to front unless it was actively key/frontmost before the switch.
+    /// - Never steal focus if the user already manually switched to another unrelated app mid-operation.
+    func restoreFocusAfterTemporarySwitch(
+        wasCoopFocused: Bool,
+        previousApp: NSRunningApplication?,
+        temporaryTargetBundleIds: Set<String>
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let currentFrontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            if !currentFrontId.isEmpty && !temporaryTargetBundleIds.contains(currentFrontId) {
+                return
+            }
+            if wasCoopFocused {
+                if let p = self.panel, p.isVisible {
+                    self.showPanel()
+                }
+            } else if let prev = previousApp,
+                      !prev.isTerminated,
+                      let prevId = prev.bundleIdentifier,
+                      !temporaryTargetBundleIds.contains(prevId),
+                      prevId != Bundle.main.bundleIdentifier {
+                prev.activate(options: [])
+            }
+        }
+    }
+
     func showPanel() {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -1157,7 +1218,7 @@ extension AppDelegate {
         panel.level = isPinnedOnTop ? .floating : .normal
         panel.collectionBehavior = isPinnedOnTop
             ? [.canJoinAllSpaces, .fullScreenAuxiliary]
-            : [.moveToActiveSpace]
+            : []
         pinMenuItem?.state = isPinnedOnTop ? .on : .off
     }
 

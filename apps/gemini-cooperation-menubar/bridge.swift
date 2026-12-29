@@ -28,6 +28,167 @@ extension AppDelegate {
             return
         }
 
+        if message.name == "readClipboardRich" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let pb = NSPasteboard.general
+                let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif", "heic", "heif"]
+                let directMimeByExt: [String: String] = [
+                    "png": "image/png",
+                    "jpg": "image/jpeg",
+                    "jpeg": "image/jpeg",
+                    "gif": "image/gif",
+                    "webp": "image/webp",
+                ]
+                var imagesOut: [[String: String]] = []
+                var seenPaths = Set<String>()
+                var seenDataPrefix = Set<String>()
+                var collectedFileNames = Set<String>()
+                let maxImages = 10
+
+                func appendImageFileURL(_ url: URL) {
+                    guard imagesOut.count < maxImages, url.isFileURL else { return }
+                    let standardized = url.standardizedFileURL.path
+                    guard !standardized.isEmpty, !seenPaths.contains(standardized),
+                          FileManager.default.fileExists(atPath: standardized) else { return }
+                    let ext = url.pathExtension.lowercased()
+                    guard imageExts.contains(ext) else { return }
+                    guard let raw = try? Data(contentsOf: url), !raw.isEmpty else { return }
+                    seenPaths.insert(standardized)
+                    collectedFileNames.insert(url.lastPathComponent.lowercased())
+                    if let mime = directMimeByExt[ext] {
+                        let b64 = raw.base64EncodedString()
+                        let sig = "\(raw.count):\(b64.prefix(48))"
+                        if seenDataPrefix.contains(sig) { return }
+                        seenDataPrefix.insert(sig)
+                        imagesOut.append([
+                            "name": url.lastPathComponent,
+                            "dataUrl": "data:\(mime);base64,\(b64)",
+                        ])
+                        return
+                    }
+                    if let nsImg = NSImage(data: raw),
+                       let tiff = nsImg.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let png = rep.representation(using: .png, properties: [:]) {
+                        let b64 = png.base64EncodedString()
+                        let sig = "\(png.count):\(b64.prefix(48))"
+                        if seenDataPrefix.contains(sig) { return }
+                        seenDataPrefix.insert(sig)
+                        let baseName = url.deletingPathExtension().lastPathComponent
+                        imagesOut.append([
+                            "name": "\(baseName.isEmpty ? "image" : baseName).png",
+                            "dataUrl": "data:image/png;base64,\(b64)",
+                        ])
+                    }
+                }
+
+                // 1. All image fileURLs on NSPasteboard (Finder multi-file, Cooperation mixed copy, WeChat file items)
+                if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                    for u in urls { appendImageFileURL(u) }
+                }
+                let fnType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+                if let paths = pb.propertyList(forType: fnType) as? [String] {
+                    for p in paths { appendImageFileURL(URL(fileURLWithPath: p)) }
+                }
+
+                // 2. Parse <img src="file:///..."> and <img src="data:image/..."> from HTML (WeChat, Feishu, Notes, Cooperation mixed)
+                if let htmlStr = pb.string(forType: .html), !htmlStr.isEmpty {
+                    let pattern = #"<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>"#
+                    if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                        let nsHtml = htmlStr as NSString
+                        let matches = regex.matches(in: htmlStr, range: NSRange(location: 0, length: nsHtml.length))
+                        for m in matches {
+                            guard imagesOut.count < maxImages else { break }
+                            let r1 = m.range(at: 1)
+                            let r2 = m.range(at: 2)
+                            let rawSrc = (r1.location != NSNotFound ? nsHtml.substring(with: r1) : (r2.location != NSNotFound ? nsHtml.substring(with: r2) : ""))
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if rawSrc.isEmpty { continue }
+                            if rawSrc.lowercased().hasPrefix("data:image/") {
+                                let sig = "\(rawSrc.count):\(rawSrc.prefix(64))"
+                                if seenDataPrefix.contains(sig) { continue }
+                                seenDataPrefix.insert(sig)
+                                let ext = rawSrc.lowercased().hasPrefix("data:image/jpeg") ? "jpg" : "png"
+                                imagesOut.append([
+                                    "name": "pasted-image-\(imagesOut.count + 1).\(ext)",
+                                    "dataUrl": rawSrc,
+                                ])
+                            } else if rawSrc.lowercased().hasPrefix("file://") {
+                                if let u = URL(string: rawSrc) {
+                                    appendImageFileURL(u)
+                                } else if let decoded = rawSrc.removingPercentEncoding, let u = URL(string: decoded) {
+                                    appendImageFileURL(u)
+                                }
+                            } else if rawSrc.hasPrefix("/") {
+                                appendImageFileURL(URL(fileURLWithPath: rawSrc))
+                            }
+                        }
+                    }
+                }
+
+                // 3. Raw image pasteboard items (.png / .tiff / public.jpeg) when no fileURL/HTML images were found
+                if imagesOut.isEmpty, let pbItems = pb.pasteboardItems {
+                    let jpegType = NSPasteboard.PasteboardType("public.jpeg")
+                    for it in pbItems {
+                        guard imagesOut.count < maxImages else { break }
+                        if let png = it.data(forType: .png), !png.isEmpty {
+                            let b64 = png.base64EncodedString()
+                            let sig = "\(png.count):\(b64.prefix(48))"
+                            if seenDataPrefix.contains(sig) { continue }
+                            seenDataPrefix.insert(sig)
+                            imagesOut.append(["name": "pasted-image-\(imagesOut.count + 1).png", "dataUrl": "data:image/png;base64,\(b64)"])
+                        } else if let jpg = it.data(forType: jpegType), !jpg.isEmpty {
+                            let b64 = jpg.base64EncodedString()
+                            let sig = "\(jpg.count):\(b64.prefix(48))"
+                            if seenDataPrefix.contains(sig) { continue }
+                            seenDataPrefix.insert(sig)
+                            imagesOut.append(["name": "pasted-image-\(imagesOut.count + 1).jpg", "dataUrl": "data:image/jpeg;base64,\(b64)"])
+                        } else if let tiff = it.data(forType: .tiff),
+                                  let rep = NSBitmapImageRep(data: tiff),
+                                  let png = rep.representation(using: .png, properties: [:]) {
+                            let b64 = png.base64EncodedString()
+                            let sig = "\(png.count):\(b64.prefix(48))"
+                            if seenDataPrefix.contains(sig) { continue }
+                            seenDataPrefix.insert(sig)
+                            imagesOut.append(["name": "pasted-image-\(imagesOut.count + 1).png", "dataUrl": "data:image/png;base64,\(b64)"])
+                        }
+                    }
+                }
+
+                // 4. Plain text (strip macOS inline-attachment \uFFFC placeholders; ignore pure Finder filename echo)
+                var textOut = (pb.string(forType: .string) ?? "")
+                    .replacingOccurrences(of: "\u{FFFC}", with: "")
+                if !collectedFileNames.isEmpty && !textOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let lines = textOut
+                        .components(separatedBy: .newlines)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    let allMatchFilenames = !lines.isEmpty && lines.allSatisfy { line in
+                        let lower = line.lowercased()
+                        let base = URL(fileURLWithPath: line).lastPathComponent.lowercased()
+                        return collectedFileNames.contains(lower) || collectedFileNames.contains(base)
+                    }
+                    if allMatchFilenames {
+                        textOut = ""
+                    }
+                }
+
+                self.sendNativeBridgeResult(
+                    callbackName: "__onNativeReadClipboardRichResult",
+                    reqId: reqId,
+                    payload: [
+                        "ok": true,
+                        "text": textOut,
+                        "images": imagesOut,
+                    ]
+                )
+            }
+            return
+        }
+
         if message.name == "copyToClipboard" {
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""
@@ -360,6 +521,14 @@ extension AppDelegate {
                     self.isPinnedOnTop = boolVal
                     UserDefaults.standard.set(boolVal, forKey: "isPinnedOnTop")
                     self.applyWindowPinBehavior()
+                case "globalHotKeysEnabled":
+                    self.globalHotKeysEnabled = boolVal
+                    UserDefaults.standard.set(boolVal, forKey: "globalHotKeysEnabled")
+                    if boolVal {
+                        self.registerGlobalHotKeys()
+                    } else {
+                        self.unregisterGlobalHotKeys()
+                    }
                 case "showDockIcon":
                     self.showDockIcon = boolVal
                     UserDefaults.standard.set(boolVal, forKey: "showDockIcon")
@@ -789,7 +958,7 @@ extension AppDelegate {
         let clientIdleSeconds = (body["clientIdleSeconds"] as? Double) ?? 999.0
         let clientComposing = (body["clientComposing"] as? Bool) ?? false
         let previousFrontmostApp = NSWorkspace.shared.frontmostApplication
-        let cooperationWasKey = (self.panel?.isKeyWindow == true) || NSApp.isActive
+        let cooperationWasKey = self.isCooperationActivelyFocused()
         let geminiReallyFrontmost = (previousFrontmostApp?.bundleIdentifier == "com.google.GeminiMacOS") && !cooperationWasKey
 
         var decodedImages: [NSImage] = []
@@ -916,17 +1085,20 @@ extension AppDelegate {
             self.sidebarCacheLock.unlock()
             self.sendNativePasteResult(reqId: reqId, payload: payload)
             if shouldRelease && didActivateGemini {
-                if cooperationWasKey {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                        guard let self, let p = self.panel, p.isVisible else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    guard let self else { return }
+                    let curFrontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                    // Only restore focus if Gemini.app is still in front; if the user switched to another app
+                    // mid-send, never yank Gemini Cooperation or another window over their active workspace.
+                    guard curFrontId.isEmpty || curFrontId == "com.google.GeminiMacOS" else { return }
+                    if cooperationWasKey {
+                        guard let p = self.panel, p.isVisible else { return }
                         NSApp.activate(ignoringOtherApps: true)
                         p.makeKeyAndOrderFront(nil)
-                    }
-                } else if let prevApp = previousFrontmostApp,
-                          prevApp.bundleIdentifier != "com.google.GeminiMacOS",
-                          prevApp.bundleIdentifier != Bundle.main.bundleIdentifier,
-                          !prevApp.isTerminated {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    } else if let prevApp = previousFrontmostApp,
+                              prevApp.bundleIdentifier != "com.google.GeminiMacOS",
+                              prevApp.bundleIdentifier != Bundle.main.bundleIdentifier,
+                              !prevApp.isTerminated {
                         prevApp.activate(options: [])
                     }
                 }

@@ -34,10 +34,19 @@ const prevDir = process.env.GC_PROVIDERS_DIR;
 process.env.GC_PROVIDERS_DIR = provDir;
 
 try {
-  // 1. All 8 dual-region brands exist and map cleanly (ZCode/Z.ai merged, Zhipu GLM standalone, Kimi API & Kimi Code split)
-  assert.equal(DUAL_REGION_BRANDS.length, 8);
+  // 1. All 9 dual-region brands exist and map cleanly (ZCode/Z.ai merged, Zhipu GLM standalone, Kimi API & Kimi Code split, MiniMax API & M Plan split)
+  assert.equal(DUAL_REGION_BRANDS.length, 9);
   const brandIds = DUAL_REGION_BRANDS.map((b) => b.brand);
-  assert.deepEqual(brandIds, ["zcode", "kimi", "kimi-code", "minimax", "siliconflow", "workbuddy", "trae", "bailian"]);
+  assert.deepEqual(brandIds, ["zcode", "kimi", "kimi-code", "minimax", "minimax-plan", "siliconflow", "workbuddy", "trae", "bailian"]);
+
+  const mmPlanCn = resolveProviderRegionMeta({ id: "minimax-plan", baseUrl: "https://api.minimax.cn" });
+  const mmPlanIntl = resolveProviderRegionMeta({ id: "minimax-plan-intl", baseUrl: "https://api.minimax.io" });
+  assert.equal(mmPlanCn.brand, "minimax-plan");
+  assert.equal(mmPlanCn.ledger, "minimax-plan-cn");
+  assert.equal(mmPlanCn.region, "cn");
+  assert.equal(mmPlanIntl.brand, "minimax-plan");
+  assert.equal(mmPlanIntl.ledger, "minimax-plan-intl");
+  assert.equal(mmPlanIntl.region, "intl");
 
   const zCn = resolveProviderRegionMeta({ id: "zcode", baseUrl: "https://open.bigmodel.cn" });
   const zIntl = resolveProviderRegionMeta({ id: "zai", baseUrl: "https://api.z.ai" });
@@ -125,6 +134,12 @@ try {
   assert.equal(unreg[0].status, "unregistered");
 
   // 5. Region auto-detection + one-time disambiguation fallback
+  const autoZcodeLocal = await detectRegionForBrandKey("zcode", "", { homeOverride: fakeHome });
+  assert.equal(autoZcodeLocal.ok, true);
+  assert.equal(autoZcodeLocal.region, "cn");
+  assert.equal(autoZcodeLocal.providerId, "zcode");
+  assert.equal(autoZcodeLocal.source, "zcode_local");
+
   const autoZai = await detectRegionForBrandKey("zcode", "test-key-intl", {
     fetchImpl: async (url) => ({ status: String(url).includes("api.z.ai") ? 200 : 401 }),
     homeOverride: fakeHome,
@@ -132,6 +147,43 @@ try {
   assert.equal(autoZai.ok, true);
   assert.equal(autoZai.region, "intl");
   assert.equal(autoZai.providerId, "zai");
+
+  const autoMmPlanIntl = await detectRegionForBrandKey("minimax-plan", "sk-cp-test-intl", {
+    fetchImpl: async (url) => ({ status: String(url).includes("api.minimax.io/v1/token_plan/remains") ? 200 : 401 }),
+    homeOverride: fakeHome,
+  });
+  assert.equal(autoMmPlanIntl.ok, true);
+  assert.equal(autoMmPlanIntl.region, "intl");
+  assert.equal(autoMmPlanIntl.providerId, "minimax-plan-intl");
+
+  // Bailian international (`bailian-intl`) uses `bl` CLI cleanly instead of falling through to unavailable
+  const bailianIntlSnap = await fetchQuota(
+    { id: "bailian-intl", name: "阿里云百炼（国际站）", region: "intl", adapter: "local_auto", baseUrl: "https://dashscope-intl.aliyuncs.com" },
+    { id: "bl-intl-1", label: "国际站" },
+    fetch,
+    {
+      blBin: "/usr/local/bin/bl",
+      execBl: async (args) => {
+        if (args[1] === "coding-plan") {
+          return { stdout: JSON.stringify({ plan: "Coding Plan Intl", windows: [{ label: "月度额度", usedPercent: 25 }] }) };
+        }
+        return { stdout: JSON.stringify({ windows: [] }) };
+      },
+    },
+  );
+  assert.equal(bailianIntlSnap.source, "official");
+  assert.ok(Array.isArray(bailianIntlSnap.windows) && bailianIntlSnap.windows.length >= 1);
+  assert.ok(String(bailianIntlSnap.note || "").includes("国际站"));
+
+  // `zai` does NOT cross-pollinate CN ZCode local session when ZCode is logged into CN
+  const zaiCnGuardSnap = await fetchQuota(
+    { id: "zai", name: "Z.ai", region: "intl", adapter: "balance_api", baseUrl: "https://api.z.ai" },
+    { id: "zai-local-guard", label: "Z.ai" },
+    fetch,
+    { homeOverride: fakeHome },
+  );
+  assert.equal(zaiCnGuardSnap.status, "not_logged_in");
+  assert.equal(zaiCnGuardSnap.zcodeDegraded, undefined);
 
   const ambigKimi = await detectRegionForBrandKey("kimi", "test-ambig-key", {
     fetchImpl: async () => ({ status: 401 }),

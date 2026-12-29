@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var hotKeyQuoteRef: EventHotKeyRef?
     var hotKeyErrorRef: EventHotKeyRef?
     var hotKeyShotRef: EventHotKeyRef?
+    var hotKeyHandlerRef: EventHandlerRef?
+    var globalHotKeysEnabled = false
     var isPinnedOnTop = false
     var replyNotifyEnabled = true
     var replyNotifySkipFrontmost = true
@@ -203,6 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
             isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
         }
+        if UserDefaults.standard.object(forKey: "globalHotKeysEnabled") != nil {
+            globalHotKeysEnabled = UserDefaults.standard.bool(forKey: "globalHotKeysEnabled")
+        }
         if UserDefaults.standard.object(forKey: "autoCheckUpdatesEnabled") != nil {
             autoCheckUpdatesEnabled = UserDefaults.standard.bool(forKey: "autoCheckUpdatesEnabled")
         }
@@ -214,7 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         setupMainMenu()
         setupMenuBar()
         setupFloatingPanel()
-        registerGlobalHotKeys()
+        if globalHotKeysEnabled {
+            registerGlobalHotKeys()
+        }
         startReplyCompletionMonitor()
         appDidBecomeActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -296,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             axApiDistributedObserver = nil
         }
         stopAxGrantWatchTimer()
+        unregisterGlobalHotKeys()
         retryLoadTimer?.invalidate()
         monitorTimer?.invalidate()
         quotaPassiveTimer?.invalidate()

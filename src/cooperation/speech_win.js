@@ -216,7 +216,12 @@ export function classifySpeechProtocolEvent(rawLine) {
       return { type: "level", rms: Number(obj.rms) || 0 };
     }
     if (t === "partial") {
-      return { type: "partial", text: String(obj.text || "") };
+      return {
+        type: "partial",
+        text: String(obj.text || ""),
+        ...(obj.sessionId != null ? { sessionId: obj.sessionId } : {}),
+        ...(obj.resultIndex != null ? { resultIndex: obj.resultIndex } : {}),
+      };
     }
     if (t === "final") {
       return {
@@ -224,6 +229,8 @@ export function classifySpeechProtocolEvent(rawLine) {
         text: String(obj.text || ""),
         reason: String(obj.reason || "user_stop"),
         ...(obj.keepAlive ? { keepAlive: true } : {}),
+        ...(obj.sessionId != null ? { sessionId: obj.sessionId } : {}),
+        ...(obj.resultIndex != null ? { resultIndex: obj.resultIndex } : {}),
       };
     }
     if (t === "state") {

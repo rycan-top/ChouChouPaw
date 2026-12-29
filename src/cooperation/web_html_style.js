@@ -2443,69 +2443,148 @@ export const COOPERATION_STYLE = `  :root {
     display: none;
     position: absolute;
     left: 0;
-    right: 0;
-    top: calc(100% + 6px);
-    max-height: 300px;
-    overflow-y: auto;
+    right: auto;
+    top: calc(100% + 4px);
+    width: min(480px, 100%);
+    min-width: min(280px, 100%);
+    max-width: 100%;
+    max-height: 312px;
+    overflow: hidden;
+    flex-direction: column;
     background: var(--panel-solid);
     color: var(--text);
     border: 1px solid var(--border-strong);
-    border-radius: 10px;
+    border-radius: 12px;
     box-shadow: var(--shadow-lg);
-    z-index: 120;
-    padding: 5px;
+    z-index: 140;
+    padding: 0;
   }
-  .composer-cmd-popover.open { display: block; }
-  .composer-cmd-head {
-    font-size: 12px;
+  .composer-cmd-popover.open { display: flex; }
+  :root[data-theme="light"] .composer-cmd-popover {
+    background: #FFFFFF;
+    border-color: rgba(15, 23, 42, 0.11);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  }
+  :root[data-theme="dark"] .composer-cmd-popover,
+  :root:not([data-theme="light"]) .composer-cmd-popover {
+    background: #1D1F25;
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36);
+  }
+  .composer-cmd-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 274px;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .composer-cmd-group + .composer-cmd-group {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  }
+  .composer-cmd-group-label {
+    font-size: 11px;
     font-weight: 500;
-    color: var(--muted);
-    padding: 5px 9px 7px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 4px;
+    color: var(--tertiary, var(--muted));
+    padding: 3px 9px 4px;
+    letter-spacing: 0.02em;
+    user-select: none;
   }
   .composer-cmd-item {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 9px;
     padding: 7px 9px;
-    border-radius: 7px;
+    border-radius: 8px;
     cursor: pointer;
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.4;
     color: var(--text);
+    transition: background-color 110ms ease;
   }
-  .composer-cmd-item strong { font-weight: 600; }
   .composer-cmd-item:hover,
   .composer-cmd-item.active {
+    background: rgba(15, 23, 42, 0.065);
+  }
+  :root[data-theme="dark"] .composer-cmd-item:hover,
+  :root[data-theme="dark"] .composer-cmd-item.active,
+  :root:not([data-theme="light"]) .composer-cmd-item:hover,
+  :root:not([data-theme="light"]) .composer-cmd-item.active {
+    background: rgba(255, 255, 255, 0.085);
+  }
+  .composer-cmd-ico {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--panel-2) 85%, transparent);
+  }
+  .composer-cmd-ico.is-mcp {
+    color: var(--accent);
     background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  .composer-cmd-ico.is-skill {
+    color: var(--accent-2, var(--accent));
+    background: color-mix(in srgb, var(--accent-2, var(--accent)) 12%, transparent);
+  }
+  .composer-cmd-ico.is-custom {
+    color: var(--ok);
+    background: var(--ok-soft);
   }
   .composer-cmd-item-main {
     min-width: 0;
-    flex: 1;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    overflow: hidden;
+  }
+  .composer-cmd-name {
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .composer-cmd-desc {
+    font-size: 12px;
+    color: var(--muted);
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .composer-cmd-item-sub {
-    font-size: 12px;
-    color: var(--muted);
-    margin-left: 7px;
-  }
   .composer-cmd-tag {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 500;
-    padding: 1px 7px;
+    padding: 1px 6px;
     border-radius: 999px;
     background: var(--panel-2);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
     color: var(--muted);
     flex-shrink: 0;
+  }
+  .composer-cmd-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 11px;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel-2) 55%, var(--panel-solid));
+    font-size: 11px;
+    color: var(--tertiary, var(--muted));
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .composer-cmd-foot-keys {
+    white-space: nowrap;
+    flex-shrink: 0;
+    opacity: 0.86;
   }
   .queue-item.pending[draggable="true"] .queue-num { cursor: grab; }
   .queue-item.pending[draggable="true"] .queue-num:active { cursor: grabbing; }

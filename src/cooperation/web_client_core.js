@@ -86,6 +86,27 @@ export const CLIENT_SCRIPT_PART = `(() => {
     };
   }
   const DRAFT_KEY = "gc_queue_draft_v1";
+  const DRAFT_LS_PREFIX_CORE = "gemini_cooperation_draft_v1_";
+  function saveQueueDraftStorage(val) {
+    try {
+      const str = String(val || "");
+      if (str) localStorage.setItem(DRAFT_KEY, str);
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch {}
+  }
+  function clearQueueDraftStorage() {
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(DRAFT_LS_PREFIX_CORE)) toRemove.push(k);
+      }
+      for (const k of toRemove) localStorage.removeItem(k);
+    } catch {}
+  }
+  window.__gcSaveQueueDraft = saveQueueDraftStorage;
+  window.__gcClearQueueDraft = clearQueueDraftStorage;
   const input = document.getElementById("queueInput");
   if (input) {
     try {
@@ -93,7 +114,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
       if (savedDraft && !input.value) input.value = savedDraft;
     } catch {}
     input.addEventListener("input", () => {
-      try { localStorage.setItem(DRAFT_KEY, input.value); } catch {}
+      saveQueueDraftStorage(input.value);
     });
   }
   window.__injectQuoteToQueue = (quoteText) => {
@@ -105,7 +126,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     if (!input) return;
     const prev = input.value;
     input.value = prev && prev.trim() ? (text + prev) : text;
-    try { localStorage.setItem(DRAFT_KEY, input.value); } catch {}
+    saveQueueDraftStorage(input.value);
     input.focus();
     try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
     toast("已引用选中文本，可直接补充追问 (↵ 发送)");

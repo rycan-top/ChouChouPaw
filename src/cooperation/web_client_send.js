@@ -59,6 +59,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
   };
 
+  const nativeReadRichWaiters = new Map();
+  window.__onNativeReadClipboardRichResult = (reqId, payload) => {
+    const fn = nativeReadRichWaiters.get(reqId);
+    if (fn) {
+      nativeReadRichWaiters.delete(reqId);
+      fn(payload || { ok: false });
+    }
+  };
+
+  function callNativeReadClipboardRich() {
+    const handler = window.webkit?.messageHandlers?.readClipboardRich;
+    if (!handler) return Promise.resolve(null);
+    const reqId = "rcr_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        nativeReadRichWaiters.delete(reqId);
+        resolve(null);
+      }, 2500);
+      nativeReadRichWaiters.set(reqId, (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      });
+      handler.postMessage({ reqId });
+    });
+  }
+
   function callNativeCopyToClipboard(payload) {
     const handler = window.webkit?.messageHandlers?.copyToClipboard;
     if (!handler) return Promise.resolve(null);
@@ -493,6 +519,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
   window.__compressQueueImageDataUrl = compressQueueImageDataUrl;
 
+  async function appendQueueImageDataUrl(rawDataUrl, origName = "") {
+    if (!rawDataUrl) return;
+    if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) {
+      toast("单条最多附带 " + MAX_QUEUE_IMAGES + " 张图片");
+      return;
+    }
+    const out = await compressQueueImageDataUrl(rawDataUrl);
+    if (!out.base64) return toast("图片读取失败");
+    if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) return;
+    const isJpeg = out.dataUrl.startsWith("data:image/jpeg");
+    const fallbackName = origName || ("image-" + (pendingImageAttachments.length + 1) + ".png");
+    const finalName = isJpeg ? fallbackName.replace(/\\.png$/i, ".jpg") : fallbackName;
+    pendingImageAttachments.push({
+      name: finalName,
+      base64: out.base64,
+      dataUrl: out.dataUrl,
+    });
+    renderQueueImagesBar();
+    if (out.compressed && out.origBytes > out.finalBytes + 20_000) {
+      toast("已自动压缩图片 " + formatFileSize(out.origBytes) + " → " + formatFileSize(out.finalBytes) + "（省视觉 Token）");
+    }
+  }
+
   function appendQueueImageFile(file) {
     if (!file) return;
     if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) {
@@ -503,21 +552,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     reader.onload = async () => {
       const rawDataUrl = String(reader.result || "");
       if (!rawDataUrl) return toast("图片读取失败");
-      const out = await compressQueueImageDataUrl(rawDataUrl);
-      if (!out.base64) return toast("图片读取失败");
-      if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) return;
-      const isJpeg = out.dataUrl.startsWith("data:image/jpeg");
-      const origName = file.name || ("image-" + (pendingImageAttachments.length + 1) + ".png");
-      const finalName = isJpeg ? origName.replace(/\\.png$/i, ".jpg") : origName;
-      pendingImageAttachments.push({
-        name: finalName,
-        base64: out.base64,
-        dataUrl: out.dataUrl,
-      });
-      renderQueueImagesBar();
-      if (out.compressed && out.origBytes > out.finalBytes + 20_000) {
-        toast("已自动压缩图片 " + formatFileSize(out.origBytes) + " → " + formatFileSize(out.finalBytes) + "（省视觉 Token）");
-      }
+      await appendQueueImageDataUrl(rawDataUrl, file.name || "");
     };
     reader.readAsDataURL(file);
   }
@@ -597,34 +632,149 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (queueInputEl) queueInputEl.focus();
     });
   }
-  queueInputEl.addEventListener("paste", (e) => {
-    const dt = e.clipboardData;
-    if (!dt) return;
+  function extractHtmlDataImageUrls(htmlStr) {
+    if (!htmlStr || typeof htmlStr !== "string" || !/<img\\b/i.test(htmlStr)) return [];
+    const out = [];
+    const seen = new Set();
+    const re = /<img\\b[^>]*\\bsrc\\s*=\\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
+    let m;
+    while ((m = re.exec(htmlStr)) !== null) {
+      const src = String(m[1] || m[2] || "").trim();
+      if (!src || !/^data:image\\//i.test(src)) continue;
+      const sig = src.length + ":" + src.slice(0, 64);
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      out.push(src);
+      if (out.length >= MAX_QUEUE_IMAGES) break;
+    }
+    return out;
+  }
+
+  function insertTextIntoTextareaAtCaret(ta, rawText) {
+    if (!ta) return;
+    const clean = String(rawText || "").replace(/\\uFFFC/g, "");
+    if (!clean) return;
+    const val = String(ta.value || "");
+    const start = typeof ta.selectionStart === "number" ? ta.selectionStart : val.length;
+    const end = typeof ta.selectionEnd === "number" ? ta.selectionEnd : val.length;
+    ta.value = val.slice(0, start) + clean + val.slice(end);
+    const nextPos = start + clean.length;
+    try {
+      ta.focus();
+      ta.setSelectionRange(nextPos, nextPos);
+    } catch {}
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function isPureImageFilenameEcho(plainText, imgNames) {
+    const clean = String(plainText || "").replace(/\\uFFFC/g, "").trim();
+    if (!clean || !imgNames || !imgNames.length) return false;
+    const nameSet = new Set(imgNames.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
+    if (!nameSet.size) return false;
+    const lines = clean.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+    return lines.length > 0 && lines.every((line) => {
+      const low = line.toLowerCase();
+      const base = low.split(/[\\\\/]/).pop() || low;
+      return nameSet.has(low) || nameSet.has(base);
+    });
+  }
+
+  function collectClipboardFiles(dt) {
     const imgFiles = [];
+    const otherFiles = [];
+    const seen = new Set();
+    const pushFile = (f) => {
+      if (!f) return;
+      const key = String(f.name || "") + "|" + Number(f.size || 0) + "|" + String(f.type || "");
+      if (f.size > 0 && seen.has(key)) return;
+      if (f.size > 0) seen.add(key);
+      if (String(f.type || "").startsWith("image/")) imgFiles.push(f);
+      else otherFiles.push(f);
+    };
+    if (dt.files && dt.files.length) {
+      for (const f of dt.files) pushFile(f);
+    }
     if (dt.items) {
       for (const it of dt.items) {
-        if (it.kind === "file" && String(it.type || "").startsWith("image/")) {
-          const blob = it.getAsFile();
-          if (blob) imgFiles.push(blob);
+        if (it.kind === "file") pushFile(it.getAsFile());
+      }
+    }
+    return { imgFiles, otherFiles };
+  }
+
+  function handleRichComposerPaste(e, { inputEl, onImageFile, onImageDataUrl, onOtherFile }) {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const { imgFiles, otherFiles } = collectClipboardFiles(dt);
+    const plainTextRaw = String(dt.getData("text/plain") || "");
+    const htmlText = String(dt.getData("text/html") || "");
+    const htmlDataImages = extractHtmlDataImageUrls(htmlText);
+    const hasHtmlImgTag = /<img\\b/i.test(htmlText);
+    const hasObjPlaceholder = plainTextRaw.includes("\\uFFFC");
+    const hasNativeRichReader = Boolean(window.webkit?.messageHandlers?.readClipboardRich);
+
+    const hasAnyMediaSignal = imgFiles.length > 0 || otherFiles.length > 0 || hasHtmlImgTag || hasObjPlaceholder;
+    if (!hasAnyMediaSignal) return;
+
+    e.preventDefault();
+
+    const applyWebFallback = () => {
+      const useHtmlImgs = htmlDataImages.length > imgFiles.length;
+      const imgNames = useHtmlImgs ? [] : imgFiles.map((f) => f.name || "");
+      const textToInsert = isPureImageFilenameEcho(plainTextRaw, imgNames) ? "" : plainTextRaw;
+      if (textToInsert) insertTextIntoTextareaAtCaret(inputEl, textToInsert);
+      if (useHtmlImgs) {
+        for (let i = 0; i < htmlDataImages.length; i++) {
+          onImageDataUrl(htmlDataImages[i], "pasted-image-" + (i + 1) + ".png");
         }
+      } else {
+        for (const f of imgFiles) onImageFile(f);
       }
-    }
-    const otherFiles = [];
-    if (dt.files && dt.files.length) {
-      for (const f of dt.files) {
-        if (!String(f.type || "").startsWith("image/")) otherFiles.push(f);
+      if (onOtherFile) {
+        for (const f of otherFiles) onOtherFile(f);
       }
+    };
+
+    // In macOS WKWebView, NSPasteboard often holds multiple fileURL images or file:// HTML <img>
+    // tags that WebKit truncates to 1 image in DataTransfer; read all images + text natively.
+    if (hasNativeRichReader && (imgFiles.length > 0 || hasHtmlImgTag || hasObjPlaceholder)) {
+      callNativeReadClipboardRich().then((res) => {
+        const nativeImages = Array.isArray(res?.images) ? res.images : [];
+        const nativeText = typeof res?.text === "string" ? res.text : "";
+        if (res?.ok && (nativeImages.length > 0 || nativeText)) {
+          const textToInsert = nativeText || (isPureImageFilenameEcho(plainTextRaw, nativeImages.map((im) => im.name || "")) ? "" : plainTextRaw);
+          if (textToInsert) insertTextIntoTextareaAtCaret(inputEl, textToInsert);
+          if (nativeImages.length >= Math.max(imgFiles.length, htmlDataImages.length)) {
+            for (const im of nativeImages) {
+              if (im?.dataUrl) onImageDataUrl(im.dataUrl, im.name || "");
+            }
+          } else if (htmlDataImages.length > imgFiles.length) {
+            for (let i = 0; i < htmlDataImages.length; i++) {
+              onImageDataUrl(htmlDataImages[i], "pasted-image-" + (i + 1) + ".png");
+            }
+          } else {
+            for (const f of imgFiles) onImageFile(f);
+          }
+          if (onOtherFile) {
+            for (const f of otherFiles) onOtherFile(f);
+          }
+          return;
+        }
+        applyWebFallback();
+      }).catch(applyWebFallback);
+      return;
     }
-    if (!imgFiles.length && dt.files && dt.files.length) {
-      for (const f of dt.files) {
-        if (String(f.type || "").startsWith("image/")) imgFiles.push(f);
-      }
-    }
-    if (imgFiles.length || otherFiles.length) {
-      e.preventDefault();
-      for (const f of imgFiles) appendQueueImageFile(f);
-      for (const f of otherFiles) appendQueueFileAttachment(f);
-    }
+
+    applyWebFallback();
+  }
+
+  queueInputEl.addEventListener("paste", (e) => {
+    handleRichComposerPaste(e, {
+      inputEl: queueInputEl,
+      onImageFile: (f) => appendQueueImageFile(f),
+      onImageDataUrl: (url, name) => appendQueueImageDataUrl(url, name),
+      onOtherFile: (f) => appendQueueFileAttachment(f),
+    });
   });
   const RECENT_MENTIONS_KEY = "cooperation_recent_mentions_v1";
   const BUILTIN_GEMINI_MENTIONS = [
@@ -755,10 +905,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   const composerCmdPopEl = document.getElementById("composerCmdPopover");
-  let composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], activeIdx: 0 };
+  let composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], groups: [], activeIdx: 0 };
+  let composerCmdDismissed = null; // { trigger, startIdx }
 
-  function closeComposerCmdPopover() {
-    composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], activeIdx: 0 };
+  function closeComposerCmdPopover({ dismissCurrent = false } = {}) {
+    if (dismissCurrent && composerCmdState.open && composerCmdState.startIdx >= 0) {
+      composerCmdDismissed = { trigger: composerCmdState.trigger, startIdx: composerCmdState.startIdx };
+    }
+    composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], groups: [], activeIdx: 0 };
     if (composerCmdPopEl) {
       composerCmdPopEl.classList.remove("open");
       composerCmdPopEl.innerHTML = "";
@@ -969,15 +1123,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const val = queueInputEl.value || "";
     const before = val.slice(0, composerCmdState.startIdx);
     const after = val.slice(composerCmdState.endIdx);
+    composerCmdDismissed = null;
     closeComposerCmdPopover();
 
     if (item.action === "new_chat") {
       queueInputEl.value = (before + after).trimStart();
+      window.__gcSaveQueueDraft?.(queueInputEl.value);
       selectNewChatTarget({ toggle: false, focusInput: true });
       return;
     }
     if (item.action === "handoff_summarize") {
       queueInputEl.value = (before + after).trimStart();
+      window.__gcSaveQueueDraft?.(queueInputEl.value);
       runGeminiSelfHandoffFlow().catch((err) => {
         toast("自动总结交接失败：" + (err?.message || err));
       });
@@ -986,6 +1143,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (item.action === "session_handoff") {
       const cleaned = (before + after.replace(/^\\s+/, "")).replace(/\\s{2,}/g, " ");
       queueInputEl.value = cleaned;
+      window.__gcSaveQueueDraft?.(queueInputEl.value);
       const pos = Math.min(before.length, cleaned.length);
       queueInputEl.setSelectionRange(pos, pos);
       queueInputEl.focus();
@@ -1000,6 +1158,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
     if (item.action === "clear_input") {
       queueInputEl.value = "";
+      window.__gcClearQueueDraft?.();
       clearQueueImages();
       queueInputEl.focus();
       return;
@@ -1009,10 +1168,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const vars = typeof extractTemplateVars === "function" ? extractTemplateVars(p.content || "") : [];
       queueInputEl.value = before + after;
       if (vars.length && typeof openVarDialog === "function") {
+        window.__gcSaveQueueDraft?.(queueInputEl.value);
         openVarDialog(p);
       } else {
         const inserted = String(p.content || "");
         queueInputEl.value = before + inserted + after;
+        window.__gcSaveQueueDraft?.(queueInputEl.value);
         const pos = before.length + inserted.length;
         queueInputEl.setSelectionRange(pos, pos);
         queueInputEl.focus();
@@ -1023,35 +1184,97 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       rememberMention(item.name);
       const inserted = "@" + item.name + " ";
       queueInputEl.value = before + inserted + after.replace(/^\\s+/, "");
+      window.__gcSaveQueueDraft?.(queueInputEl.value);
       const pos = before.length + inserted.length;
       queueInputEl.setSelectionRange(pos, pos);
       queueInputEl.focus();
     }
   }
 
+  function getComposerCmdIconHtml(item, trigger) {
+    const kind = String(item?.kind || "").trim();
+    const kindLow = kind.toLowerCase();
+    const nameLow = String(item?.name || item?.label || "").toLowerCase();
+    if (trigger === "@") {
+      if (kindLow === "mcp" || kind === "本机 MCP") {
+        return '<span class="composer-cmd-ico is-mcp" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>';
+      }
+      if (kindLow === "skill" || kindLow === "skills") {
+        return '<span class="composer-cmd-ico is-skill" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/></svg></span>';
+      }
+      if (kind === "自定义" || kindLow === "custom") {
+        return '<span class="composer-cmd-ico is-custom" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span>';
+      }
+      if (kind === "常用" || kind === "最近使用") {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>';
+      }
+      if (kind === "桌面版 Gemini") {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg></span>';
+      }
+      if (nameLow.includes("gmail") || nameLow.includes("mail")) {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg></span>';
+      }
+      if (nameLow.includes("calendar") || nameLow.includes("日历")) {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>';
+      }
+      if (nameLow.includes("youtube")) {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg></span>';
+      }
+      if (nameLow.includes("map")) {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></span>';
+      }
+      if (nameLow.includes("drive") || nameLow.includes("docs")) {
+        return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span>';
+      }
+      return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 3a15 15 0 0 1 4 9 15 15 0 0 1-4 9 15 15 0 0 1-4-9 15 15 0 0 1 4-9z"/></svg></span>';
+    }
+    if (trigger === "&") {
+      return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>';
+    }
+    return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>';
+  }
+
   function renderComposerCmdPopover() {
     if (!composerCmdPopEl) return;
-    const { open, trigger, items, activeIdx } = composerCmdState;
+    const { open, trigger, items, groups, activeIdx } = composerCmdState;
     if (!open || !items.length) {
       closeComposerCmdPopover();
       return;
     }
-    const headTitle = trigger === "@"
-      ? "@ 提及 MCP / Gemini 扩展（发送时自动联动绑定）"
+    const renderGroups = Array.isArray(groups) && groups.length
+      ? groups
+      : [{ id: "all", title: "", items: items.map((it, idx) => ({ ...it, flatIdx: idx })) }];
+    const bodyHtml = renderGroups.map((grp) => {
+      const titleHtml = grp.title
+        ? '<div class="composer-cmd-group-label">' + esc(grp.title) + '</div>'
+        : '';
+      const rowsHtml = grp.items.map((it) => {
+        const idx = it.flatIdx;
+        const isActive = idx === activeIdx;
+        const displayTitle = trigger === "@" && it.action === "mention" && it.kind !== "自定义"
+          ? (it.name || it.label)
+          : it.label;
+        return (
+          '<div class="composer-cmd-item' + (isActive ? " active" : "") + '" data-cmd-idx="' + idx + '" role="option" aria-selected="' + (isActive ? "true" : "false") + '">' +
+            getComposerCmdIconHtml(it, trigger) +
+            '<div class="composer-cmd-item-main">' +
+              '<span class="composer-cmd-name">' + esc(displayTitle) + '</span>' +
+              (it.desc ? '<span class="composer-cmd-desc">' + esc(it.desc) + '</span>' : '') +
+            '</div>' +
+            (trigger !== "@" && it.kind ? '<span class="composer-cmd-tag">' + esc(it.kind) + '</span>' : '') +
+          '</div>'
+        );
+      }).join("");
+      return '<div class="composer-cmd-group">' + titleHtml + rowsHtml + '</div>';
+    }).join("");
+    const footLeft = trigger === "@"
+      ? "@ 输入内容即可搜索更多"
       : trigger === "&"
-        ? "& 续接历史会话上下文（选中即挂胶囊，点击胶囊可预览）"
-        : "/ 提示词模板与快捷指令";
+        ? "& 续接历史会话上下文"
+        : "/ 模板与快捷指令";
     composerCmdPopEl.innerHTML =
-      '<div class="composer-cmd-head"><span>' + esc(headTitle) + '</span><span>↑↓ 选择 · ↵/Tab 填入 · Esc 关闭</span></div>' +
-      items.map((it, idx) =>
-        '<div class="composer-cmd-item' + (idx === activeIdx ? " active" : "") + '" data-cmd-idx="' + idx + '" role="option">' +
-          '<div class="composer-cmd-item-main">' +
-            '<strong>' + esc(it.label) + '</strong>' +
-            (it.desc ? '<span class="composer-cmd-item-sub">' + esc(it.desc) + '</span>' : '') +
-          '</div>' +
-          '<span class="composer-cmd-tag">' + esc(it.kind || "") + '</span>' +
-        '</div>'
-      ).join("");
+      '<div class="composer-cmd-list">' + bodyHtml + '</div>' +
+      '<div class="composer-cmd-foot"><span>' + esc(footLeft) + '</span><span class="composer-cmd-foot-keys">↑↓ 选择 · ↵/Tab 填入 · Esc 关闭</span></div>';
     composerCmdPopEl.classList.add("open");
     composerCmdPopEl.querySelectorAll(".composer-cmd-item").forEach((el) => {
       el.addEventListener("mousedown", (e) => {
@@ -1066,19 +1289,42 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   function updateComposerCmdAutocomplete(skipLiveFetch = false) {
     if (!queueInputEl || !composerCmdPopEl) return;
-    const cursor = queueInputEl.selectionStart ?? (queueInputEl.value || "").length;
-    const beforeCursor = (queueInputEl.value || "").slice(0, cursor);
-    // Match @query, /query, or &query at start of text or after whitespace
-    const m = beforeCursor.match(/(?:^|\\s)([@\\/&])([^\\n@\\/&]{0,36})$/);
-    if (!m) {
+    const val = String(queueInputEl.value || "");
+    const cursorStart = typeof queueInputEl.selectionStart === "number" ? queueInputEl.selectionStart : val.length;
+    const cursorEnd = typeof queueInputEl.selectionEnd === "number" ? queueInputEl.selectionEnd : cursorStart;
+
+    // Clear sticky Esc/outside dismissal once the dismissed trigger character is deleted
+    if (composerCmdDismissed && val.charAt(composerCmdDismissed.startIdx) !== composerCmdDismissed.trigger) {
+      composerCmdDismissed = null;
+    }
+
+    const knownMentions = getAllKnownMentions("");
+    const preRes = __gcComposerState.resolveComposerCmdState({
+      text: val,
+      cursorStart,
+      cursorEnd,
+      knownMentions,
+      dismissedAt: composerCmdDismissed,
+    });
+
+    if (!preRes.keepDismissed && preRes.open && composerCmdDismissed && preRes.startIdx !== composerCmdDismissed.startIdx) {
+      composerCmdDismissed = null;
+    }
+
+    if (preRes.reason === "mention_completed" && preRes.completedMention) {
+      rememberMention(preRes.completedMention);
       if (composerCmdState.open) closeComposerCmdPopover();
       return;
     }
-    const trigger = m[1];
-    const query = (m[2] || "").trim();
-    const qLow = query.toLowerCase();
-    const startIdx = beforeCursor.length - m[0].length + (m[0].startsWith(trigger) ? 0 : 1);
-    const items = [];
+
+    if (!preRes.open) {
+      if (composerCmdState.open) closeComposerCmdPopover();
+      return;
+    }
+
+    const { trigger, startIdx, endIdx, query } = preRes;
+    const qLow = String(query || "").toLowerCase();
+    const rawItems = [];
 
     if (trigger === "@") {
       // Trigger live mirror fetch from Gemini.app's real @ popover (debounced) so user sees exact Gemini options
@@ -1091,17 +1337,38 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }, query ? 180 : 40);
         }
       }
-      const allMentions = getAllKnownMentions(query);
-      const filtered = allMentions.filter((x) => !qLow || x.name.toLowerCase().includes(qLow) || x.desc.toLowerCase().includes(qLow) || x.kind.toLowerCase().includes(qLow));
-      for (const x of filtered.slice(0, 16)) {
-        items.push({ action: "mention", name: x.name, label: "@" + x.name, desc: x.desc, kind: x.kind });
+      const queryMentions = getAllKnownMentions(query);
+      const res = __gcComposerState.resolveComposerCmdState({
+        text: val,
+        cursorStart,
+        cursorEnd,
+        knownMentions: queryMentions,
+        dismissedAt: composerCmdDismissed,
+      });
+      if (res.reason === "mention_completed" && res.completedMention) {
+        rememberMention(res.completedMention);
+        if (composerCmdState.open) closeComposerCmdPopover();
+        return;
       }
-      if (query && !query.includes("  ") && !filtered.some((x) => x.name.toLowerCase() === qLow)) {
-        items.push({ action: "mention", name: query, label: "+ 使用并记住 @" + query, desc: "自定义 MCP / 扩展名称", kind: "自定义" });
+      if (!res.open) {
+        if (composerCmdState.open) closeComposerCmdPopover();
+        return;
+      }
+      for (const x of (res.matchedMentions || []).slice(0, 18)) {
+        rawItems.push({ action: "mention", name: x.name, label: "@" + x.name, desc: x.desc, kind: x.kind });
+      }
+      if (res.allowCustom && res.customName) {
+        rawItems.push({
+          action: "mention",
+          name: res.customName,
+          label: "使用并记住 @" + res.customName,
+          desc: "自定义 MCP / 扩展名称",
+          kind: "自定义",
+        });
       }
     } else if (trigger === "&") {
       const candidates = collectHandoffCandidateSessions(qLow);
-      for (const c of candidates) items.push(c);
+      for (const c of candidates) rawItems.push(c);
     } else if (trigger === "/") {
       const builtins = [
         { action: "handoff_summarize", label: "/handoff", desc: "让当前 Gemini 总结本会话并自动切新会话挂载续接", kind: "交接" },
@@ -1109,7 +1376,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         { action: "clear_input", label: "/clear", desc: "清空当前输入框与附件", kind: "指令" },
       ];
       for (const b of builtins) {
-        if (!qLow || b.label.includes(qLow) || b.desc.toLowerCase().includes(qLow)) items.push(b);
+        if (!qLow || b.label.includes(qLow) || b.desc.toLowerCase().includes(qLow)) rawItems.push(b);
       }
       const prompts = (state.prompts || []).filter((p) => {
         if (!qLow) return true;
@@ -1117,7 +1384,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         return hay.includes(qLow);
       });
       for (const p of prompts.slice(0, 14)) {
-        items.push({
+        rawItems.push({
           action: "prompt",
           prompt: p,
           label: "/" + (p.title || "未命名模板"),
@@ -1127,43 +1394,68 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
-    if (!items.length) {
+    if (!rawItems.length) {
       closeComposerCmdPopover();
       return;
     }
+    const grouped = __gcComposerState.groupComposerCmdItems(trigger, rawItems);
+    const sameContext = composerCmdState.open && composerCmdState.trigger === trigger && composerCmdState.startIdx === startIdx;
     composerCmdState = {
       open: true,
       trigger,
       startIdx,
-      endIdx: cursor,
-      items,
-      activeIdx: Math.min(composerCmdState.activeIdx || 0, items.length - 1),
+      endIdx,
+      items: grouped.orderedItems,
+      groups: grouped.groups,
+      activeIdx: sameContext ? Math.min(composerCmdState.activeIdx || 0, grouped.orderedItems.length - 1) : 0,
     };
     renderComposerCmdPopover();
   }
 
   let _composerInputRaf = 0;
-  queueInputEl.addEventListener("input", (e) => {
-    // Never block Chinese/Japanese IME composition keystrokes
-    if (e && e.isComposing) return;
-    // Ultra-fast path: when popover is closed and text has neither /, @, nor &, skip autocomplete completely
-    const val = queueInputEl.value || "";
-    if (!composerCmdState.open && !val.includes("@") && !val.includes("&") && !val.trimStart().startsWith("/")) return;
+  function scheduleComposerCmdCheck() {
     if (_composerInputRaf) cancelAnimationFrame(_composerInputRaf);
     _composerInputRaf = requestAnimationFrame(() => {
       _composerInputRaf = 0;
       updateComposerCmdAutocomplete();
     });
+  }
+  queueInputEl.addEventListener("input", (e) => {
+    // Never block Chinese/Japanese IME composition keystrokes
+    if (e && e.isComposing) return;
+    const val = queueInputEl.value || "";
+    if (!composerCmdState.open && !composerCmdDismissed && !val.includes("@") && !val.includes("&") && !val.includes("/")) return;
+    scheduleComposerCmdCheck();
   });
   queueInputEl.addEventListener("compositionend", () => {
     const val = queueInputEl.value || "";
-    if (composerCmdState.open || val.includes("@") || val.includes("&") || val.trimStart().startsWith("/")) {
+    if (composerCmdState.open || composerCmdDismissed || val.includes("@") || val.includes("&") || val.includes("/")) {
       updateComposerCmdAutocomplete();
     }
   });
+  // Close popover promptly when caret moves out of the active @/&// token range
+  queueInputEl.addEventListener("keyup", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Enter" || e.key === "Tab" || e.key === "Escape") return;
+    if (composerCmdState.open) updateComposerCmdAutocomplete(true);
+  });
+  queueInputEl.addEventListener("mouseup", () => {
+    if (composerCmdState.open) updateComposerCmdAutocomplete(true);
+  });
+  queueInputEl.addEventListener("click", () => {
+    if (composerCmdState.open) updateComposerCmdAutocomplete(true);
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (!composerCmdState.open) return;
+    const target = e.target;
+    if (target instanceof Node && (composerCmdPopEl?.contains(target) || queueInputEl.contains(target))) return;
+    closeComposerCmdPopover({ dismissCurrent: true });
+  });
   queueInputEl.addEventListener("blur", () => {
     setTimeout(() => {
-      if (document.activeElement !== queueInputEl) closeComposerCmdPopover();
+      if (document.activeElement !== queueInputEl && composerCmdState.open) {
+        closeComposerCmdPopover({ dismissCurrent: true });
+      }
     }, 140);
   });
   queueInputEl.addEventListener("keydown", (e) => {
@@ -1191,7 +1483,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        closeComposerCmdPopover();
+        closeComposerCmdPopover({ dismissCurrent: true });
         return;
       }
     }
@@ -2894,6 +3186,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     };
 
+    const appendInlineEditImageDataUrl = (id, dataUrl, origName = "") => {
+      if (!dataUrl || !editingQueueDraft || editingQueueDraft.id !== id) return;
+      const total = editingQueueDraft.existingImages.length + editingQueueDraft.newImages.length;
+      if (total >= MAX_QUEUE_IMAGES) {
+        toast("单条最多附带 " + MAX_QUEUE_IMAGES + " 张图片");
+        return;
+      }
+      const commaIdx = dataUrl.indexOf(",");
+      const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
+      if (!base64) return toast("图片读取失败");
+      editingQueueDraft.newImages.push({
+        name: origName || ("image-" + (total + 1) + ".png"),
+        base64,
+        dataUrl,
+      });
+      renderInlineEditImages(id);
+    };
+
     const appendInlineEditImageFile = (id, file) => {
       if (!file || !editingQueueDraft || editingQueueDraft.id !== id) return;
       const total = editingQueueDraft.existingImages.length + editingQueueDraft.newImages.length;
@@ -2904,17 +3214,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const reader = new FileReader();
       reader.onload = () => {
         if (!editingQueueDraft || editingQueueDraft.id !== id) return;
-        const dataUrl = String(reader.result || "");
-        const commaIdx = dataUrl.indexOf(",");
-        const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
-        if (!base64) return toast("图片读取失败");
-        if (editingQueueDraft.existingImages.length + editingQueueDraft.newImages.length >= MAX_QUEUE_IMAGES) return;
-        editingQueueDraft.newImages.push({
-          name: file.name || ("image-" + (editingQueueDraft.existingImages.length + editingQueueDraft.newImages.length + 1) + ".png"),
-          base64,
-          dataUrl,
-        });
-        renderInlineEditImages(id);
+        appendInlineEditImageDataUrl(id, String(reader.result || ""), file.name || "");
       };
       reader.readAsDataURL(file);
     };
@@ -3347,26 +3647,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     container.querySelectorAll("[data-q-edit-input]").forEach((ta) => {
       const id = ta.dataset.qEditInput;
       ta.addEventListener("paste", (e) => {
-        const dt = e.clipboardData;
-        if (!dt) return;
-        const imgFiles = [];
-        if (dt.items) {
-          for (const it of dt.items) {
-            if (it.kind === "file" && String(it.type || "").startsWith("image/")) {
-              const blob = it.getAsFile();
-              if (blob) imgFiles.push(blob);
-            }
-          }
-        }
-        if (!imgFiles.length && dt.files && dt.files.length) {
-          for (const f of dt.files) {
-            if (String(f.type || "").startsWith("image/")) imgFiles.push(f);
-          }
-        }
-        if (imgFiles.length) {
-          e.preventDefault();
-          for (const f of imgFiles) appendInlineEditImageFile(id, f);
-        }
+        handleRichComposerPaste(e, {
+          inputEl: ta,
+          onImageFile: (f) => appendInlineEditImageFile(id, f),
+          onImageDataUrl: (url, name) => appendInlineEditImageDataUrl(id, url, name),
+          onOtherFile: (f) => appendInlineEditFileAttachment(id, f),
+        });
       });
       ta.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
@@ -4276,12 +4562,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return;
     }
 
-    // 0ms Millisecond-Level Instant UI Response: clear composer & unlock next input IMMEDIATELY!
+    // Stop any active/pending voice session and invalidate its token BEFORE clearing the composer
+    // so late final/partial callbacks can never echo already-sent text back into the input box.
+    window.__gcStopVoiceInputIfActive?.();
+    composerCmdDismissed = null;
+    closeComposerCmdPopover();
+
+    // 0ms Millisecond-Level Instant UI Response: clear composer & draft storage atomically!
     const targetModeSnap = { ...selectedQueueTarget };
     const savedImgsSnap = [...pendingImageAttachments];
     const savedFilesSnap = [...pendingFileAttachments];
     const restoreComposer = () => {
-      if (inputEl && !inputEl.value && rawVal) inputEl.value = rawVal;
+      if (inputEl && !inputEl.value && rawVal) {
+        inputEl.value = rawVal;
+        window.__gcSaveQueueDraft?.(rawVal);
+      }
       if (savedImgsSnap.length && pendingImageAttachments.length === 0) {
         pendingImageAttachments.push(...savedImgsSnap);
       }
@@ -4293,6 +4588,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     };
     inputEl.value = "";
+    window.__gcClearQueueDraft?.();
     clearQueueImages();
     inputEl.focus();
 
@@ -5761,6 +6057,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   (() => {
     const micBtn = document.getElementById("btnQueueVoice");
     const micLbl = document.getElementById("btnQueueVoiceLabel");
+    const inlineVoiceBarEl = document.getElementById("queueVoiceInlineBar");
     const noticeEl = document.getElementById("queueVoiceNotice");
     const inputEl = document.getElementById("queueInput");
     if (!micBtn || !inputEl) return;
@@ -5772,19 +6069,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       : (isMacPlatform ? "系统听写兜底：连按两下 Fn" : "系统听写兜底：Mac 连按两下 Fn / Windows Win+H");
 
     const VOICE_DRAFT_STORAGE_KEY = "gc_queue_draft_v1";
-    const VOICE_WAVE_BAR_COUNT = 28;
+    const VOICE_WAVE_DEFAULT_BARS = 48;
+    const voiceCtrl = __gcComposerState.createVoiceComposerController();
+    const isLikelyVoiceSegmentReset = __gcComposerState.isLikelyVoiceSegmentReset;
     let voiceListening = false;
     let voiceStarting = false;
     let voiceBackendMode = window.webkit?.messageHandlers?.speechBridge ? "mac_native" : "unknown";
-    let voiceSpan = null; // { prefix: string, suffix: string, committedText: string, activeText: string }
     let voiceElapsedSec = 0;
     let voiceTimer = null;
     let voiceWaveFallbackTimer = null;
+    let voiceWaveResizeObserver = null;
     let voiceLastLevelAt = 0;
-    let voiceWaveSamples = new Array(VOICE_WAVE_BAR_COUNT).fill(0.08);
+    let voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0.1);
     let isApplyingVoiceText = false;
 
     function saveQueueDraft(val) {
+      if (typeof window.__gcSaveQueueDraft === "function") {
+        window.__gcSaveQueueDraft(val);
+        return;
+      }
       try {
         const str = String(val || "");
         if (str) localStorage.setItem(VOICE_DRAFT_STORAGE_KEY, str);
@@ -5808,18 +6111,33 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       voiceListening = Boolean(listening);
       micBtn.classList.toggle("is-recording", voiceListening);
       micBtn.setAttribute("aria-pressed", voiceListening ? "true" : "false");
-      if (micLbl) micLbl.textContent = voiceListening ? "停止" : "语音";
-      micBtn.title = voiceListening
-        ? "语音持续开启中（点击结束录音，不会因停顿自动关闭）"
-        : ("本地语音转文字（不上传录音）· " + fallbackShortcutHint);
+      micBtn.style.display = voiceListening ? "none" : "";
+      if (micLbl) micLbl.textContent = "语音";
+      micBtn.title = "本地语音转文字（不上传录音）· " + fallbackShortcutHint;
     }
 
     function hideVoiceNotice() {
-      stopVoiceWaveFallback();
       if (!noticeEl) return;
       noticeEl.style.display = "none";
       noticeEl.innerHTML = "";
       noticeEl.className = "queue-voice-banner";
+    }
+
+    function disconnectVoiceWaveObserver() {
+      if (voiceWaveResizeObserver) {
+        try { voiceWaveResizeObserver.disconnect(); } catch {}
+        voiceWaveResizeObserver = null;
+      }
+    }
+
+    function hideVoiceListeningBar() {
+      stopVoiceTimer();
+      stopVoiceWaveFallback();
+      disconnectVoiceWaveObserver();
+      if (!inlineVoiceBarEl) return;
+      inlineVoiceBarEl.style.display = "none";
+      inlineVoiceBarEl.innerHTML = "";
+      inlineVoiceBarEl.className = "queue-voice-inline-pill";
     }
 
     function formatVoiceDuration(sec) {
@@ -5829,23 +6147,49 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return m + ":" + String(r).padStart(2, "0");
     }
 
+    function computeWaveBarCount(waveEl) {
+      const w = waveEl ? Math.floor(waveEl.clientWidth || waveEl.getBoundingClientRect().width || 0) : 0;
+      if (w <= 0) return VOICE_WAVE_DEFAULT_BARS;
+      const innerW = Math.max(0, w - 4);
+      // 2.5px bar + >=2px gap (~5px pitch) fits edge-to-edge without ever overflowing at narrow widths
+      return Math.max(5, Math.min(180, Math.floor((innerW + 2) / 5)));
+    }
+
     function renderVoiceWaveBars() {
-      const waveEl = noticeEl?.querySelector("[data-voice-wave]");
+      const waveEl = inlineVoiceBarEl?.querySelector("[data-voice-wave]");
       if (!waveEl) return;
       const bars = waveEl.children;
       const n = Math.min(bars.length, voiceWaveSamples.length);
       for (let i = 0; i < n; i++) {
         const amp = Math.max(0, Math.min(1, Number(voiceWaveSamples[i]) || 0));
-        const px = Math.round(3 + amp * 20);
+        const px = Math.round(3 + amp * 17);
         bars[i].style.height = px + "px";
-        bars[i].style.opacity = (0.42 + amp * 0.58).toFixed(2);
+        bars[i].style.opacity = (0.48 + amp * 0.52).toFixed(2);
       }
+    }
+
+    function syncVoiceWaveBarCount() {
+      const waveEl = inlineVoiceBarEl?.querySelector("[data-voice-wave]");
+      if (!waveEl) return;
+      const targetCount = computeWaveBarCount(waveEl);
+      if (waveEl.children.length === targetCount && voiceWaveSamples.length === targetCount) return;
+      if (voiceWaveSamples.length < targetCount) {
+        const pad = Array.from({ length: targetCount - voiceWaveSamples.length }, (_, idx) => (
+          0.09 + 0.06 * Math.abs(Math.sin(idx * 0.7))
+        ));
+        voiceWaveSamples = pad.concat(voiceWaveSamples);
+      } else if (voiceWaveSamples.length > targetCount) {
+        voiceWaveSamples = voiceWaveSamples.slice(voiceWaveSamples.length - targetCount);
+      }
+      waveEl.innerHTML = Array.from({ length: targetCount }, () => "<span></span>").join("");
+      renderVoiceWaveBars();
     }
 
     function pushVoiceWaveSample(rms) {
       const clamped = Math.max(0, Math.min(1, Number(rms) || 0));
-      // Smooth slight ambient floor so the bar feels alive even in quiet pauses
-      const shaped = clamped > 0.02 ? Math.min(1, Math.pow(clamped, 0.72)) : (0.06 + Math.random() * 0.05);
+      // Smooth slight ambient floor so the full-width bar feels alive even in quiet pauses
+      const shaped = clamped > 0.02 ? Math.min(1, Math.pow(clamped, 0.72)) : (0.08 + Math.random() * 0.1);
+      if (!voiceWaveSamples.length) voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0.1);
       voiceWaveSamples.shift();
       voiceWaveSamples.push(shaped);
       renderVoiceWaveBars();
@@ -5872,7 +6216,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       stopVoiceTimer();
       voiceTimer = setInterval(() => {
         voiceElapsedSec += 1;
-        const el = noticeEl?.querySelector("[data-voice-timer]");
+        const el = inlineVoiceBarEl?.querySelector("[data-voice-timer]");
         if (el) el.textContent = formatVoiceDuration(voiceElapsedSec);
       }, 1000);
     }
@@ -5885,56 +6229,43 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     function showVoiceListeningBanner() {
-      if (!noticeEl) return;
-      // Avoid recreating the pill DOM if already rendered in listening mode
-      if (noticeEl.classList.contains("is-listening") && noticeEl.classList.contains("is-pill") && noticeEl.style.display === "flex") {
+      if (!inlineVoiceBarEl) return;
+      hideVoiceNotice();
+      // Avoid recreating the inline pill DOM if already rendered in listening mode
+      if (inlineVoiceBarEl.classList.contains("is-listening") && inlineVoiceBarEl.style.display === "flex") {
+        syncVoiceWaveBarCount();
         return;
       }
-      voiceWaveSamples = new Array(VOICE_WAVE_BAR_COUNT).fill(0.08);
-      const barsHtml = Array.from({ length: VOICE_WAVE_BAR_COUNT }, () => "<span></span>").join("");
-      const trashSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-      const stopSvg = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
-      const sendSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
-      noticeEl.className = "queue-voice-banner is-listening is-pill";
-      noticeEl.innerHTML =
-        '<button type="button" class="voice-pill-btn voice-pill-trash" data-voice-discard="1" title="丢弃本次语音并恢复原文本" aria-label="丢弃本次语音">' + trashSvg + '</button>' +
-        '<span class="voice-pill-timer" data-voice-timer="1">' + esc(formatVoiceDuration(voiceElapsedSec)) + '</span>' +
+      voiceWaveSamples = Array.from({ length: VOICE_WAVE_DEFAULT_BARS }, (_, idx) => (
+        0.09 + 0.07 * Math.abs(Math.sin(idx * 0.65))
+      ));
+      const barsHtml = Array.from({ length: VOICE_WAVE_DEFAULT_BARS }, () => "<span></span>").join("");
+      const stopSvg = '<svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
+      inlineVoiceBarEl.className = "queue-voice-inline-pill is-listening";
+      inlineVoiceBarEl.innerHTML =
+        '<span class="voice-pill-meta">' +
+          '<span class="voice-pill-dot" aria-hidden="true"></span>' +
+          '<span class="voice-pill-timer" data-voice-timer="1">' + esc(formatVoiceDuration(voiceElapsedSec)) + '</span>' +
+        '</span>' +
         '<span class="voice-pill-wave" data-voice-wave="1" aria-hidden="true">' + barsHtml + '</span>' +
-        '<span class="voice-pill-acts">' +
-          '<button type="button" class="voice-pill-btn voice-pill-stop" data-voice-stop="1" title="停止录音并保留文字" aria-label="停止录音">' + stopSvg + '</button>' +
-          '<button type="button" class="voice-pill-btn voice-pill-send" data-voice-send="1" title="停止并加入队列" aria-label="加入队列">' + sendSvg + '</button>' +
-        '</span>';
-      noticeEl.style.display = "flex";
-      renderVoiceWaveBars();
-      noticeEl.querySelector("[data-voice-discard]")?.addEventListener("click", () => {
-        const prefix = voiceSpan?.prefix ?? "";
-        const suffix = voiceSpan?.suffix ?? "";
-        voiceSpan = null;
-        voiceElapsedSec = 0;
-        stopVoiceTimer();
-        stopVoiceWaveFallback();
-        isApplyingVoiceText = true;
-        try {
-          inputEl.value = prefix + suffix;
-          saveQueueDraft(inputEl.value);
-          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-        } finally {
-          isApplyingVoiceText = false;
+        '<button type="button" class="voice-pill-btn voice-pill-stop" data-voice-stop="1" title="停止录音" aria-label="停止录音">' + stopSvg + '</button>';
+      inlineVoiceBarEl.style.display = "flex";
+      syncVoiceWaveBarCount();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => syncVoiceWaveBarCount());
+      }
+      disconnectVoiceWaveObserver();
+      if (typeof ResizeObserver !== "undefined") {
+        const waveEl = inlineVoiceBarEl.querySelector("[data-voice-wave]");
+        if (waveEl) {
+          voiceWaveResizeObserver = new ResizeObserver(() => syncVoiceWaveBarCount());
+          voiceWaveResizeObserver.observe(waveEl);
         }
-        stopVoiceInput({ force: true });
-        setMicVisualState(false);
-        hideVoiceNotice();
-      });
-      noticeEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => {
+      }
+      inlineVoiceBarEl.querySelector("[data-voice-stop]")?.addEventListener("click", () => {
         stopVoiceTimer();
         stopVoiceWaveFallback();
         stopVoiceInput();
-      });
-      noticeEl.querySelector("[data-voice-send]")?.addEventListener("click", async () => {
-        stopVoiceTimer();
-        stopVoiceWaveFallback();
-        await stopVoiceInput();
-        document.getElementById("btnAddQueueSingle")?.click();
       });
       startVoiceTimer();
       startVoiceWaveFallback();
@@ -5981,57 +6312,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       });
     }
 
-    function captureInsertSpan() {
+    function beginVoiceInsertSession() {
       const val = String(inputEl.value || "");
       const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
       const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
       const start = (hasSel && isQueueVisible) ? inputEl.selectionStart : val.length;
       const end = (hasSel && isQueueVisible) ? inputEl.selectionEnd : val.length;
-      voiceSpan = {
-        prefix: val.slice(0, start),
-        suffix: val.slice(end),
-        committedText: "",
-        activeText: "",
-      };
+      return voiceCtrl.beginSession({
+        currentValue: val,
+        selectionStart: start,
+        selectionEnd: end,
+      });
     }
 
-    function isLikelyVoiceSegmentReset(prevRaw, nextRaw) {
-      const prev = String(prevRaw || "").trim();
-      const next = String(nextRaw || "").trim();
-      if (prev.length < 4 || !next) return false;
-      if (next.startsWith(prev) || prev.startsWith(next)) return false;
-      let common = 0;
-      const lim = Math.min(prev.length, next.length);
-      while (common < lim && prev[common] === next[common]) common += 1;
-      if (next.length < prev.length * 0.55) return true;
-      if (next.length >= 2 && common < 2 && !prev.includes(next)) return true;
-      return false;
-    }
-
-    function applyRecognizedText(text, { isFinal = false, keepAlive = false } = {}) {
-      if (!voiceSpan) captureInsertSpan();
-      const nextText = String(text || "");
-      if (isFinal && !nextText && !voiceSpan.activeText) {
-        if (!keepAlive) voiceSpan = null;
-        return;
-      }
-      if (isFinal) {
-        const segment = nextText || voiceSpan.activeText;
-        if (segment) {
-          voiceSpan.committedText = (voiceSpan.committedText || "") + segment;
-        }
-        voiceSpan.activeText = "";
-      } else {
-        // Defense in depth: if recognizer resets partial text after a pause without emitting final,
-        // lock previous activeText into committedText so earlier spoken text is never wiped.
-        if (voiceSpan.activeText && isLikelyVoiceSegmentReset(voiceSpan.activeText, nextText)) {
-          voiceSpan.committedText = (voiceSpan.committedText || "") + voiceSpan.activeText;
-        }
-        voiceSpan.activeText = nextText;
-      }
-      const spoken = (voiceSpan.committedText || "") + (voiceSpan.activeText || "");
-      const combined = voiceSpan.prefix + spoken + voiceSpan.suffix;
-      const caret = voiceSpan.prefix.length + spoken.length;
+    function applyVoiceComposerOutput(out) {
+      if (!out || !out.applied) return;
+      const combined = String(out.value || "");
+      const caret = Math.max(0, Math.min(combined.length, Number(out.caret) || 0));
       const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
       isApplyingVoiceText = true;
       try {
@@ -6047,24 +6344,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       } finally {
         isApplyingVoiceText = false;
       }
-      if (isFinal && !keepAlive) {
-        voiceSpan = null;
-      }
     }
 
-    // Keep draft persisted & re-anchor voiceSpan when the user manually edits the composer
+    // Persist draft on manual edit & freeze voice anchor so subsequent partial/final events
+    // from the same utterance NEVER splice or repeat already-displayed text.
     inputEl.addEventListener("input", () => {
       const curVal = String(inputEl.value || "");
       saveQueueDraft(curVal);
-      if (!isApplyingVoiceText && voiceListening && voiceSpan) {
-        const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
-        const pos = hasSel ? inputEl.selectionEnd : curVal.length;
-        voiceSpan = {
-          prefix: curVal.slice(0, pos),
-          suffix: curVal.slice(pos),
-          committedText: "",
-          activeText: "",
-        };
+      if (!isApplyingVoiceText) {
+        voiceCtrl.onManualEdit();
       }
     });
 
@@ -6104,7 +6392,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
         hideVoiceNotice();
         voiceElapsedSec = 0;
-        captureInsertSpan();
+        const { sessionId } = beginVoiceInsertSession();
         const locale = (document.documentElement.lang || "").toLowerCase().startsWith("en") ? "en-US" : "zh-CN";
         if (mode === "mac_native") {
           window.webkit.messageHandlers.speechBridge.postMessage({
@@ -6112,31 +6400,40 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             locale,
             silenceTimeoutMs: 0,
             keepAlive: true,
+            sessionId,
           });
         } else {
           const r = await api("/api/cooperation/speech/start", {
             method: "POST",
-            body: JSON.stringify({ locale, silenceTimeoutMs: 0, keepAlive: true }),
+            body: JSON.stringify({ locale, silenceTimeoutMs: 0, keepAlive: true, sessionId }),
           });
           if (!r?.ok) {
-            voiceSpan = null;
+            voiceCtrl.resetOnError();
             showVoiceErrorBanner({ message: r?.error || "启动 Windows 本地语音识别失败" });
             return;
           }
+          voiceCtrl.onState("listening", { sessionId });
           setMicVisualState(true);
           showVoiceListeningBanner();
         }
       } catch (err) {
-        voiceSpan = null;
+        voiceCtrl.resetOnError();
         setMicVisualState(false);
+        hideVoiceListeningBar();
         showVoiceErrorBanner({ message: "启动本地语音识别失败：" + (err?.message || err) });
       } finally {
         voiceStarting = false;
       }
     }
 
-    async function stopVoiceInput({ force = false } = {}) {
-      if (!force && !voiceListening && !voiceStarting) return;
+    async function stopVoiceInput({ force = false, invalidate = false } = {}) {
+      const snap = voiceCtrl.getSnapshot();
+      if (!force && !voiceListening && !voiceStarting && snap.phase === "idle") return;
+      if (invalidate) {
+        voiceCtrl.invalidateForSend();
+      } else {
+        voiceCtrl.requestStop();
+      }
       if (hasMacNativeSpeech()) {
         window.webkit.messageHandlers.speechBridge.postMessage({ action: "stop" });
       } else if (voiceBackendMode === "win_http") {
@@ -6147,64 +6444,67 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     window.__gcStopVoiceInputIfActive = () => {
-      stopVoiceTimer();
-      stopVoiceWaveFallback();
-      if (voiceListening || voiceStarting) {
+      const inv = voiceCtrl.invalidateForSend();
+      if (voiceListening || voiceStarting || inv.shouldStopNative) {
         stopVoiceInput({ force: true });
-        voiceSpan = null;
         voiceElapsedSec = 0;
         setMicVisualState(false);
+        hideVoiceListeningBar();
         hideVoiceNotice();
+      } else {
+        hideVoiceListeningBar();
       }
     };
 
     window.__gcSpeechBridgeEvent = (evt) => {
       if (!evt || typeof evt !== "object") return;
       const t = String(evt.type || "").toLowerCase();
+      const sessionId = evt.sessionId ?? null;
+      const resultIndex = evt.resultIndex ?? null;
       if (t === "level") {
+        if (!voiceListening) return;
         voiceLastLevelAt = Date.now();
         pushVoiceWaveSample(evt.rms);
         return;
       }
       if (t === "state") {
-        if (evt.state === "listening") {
+        const res = voiceCtrl.onState(evt.state, { sessionId });
+        if (!res.accepted) return;
+        if (res.listening) {
           setMicVisualState(true);
           showVoiceListeningBanner();
         } else {
-          stopVoiceTimer();
-          stopVoiceWaveFallback();
-          voiceSpan = null;
           setMicVisualState(false);
-          if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
+          hideVoiceListeningBar();
         }
         return;
       }
       if (t === "partial") {
+        const res = voiceCtrl.onPartial(evt.text || "", { sessionId, resultIndex });
+        if (!res.applied) return;
         if (!voiceListening) {
           setMicVisualState(true);
           showVoiceListeningBanner();
         }
-        applyRecognizedText(evt.text || "", { isFinal: false, keepAlive: true });
+        applyVoiceComposerOutput(res);
         return;
       }
       if (t === "final") {
         const isKeepAliveCommit = Boolean(evt.keepAlive) || evt.reason === "segment_commit";
-        applyRecognizedText(evt.text || "", { isFinal: true, keepAlive: isKeepAliveCommit });
-        if (isKeepAliveCommit && voiceListening) {
-          return;
+        const res = voiceCtrl.onFinal(evt.text || "", { sessionId, resultIndex, keepAlive: isKeepAliveCommit });
+        if (res.applied) {
+          applyVoiceComposerOutput(res);
         }
-        stopVoiceTimer();
-        stopVoiceWaveFallback();
-        voiceSpan = null;
-        setMicVisualState(false);
-        if (noticeEl?.classList.contains("is-listening")) hideVoiceNotice();
+        if (res.ended) {
+          setMicVisualState(false);
+          hideVoiceListeningBar();
+        }
         return;
       }
       if (t === "error") {
-        stopVoiceTimer();
-        stopVoiceWaveFallback();
-        voiceSpan = null;
+        voiceCtrl.resetOnError();
         setMicVisualState(false);
+        hideVoiceListeningBar();
         showVoiceErrorBanner({
           message: evt.message || "本地语音识别失败",
           settingsPath: evt.settingsPath || "",
@@ -6218,10 +6518,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (voiceListening) stopVoiceInput();
       else startVoiceInput();
     });
-    document.getElementById("btnAddQueueSingle")?.addEventListener("click", () => {
-      if (voiceListening) window.__gcStopVoiceInputIfActive?.();
-      setTimeout(() => saveQueueDraft(inputEl.value), 50);
-    }, true);
     // Pre-probe Windows bridge availability silently so first click is instant
     if (!hasMacNativeSpeech()) {
       resolveBackendMode().catch(() => {});

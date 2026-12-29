@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { homeDir, notify, resolveBash, unsupportedError } from "./platform.js";
 import { getOAuthPersistenceStatus } from "./oauth.js";
+import { loadNetworkingPrefs } from "./networking_options.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1052,7 +1053,7 @@ export async function getTunnelStatus({
     mcp_url: savedCustomPublicUrl ? `${savedCustomPublicUrl}/mcp` : "",
   };
 
-  const runningList = [ngrok, cloudflare, tailscale, custom].filter((p) => p.running);
+  const runningList = [tailscale, custom, cloudflare, ngrok].filter((p) => p.running);
   const preferred =
     runningList.find((p) => p.provider === saved.active_provider) ||
     runningList[0] ||
@@ -1065,12 +1066,29 @@ export async function getTunnelStatus({
     // ignore
   }
 
+  const ngrokUsage = ngrok.installed || saved.active_provider === "ngrok"
+    ? await sampleNgrokLocalUsage()
+    : null;
+  const ngrokExhausted = Boolean(ngrokUsage?.quota_exhausted || saved.error_code === "ngrok_quota_exhausted");
+
   const savedProvider = typeof saved.active_provider === "string" ? saved.active_provider.trim().toLowerCase() : "";
   const userDisabled = saved.user_disabled === true;
-  const fallbackSavedProvider =
-    !preferred && !userDisabled && (savedProvider === "ngrok" || savedProvider === "cloudflare" || savedProvider === "tailscale")
-      ? savedProvider
-      : (!preferred && !userDisabled && !savedProvider && savedNgrokDomain && ngrok.installed ? "ngrok" : "");
+  let fallbackSavedProvider = "";
+  if (!preferred && !userDisabled) {
+    if (savedProvider === "ngrok" || savedProvider === "cloudflare" || savedProvider === "tailscale" || savedProvider === "custom") {
+      fallbackSavedProvider = savedProvider;
+    } else if (!savedProvider) {
+      // Never blindly default to ngrok when active_provider is unset:
+      // prefer stable zero-quota options (Tailscale / Custom) over ngrok, and skip exhausted ngrok.
+      if (tailscale.installed && (tailscale.dns_name || tailscale.public_url)) {
+        fallbackSavedProvider = "tailscale";
+      } else if (savedCustomPublicUrl) {
+        fallbackSavedProvider = "custom";
+      } else if (savedNgrokDomain && ngrok.installed && !ngrokExhausted) {
+        fallbackSavedProvider = "ngrok";
+      }
+    }
+  }
 
   const activeProvider = preferred ? preferred.provider : (fallbackSavedProvider || "off");
   const activePublicUrl = preferred?.public_url || "";
@@ -1088,9 +1106,6 @@ export async function getTunnelStatus({
     ngrokTargetsPort &&
     localMcp?.healthy,
   );
-  const ngrokUsage = ngrok.installed || activeProvider === "ngrok"
-    ? await sampleNgrokLocalUsage()
-    : null;
   const savedErrorCode = publicProbe?.ok
     ? null
     : (publicProbe?.error_code || saved.error_code || (ngrokUsage?.quota_exhausted && activeProvider === "ngrok" ? "ngrok_quota_exhausted" : null));
@@ -1853,10 +1868,148 @@ export async function switchTunnel({
 }
 
 /**
- * Auto-restore a fixed-domain public tunnel (and local :3847 OAuth MCP server) on app/server
+ * Pure helper: choose the initial provider to restore on boot when saved state has no
+ * explicit active_provider. Never defaults blindly to ngrok when Tailscale or Custom is
+ * running/available or when ngrok quota is exhausted.
+ */
+export function resolveAutoRestoreProvider({
+  saved = {},
+  prefs = {},
+  tailscaleProbe = null,
+  customPublicUrl = "",
+  ngrokDomain = "",
+  ngrokInstalled = false,
+  ngrokExhausted = false,
+} = {}) {
+  if (saved?.user_disabled === true) return "off";
+  const raw = String(saved?.active_provider || "").trim().toLowerCase();
+  if (raw === "off") return "off";
+  if (raw === "tailscale" || raw === "custom" || raw === "cloudflare" || raw === "ngrok") {
+    return raw;
+  }
+  // Unset active_provider: prefer live/configured non-quota-capped providers over ngrok
+  const tsReady = Boolean(
+    tailscaleProbe?.running ||
+    (tailscaleProbe?.installed && (tailscaleProbe?.dns_name || tailscaleProbe?.public_url)),
+  );
+  if (tsReady) return "tailscale";
+  const effectiveCustom = String(customPublicUrl || saved?.custom_public_url || prefs?.cloudflare_named_url || "").trim();
+  if (effectiveCustom) return "custom";
+  if (ngrokDomain && ngrokInstalled && !ngrokExhausted) return "ngrok";
+  return "off";
+}
+
+/**
+ * Pure helper: resolve the user's configured auto-failover target when the primary tunnel fails.
+ * Returns null unless auto_failover is enabled and a distinct, viable secondary_option is configured.
+ */
+export function resolveFailoverTarget({
+  failedProvider = "",
+  prefs = {},
+  saved = {},
+  ngrokExhausted = false,
+} = {}) {
+  if (!prefs?.auto_failover) return null;
+  const secondary = String(prefs?.secondary_option || "").trim().toLowerCase();
+  if (!secondary) return null;
+  const failed = String(failedProvider || "").trim().toLowerCase();
+
+  if (secondary === "tailscale_funnel" || secondary === "tailscale_serve") {
+    if (failed === "tailscale") return null;
+    return {
+      optionId: secondary,
+      provider: "tailscale",
+      tailscaleMode: secondary === "tailscale_serve" ? "serve" : "funnel",
+    };
+  }
+  if (secondary === "cloudflare_named") {
+    if (failed === "custom") return null;
+    const url = String(prefs?.cloudflare_named_url || saved?.custom_public_url || "").trim();
+    if (!url) return null;
+    return {
+      optionId: secondary,
+      provider: "custom",
+      customPublicUrl: url,
+    };
+  }
+  if (secondary === "cloudflare_quick") {
+    if (failed === "cloudflare") return null;
+    return {
+      optionId: secondary,
+      provider: "cloudflare",
+    };
+  }
+  if (secondary === "ngrok") {
+    if (failed === "ngrok" || ngrokExhausted) return null;
+    const dom = safeNormalizeNgrokDomain(saved?.ngrok_domain) || safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) || "";
+    if (!dom) return null;
+    return {
+      optionId: secondary,
+      provider: "ngrok",
+      ngrokDomain: dom,
+    };
+  }
+  return null;
+}
+
+async function executeConfiguredFailover({
+  failedProvider,
+  reason,
+  port,
+  saved,
+  prefs,
+  ngrokExhausted = false,
+  onUpdate = null,
+}) {
+  const target = resolveFailoverTarget({ failedProvider, prefs, saved, ngrokExhausted });
+  if (!target) return null;
+  try {
+    const snap = await switchTunnel({
+      provider: target.provider,
+      port,
+      ...(target.tailscaleMode ? { tailscaleMode: target.tailscaleMode } : {}),
+      ...(target.customPublicUrl ? { customPublicUrl: target.customPublicUrl } : {}),
+      ...(target.ngrokDomain ? { ngrokDomain: target.ngrokDomain } : {}),
+      verifyBeforeSwitch: false,
+      rollbackOnFail: false,
+      forceRestart: true,
+      waitForReady: true,
+      onUpdate,
+    });
+    onUpdate?.(snap);
+    if (process.env.MAC_MCP_DISABLE_NOTIFY !== "1") {
+      notify(
+        "公网隧道已自动切换备用通道",
+        `主通道（${failedProvider}）不可用（${reason}），已切换至 ${target.provider}${snap?.mcp_url ? `：${snap.mcp_url}` : ""}（请到智能体侧更新地址并重新授权）。`,
+      ).catch(() => {});
+    }
+    return {
+      restored: true,
+      failover: true,
+      from: failedProvider,
+      reason,
+      provider: target.provider,
+      option_id: target.optionId,
+      public_url: snap?.public_url || "",
+      mcp_url: snap?.mcp_url || "",
+    };
+  } catch (err) {
+    return {
+      restored: false,
+      failover: true,
+      from: failedProvider,
+      provider: target.provider,
+      error: err?.message || String(err),
+    };
+  }
+}
+
+/**
+ * Auto-restore the user's saved tunnel (and local :3847 OAuth MCP server) on app/server
  * boot after a Mac reboot or service restart, without interrupting an already-running tunnel.
- * Only restores fixed-domain modes (`ngrok` with `ngrok_domain`, or `custom` reverse-proxy) so
- * Gemini's saved OAuth connector URL stays stable and never needs re-authorization.
+ * Guarantees local :3847 MCP is started even if the public tunnel is exhausted or unavailable,
+ * prefers Tailscale/Custom over ngrok when no provider was explicitly saved, and executes
+ * configured auto-failover when the primary tunnel fails.
  */
 export async function restoreSavedTunnelIfNeeded({
   port = Number(process.env.MAC_MCP_PORT || 3847),
@@ -1867,39 +2020,79 @@ export async function restoreSavedTunnelIfNeeded({
     return { restored: false, skipped: true, reason: "disabled_by_env" };
   }
   const saved = loadTunnelState();
+  const prefs = loadNetworkingPrefs();
   const rawProvider = String(saved.active_provider || "").trim().toLowerCase();
   const userDisabled = saved.user_disabled === true;
   const fixedDomain =
     safeNormalizeNgrokDomain(saved.ngrok_domain) ||
     safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
     "";
+  const customPublicUrl =
+    (typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim() : "") ||
+    String(prefs.cloudflare_named_url || "").trim() ||
+    process.env.MAC_MCP_PUBLIC_URL?.trim()?.replace(/\/+$/, "") ||
+    "";
+  const usageStore = loadNgrokUsageStore();
+  const ngrokExhausted = Boolean(saved.error_code === "ngrok_quota_exhausted" || usageStore.quota_exhausted);
 
-  // Respect explicit user "off" AND explicit switches to cloudflare/tailscale;
-  // never hijack cloudflare/tailscale back to ngrok on reload!
-  const provider = userDisabled
-    ? "off"
-    : (rawProvider === "ngrok" || rawProvider === "custom" || rawProvider === "cloudflare" || rawProvider === "tailscale"
-        ? rawProvider
-        : (fixedDomain && findBinary(tunnelBinaryCandidates("ngrok")) ? "ngrok" : rawProvider));
+  // Only probe Tailscale for default selection when active_provider is genuinely unset
+  const tsProbeForDefault = (!userDisabled && !rawProvider)
+    ? await probeTailscale().catch(() => ({ installed: false, running: false }))
+    : null;
+  const provider = resolveAutoRestoreProvider({
+    saved,
+    prefs,
+    tailscaleProbe: tsProbeForDefault,
+    customPublicUrl,
+    ngrokDomain: fixedDomain,
+    ngrokInstalled: Boolean(findBinary(tunnelBinaryCandidates("ngrok"))),
+    ngrokExhausted,
+  });
+
+  // Always ensure local :3847 OAuth MCP server is running whenever remote mode is not explicitly disabled,
+  // so a failed/exhausted public tunnel NEVER takes down local MCP.
+  const ensureLocalReady = async () => {
+    if (alreadyServingMcpPort) return;
+    await ensureLocalMcpServer(port).catch(() => {});
+    const waitDeadline = Date.now() + 2500;
+    while (Date.now() < waitDeadline) {
+      if (await isLocalMcpHealthy(port)) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  };
+
+  if (provider !== "off") {
+    await ensureLocalReady();
+  }
 
   if (provider === "ngrok") {
     if (!fixedDomain) {
-      return { restored: false, skipped: true, reason: "no_fixed_ngrok_domain" };
+      const fo = await executeConfiguredFailover({
+        failedProvider: "ngrok",
+        reason: "no_fixed_ngrok_domain",
+        port,
+        saved,
+        prefs,
+        ngrokExhausted,
+        onUpdate,
+      });
+      if (fo?.restored) return fo;
+      return { restored: false, skipped: true, reason: "no_fixed_ngrok_domain", provider: "ngrok" };
     }
-    const usageStore = loadNgrokUsageStore();
-    if (saved.error_code === "ngrok_quota_exhausted" || usageStore.quota_exhausted) {
+    if (ngrokExhausted) {
+      const fo = await executeConfiguredFailover({
+        failedProvider: "ngrok",
+        reason: "ngrok_quota_exhausted",
+        port,
+        saved,
+        prefs,
+        ngrokExhausted: true,
+        onUpdate,
+      });
+      if (fo?.restored) return fo;
       return { restored: false, skipped: true, reason: "ngrok_quota_exhausted", provider: "ngrok" };
     }
     const expectedUrl = `https://${fixedDomain.toLowerCase()}`;
-    if (!alreadyServingMcpPort) {
-      await ensureLocalMcpServer(port).catch(() => {});
-      // Wait briefly for local :3847 MCP server to listen before connecting ngrok
-      const waitDeadline = Date.now() + 2500;
-      while (Date.now() < waitDeadline) {
-        if (await isLocalMcpHealthy(port)) break;
-        await new Promise((r) => setTimeout(r, 120));
-      }
-    }
     const probed = await probeNgrok();
     const targetsPort = !probed.target_addr || probed.target_addr.includes(String(port));
     if (probed.api_online && targetsPort && probed.public_url.toLowerCase() === expectedUrl) {
@@ -1929,19 +2122,41 @@ export async function restoreSavedTunnelIfNeeded({
           waitForReady: false,
           onUpdate: (nextSnap) => {
             onUpdate?.(nextSnap);
-            if (nextSnap?.last_error && retryIdx < 2 && switchSeq === seqBefore + 1) {
-              const delayMs = retryIdx === 0 ? 5000 : 15000;
-              const timer = setTimeout(() => {
-                if (switchSeq !== seqBefore + 1) return;
-                attemptStart(retryIdx + 1).catch(() => {});
-              }, delayMs);
-              timer.unref?.();
+            if (nextSnap?.last_error && switchSeq === seqBefore + 1) {
+              if (retryIdx < 2) {
+                const delayMs = retryIdx === 0 ? 5000 : 15000;
+                const timer = setTimeout(() => {
+                  if (switchSeq !== seqBefore + 1) return;
+                  attemptStart(retryIdx + 1).catch(() => {});
+                }, delayMs);
+                timer.unref?.();
+              } else {
+                executeConfiguredFailover({
+                  failedProvider: "ngrok",
+                  reason: nextSnap.last_error,
+                  port,
+                  saved: loadTunnelState(),
+                  prefs: loadNetworkingPrefs(),
+                  ngrokExhausted: Boolean(nextSnap?.tunnel_layer?.error_code === "ngrok_quota_exhausted"),
+                  onUpdate,
+                }).catch(() => {});
+              }
             }
           },
         });
         onUpdate?.(snap);
         return { restored: true, provider: "ngrok", public_url: snap.public_url, mcp_url: snap.mcp_url };
       } catch (err) {
+        const fo = await executeConfiguredFailover({
+          failedProvider: "ngrok",
+          reason: err?.message || String(err),
+          port,
+          saved,
+          prefs,
+          ngrokExhausted,
+          onUpdate,
+        });
+        if (fo?.restored) return fo;
         return { restored: false, provider: "ngrok", error: err?.message || String(err) };
       }
     };
@@ -1949,16 +2164,10 @@ export async function restoreSavedTunnelIfNeeded({
   }
 
   if (provider === "tailscale") {
-    if (!alreadyServingMcpPort) {
-      await ensureLocalMcpServer(port).catch(() => {});
-      const waitDeadline = Date.now() + 2500;
-      while (Date.now() < waitDeadline) {
-        if (await isLocalMcpHealthy(port)) break;
-        await new Promise((r) => setTimeout(r, 120));
-      }
-    }
-    const desiredMode = saved.tailscale_mode === "serve" ? "serve" : "funnel";
-    const probed = await probeTailscale().catch(() => ({ installed: false, running: false }));
+    const desiredMode = saved.tailscale_mode === "serve"
+      ? "serve"
+      : (saved.tailscale_mode === "funnel" ? "funnel" : (prefs.tailscale_mode === "serve" ? "serve" : "funnel"));
+    const probed = tsProbeForDefault || await probeTailscale().catch(() => ({ installed: false, running: false }));
     const modeMatches = desiredMode === "serve" ? Boolean(probed.serve_active) : Boolean(probed.funnel_active);
     if (probed.running && probed.public_url && modeMatches) {
       const tsProbe = desiredMode === "funnel"
@@ -1999,17 +2208,34 @@ export async function restoreSavedTunnelIfNeeded({
         onUpdate?.(snap);
         return { restored: true, provider: "tailscale", public_url: snap.public_url, mcp_url: snap.mcp_url };
       } catch (err) {
+        const fo = await executeConfiguredFailover({
+          failedProvider: "tailscale",
+          reason: err?.message || String(err),
+          port,
+          saved,
+          prefs,
+          ngrokExhausted,
+          onUpdate,
+        });
+        if (fo?.restored) return fo;
         return { restored: false, provider: "tailscale", error: err?.message || String(err) };
       }
     }
+    const fo = await executeConfiguredFailover({
+      failedProvider: "tailscale",
+      reason: "tailscale_not_installed",
+      port,
+      saved,
+      prefs,
+      ngrokExhausted,
+      onUpdate,
+    });
+    if (fo?.restored) return fo;
     return { restored: false, skipped: true, provider: "tailscale", reason: "tailscale_not_installed" };
   }
 
-  if (provider === "custom" && typeof saved.custom_public_url === "string" && saved.custom_public_url.trim()) {
-    if (!alreadyServingMcpPort) {
-      await ensureLocalMcpServer(port).catch(() => {});
-    }
-    return { restored: true, provider: "custom", public_url: saved.custom_public_url.trim() };
+  if (provider === "custom" && customPublicUrl) {
+    return { restored: true, provider: "custom", public_url: customPublicUrl };
   }
 
   return { restored: false, skipped: true, provider: provider || "off" };
@@ -2248,6 +2474,24 @@ export async function runTunnelWatchdogTick({
         error_code: "ngrok_quota_exhausted",
         updated_at: new Date(nowMs).toISOString(),
       }).catch(() => {});
+      const fo = await executeConfiguredFailover({
+        failedProvider: provider,
+        reason: NGROK_QUOTA_EXHAUSTED_MSG,
+        port,
+        saved,
+        prefs: loadNetworkingPrefs(),
+        ngrokExhausted: true,
+        onUpdate,
+      });
+      if (fo?.restored) {
+        return {
+          action: "failover",
+          from: provider,
+          provider: fo.provider,
+          reason: "ngrok_quota_exhausted",
+          state: wd,
+        };
+      }
     }
     const exhaustedSnap = buildFastStatusSnapshot({
       activeProvider: provider,
@@ -2333,12 +2577,12 @@ export async function runTunnelWatchdogTick({
     if (!alreadyServingMcpPort) {
       await ensureLocalFn(port).catch(() => {});
     }
-    if (provider === "ngrok" && fixedDomain) {
+    if ((provider === "ngrok" && fixedDomain) || provider === "tailscale") {
       const doHeal = healTunnelFn || (async () =>
         switchTunnel({
-          provider: "ngrok",
+          provider,
           port,
-          ngrokDomain: fixedDomain,
+          ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : { tailscaleMode: saved.tailscale_mode === "serve" ? "serve" : "funnel" }),
           forceRestart: true,
           waitForReady: true,
           onUpdate,
@@ -2353,6 +2597,21 @@ export async function runTunnelWatchdogTick({
     return { action: localOk ? "unhealable_custom" : "healed_local", provider, status: pub?.status ?? 0, state: wd };
   } catch (err) {
     console.error(`[tunnel-watchdog] self-heal failed: ${err?.message || err}`);
+    if (!probePublicHealthFn) {
+      const fo = await executeConfiguredFailover({
+        failedProvider: provider,
+        reason: err?.message || String(err),
+        port,
+        saved,
+        prefs: loadNetworkingPrefs(),
+        ngrokExhausted: false,
+        onUpdate,
+      });
+      if (fo?.restored) {
+        wd.consecutiveFailures = 0;
+        return { action: "failover", from: provider, provider: fo.provider, error: err?.message || String(err), state: wd };
+      }
+    }
     return { action: "heal_failed", error: err?.message || String(err), state: wd };
   } finally {
     wd.healing = false;

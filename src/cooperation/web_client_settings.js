@@ -2356,6 +2356,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     const chkPin = document.getElementById("chkNativePinOnTop");
     if (chkPin && prefs.isPinnedOnTop !== undefined) chkPin.checked = Boolean(prefs.isPinnedOnTop);
+    const chkHotKeys = document.getElementById("chkNativeGlobalHotKeys");
+    if (chkHotKeys && prefs.globalHotKeysEnabled !== undefined) chkHotKeys.checked = Boolean(prefs.globalHotKeysEnabled);
     const chkDock = document.getElementById("chkNativeShowDock");
     if (chkDock && prefs.showDockIcon !== undefined) chkDock.checked = Boolean(prefs.showDockIcon);
     const chkLogin = document.getElementById("chkNativeLaunchAtLogin");
@@ -2419,6 +2421,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   };
   bindNativeSwitch("chkNativePinOnTop", "isPinnedOnTop", "窗口始终置顶");
+  bindNativeSwitch("chkNativeGlobalHotKeys", "globalHotKeysEnabled", "全局快捷键");
   bindNativeSwitch("chkNativeShowDock", "showDockIcon", "在 Dock 中显示图标");
   bindNativeSwitch("chkNativeLaunchAtLogin", "launchAtLogin", "开机自动启动");
 
@@ -3600,19 +3603,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (item.card_kind === "ai_studio") {
         actions.push('<button class="btn xs ghost" type="button" data-ai-studio-refresh="1" title="0-Token 检测 API Key 连通性">探测</button>');
         actions.push('<button class="btn xs ghost" type="button" data-ai-studio-config="1">配置</button>');
-        if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">账单 ↗</a>');
-        if (item.usage_url) actions.push('<a class="btn xs ghost" href="' + esc(item.usage_url) + '" target="_blank" rel="noopener">用量 ↗</a>');
-      } else {
-        if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">官网 ↗</a>');
       }
-      const rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\s*/, "");
+      const badgeHref = item.card_kind === "ai_studio" ? (item.usage_url || item.url || "") : (item.url || "");
+      const badgeContent = fmtInkBadge(item.badge || "");
+      const topRightPillHtml = badgeHref
+        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" title="' + esc(item.card_kind === "ai_studio" ? "前往 AI Studio 用量与账单页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
+        : '<span class="prov-plan-pill">' + badgeContent + '</span>';
+      let rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\\s*/, "");
+      if (item.card_kind === "ai_studio" && String(item.badge || "").includes("Key 已连通")) {
+        rawPrimary = rawPrimary.replace(/\\s*·\\s*Key 已连通/, "");
+      }
       return (
         '<div class="ent-card-v2' + (isRefOnly ? ' is-reference' : '') + '"' + (item.detail ? (' title="' + esc(item.detail) + '"') : '') + '>' +
           '<div class="ent-card-head">' +
             entIconHtml(item) +
             '<span class="ent-card-title">' + esc(item.title) + '</span>' +
             '<span class="prov-head-spacer"></span>' +
-            '<span class="prov-plan-pill">' + fmtInkBadge(item.badge || "") + '</span>' +
+            topRightPillHtml +
           '</div>' +
           '<div class="ent-card-hero">' + esc(rawPrimary) + '</div>' +
           (hasPct ? ('<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + Math.max(0, Math.min(100, Number(item.pct))) + '%;background:var(--q-ok,#2563eb);"></div></div>') : '') +

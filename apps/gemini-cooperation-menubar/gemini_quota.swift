@@ -763,18 +763,14 @@ extension AppDelegate {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let restoreCooperationFocus = self.panel?.isVisible ?? false
+            let wasCoopFocused = self.isCooperationActivelyFocused()
             let prevFrontApp = NSWorkspace.shared.frontmostApplication
             let finishAndRestore: ([String: Any]) -> Void = { payload in
-                DispatchQueue.main.async { [weak self] in
-                    if restoreCooperationFocus {
-                        self?.showPanel()
-                    } else if let prev = prevFrontApp,
-                              prev.bundleIdentifier != "com.google.GeminiMacOS",
-                              prev.bundleIdentifier != Bundle.main.bundleIdentifier {
-                        prev.activate(options: [])
-                    }
-                }
+                self.restoreFocusAfterTemporarySwitch(
+                    wasCoopFocused: wasCoopFocused,
+                    previousApp: prevFrontApp,
+                    temporaryTargetBundleIds: ["com.google.GeminiMacOS"]
+                )
                 completion(payload)
             }
 
@@ -1191,9 +1187,9 @@ extension AppDelegate {
         // Record current window/focus state, read fast via AX, close overlay, and restore immediately
         let wasMuseHidden = museApp.isHidden
         let wasMuseMinimized = axBoolAttr(primaryWin, kAXMinimizedAttribute as String, defaultValue: false)
-        var wasCoopVisible = false
+        var wasCoopFocused = false
         DispatchQueue.main.sync { [weak self] in
-            wasCoopVisible = self?.panel?.isVisible ?? false
+            wasCoopFocused = self?.isCooperationActivelyFocused() ?? false
         }
 
         guard openMuseSettingsViaMenuBar(appEl) else {
@@ -1242,15 +1238,11 @@ extension AppDelegate {
         if wasMuseHidden {
             _ = museApp.hide()
         }
-        DispatchQueue.main.async { [weak self] in
-            if wasCoopVisible {
-                self?.showPanel()
-            } else if let prev = prevFrontApp,
-                      prev.bundleIdentifier != "com.meta.endo",
-                      prev.bundleIdentifier != Bundle.main.bundleIdentifier {
-                prev.activate(options: [])
-            }
-        }
+        restoreFocusAfterTemporarySwitch(
+            wasCoopFocused: wasCoopFocused,
+            previousApp: prevFrontApp,
+            temporaryTargetBundleIds: Set(["com.meta.endo", museApp.bundleIdentifier ?? ""].filter { !$0.isEmpty })
+        )
 
         if let snap = found {
             postMuseQuotaToServer(snap, accountId: accountId)
@@ -1285,7 +1277,7 @@ extension AppDelegate {
         }
     }
 
-    // MARK: - WorkBuddy (com.tencent.workbuddy.mac) C-Route Read-Only Credits Panel AX Sync
+    // MARK: - WorkBuddy (CN & Intl) C-Route Read-Only Credits Panel AX Sync
 
     private func parseWbNumber(_ raw: String) -> Double? {
         let cleaned = raw.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1302,54 +1294,126 @@ extension AppDelegate {
         return "\(parts[0])T00:00:00+08:00"
     }
 
-    func readWorkBuddyCreditsFromWindow(_ win: AXUIElement) -> [String: Any]? {
-        var texts: [String] = []
-        var stack: [(AXUIElement, Int)] = [(win, 0)]
-        var visited = 0
-        while !stack.isEmpty && visited < 4500 {
-            let (el, d) = stack.removeLast()
-            visited += 1
-            let role = axStringAttr(el, kAXRoleAttribute as String)
-            if role == (kAXStaticTextRole as String) || role == "AXHeading" {
-                let v = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
-                let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
-                let s = !v.isEmpty ? v : t
-                if !s.isEmpty && s.count <= 140 { texts.append(s) }
-            }
-            if d < 26 {
-                for k in axChildren(el).reversed() { stack.append((k, d + 1)) }
+    private func axURLString(_ el: AXUIElement) -> String {
+        AXUIElementSetMessagingTimeout(el, 0.08)
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXURLAttribute as CFString, &val) == .success,
+              let raw = val else {
+            return ""
+        }
+        if let url = raw as? URL {
+            return url.absoluteString
+        }
+        if let nsurl = raw as? NSURL, let s = nsurl.absoluteString {
+            return s
+        }
+        if let s = raw as? String {
+            return s
+        }
+        return ""
+    }
+
+    /// Penetrates Electron cross-origin iframes (OOPIF, e.g. WorkBuddy AI 5.13+ `plans-usage` embedded inside
+    /// `AXGroup(AXDescription = "credits-usage")` whose `AXChildren` is empty during top-down traversal).
+    private func probeWorkBuddyOopifWebArea(
+        appEl: AXUIElement,
+        containerFrame: CGRect,
+        isExplicitCreditsContainer: Bool,
+        visitedWebAreas: [AXUIElement]
+    ) -> AXUIElement? {
+        let samplePoints: [CGPoint] = [
+            CGPoint(x: containerFrame.minX + containerFrame.width * 0.5, y: containerFrame.minY + containerFrame.height * 0.4),
+            CGPoint(x: containerFrame.minX + containerFrame.width * 0.5, y: containerFrame.minY + containerFrame.height * 0.6),
+        ]
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
+        for pt in samplePoints {
+            var hitRef: AXUIElement?
+            let err = AXUIElementCopyElementAtPosition(appEl, Float(pt.x), Float(pt.y), &hitRef)
+            guard err == .success, let hit = hitRef else { continue }
+            var cur: AXUIElement? = hit
+            var steps = 0
+            while let node = cur, steps < 36 {
+                steps += 1
+                let role = axStringAttr(node, kAXRoleAttribute as String)
+                if role == "AXWebArea" {
+                    let url = axURLString(node).lowercased()
+                    let alreadyVisited = visitedWebAreas.contains(where: { CFEqual($0, node) })
+                    if !alreadyVisited {
+                        if url.contains("plans-usage")
+                            || url.contains("credits")
+                            || url.contains("billing")
+                            || (isExplicitCreditsContainer && !url.hasPrefix("file://"))
+                            || url.hasPrefix("http://")
+                            || url.hasPrefix("https://") {
+                            return node
+                        }
+                    }
+                    if url.hasPrefix("file://") {
+                        break
+                    }
+                }
+                var parentRef: CFTypeRef?
+                AXUIElementSetMessagingTimeout(node, 0.08)
+                if AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef) == .success,
+                   let p = parentRef {
+                    cur = (p as! AXUIElement)
+                } else {
+                    break
+                }
             }
         }
+        return nil
+    }
+
+    func parseWorkBuddyCreditsTokens(_ texts: [String]) -> [String: Any]? {
         guard !texts.isEmpty else { return nil }
 
-        var totalAvail: Double? = nil
-        var planLabel = ""
-        var resetAt = ""
-        var packages: [[String: Any]] = []
-        var planSum: Double = 0
-        var rewardSum: Double = 0
-        var addonSum: Double = 0
-        var hasPlan = false
-        var hasReward = false
-        var hasAddon = false
+        func isSectionBoundary(_ raw: String) -> Bool {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let low = t.lowercased()
+            return t == "套餐基础积分" || t == "套餐积分" || t == "基础积分" || t == "平台奖励积分" || t == "加购积分"
+                || t == "剩余可用积分" || t == "可用积分"
+                || t.contains("套餐基础") || t.contains("加购") || t.contains("加油包")
+                || t.contains("积分记录") || t.contains("消费记录") || t.contains("使用记录")
+                || low == "plan credits" || low == "base credits" || low == "reward credits" || low == "bonus credits"
+                || low.contains("usage history") || low.contains("credit history")
+        }
 
-        // Parse "已使用 8.35/500 剩余98%" style lines near a pool heading.
+        // Parse "已使用 8.35/500 剩余98%" / "已用 0 / 100 积分" / "Used 0 / 100" near a pool heading.
         func parsePoolUsage(near idx: Int) -> (used: Double?, total: Double?, pct: Double?) {
             var used: Double? = nil
             var total: Double? = nil
             var pct: Double? = nil
+            var windowParts: [String] = []
             for j in idx..<min(texts.count, idx + 8) {
                 let t = texts[j]
-                if j > idx && (t == "套餐基础积分" || t == "平台奖励积分" || t.contains("加购") || t.contains("加油包")) {
+                if j > idx && isSectionBoundary(t) {
                     break
                 }
-                if let m = t.range(of: #"已使用\s*([0-9][0-9,]*\.?[0-9]*)\s*/\s*([0-9][0-9,]*\.?[0-9]*)"#, options: .regularExpression) {
+                windowParts.append(t)
+                if used == nil,
+                   let m = t.range(of: #"(?:已使?用|used)\s*([0-9][0-9,]*\.?[0-9]*)\s*/\s*([0-9][0-9,]*\.?[0-9]*)"#, options: [.regularExpression, .caseInsensitive]) {
                     let seg = String(t[m])
                     let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." && $0 != "," }).compactMap { parseWbNumber(String($0)) }
                     if nums.count >= 2 { used = nums[0]; total = nums[1] }
                 }
-                if let m = t.range(of: #"剩余\s*([0-9]+\.?[0-9]*)\s*%"#, options: .regularExpression) {
+                if pct == nil,
+                   let m = t.range(of: #"(?:剩余|remaining)\s*([0-9]+\.?[0-9]*)\s*%"#, options: [.regularExpression, .caseInsensitive]) {
                     let seg = String(t[m])
+                    let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double(String($0)) }
+                    if let v = nums.first { pct = v }
+                }
+            }
+            if used == nil && windowParts.count > 1 {
+                let joined = windowParts.joined(separator: " ")
+                if let m = joined.range(of: #"(?:已使?用|used)\s*([0-9][0-9,]*\.?[0-9]*)\s*/\s*([0-9][0-9,]*\.?[0-9]*)"#, options: [.regularExpression, .caseInsensitive]) {
+                    let seg = String(joined[m])
+                    let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." && $0 != "," }).compactMap { parseWbNumber(String($0)) }
+                    if nums.count >= 2 { used = nums[0]; total = nums[1] }
+                }
+                if pct == nil,
+                   let m = joined.range(of: #"(?:剩余|remaining)\s*([0-9]+\.?[0-9]*)\s*%"#, options: [.regularExpression, .caseInsensitive]) {
+                    let seg = String(joined[m])
                     let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double(String($0)) }
                     if let v = nums.first { pct = v }
                 }
@@ -1358,79 +1422,276 @@ extension AppDelegate {
         }
 
         func parsePoolDate(near idx: Int, keywords: [String]) -> String {
-            for j in (idx + 1)..<min(texts.count, idx + 7) {
+            for j in (idx + 1)..<min(texts.count, idx + 8) {
                 let t = texts[j]
-                if t == "套餐基础积分" || t == "平台奖励积分" || t.contains("加购") || t.contains("加油包") { break }
+                if isSectionBoundary(t) { break }
                 if keywords.contains(where: { t.lowercased().contains($0) }) {
                     let iso = parseWbDateIso(t)
                     if !iso.isEmpty { return iso }
+                    if j + 1 < texts.count {
+                        let nextIso = parseWbDateIso(texts[j + 1])
+                        if !nextIso.isEmpty { return nextIso }
+                    }
                 }
             }
             return ""
         }
 
+        func extractRemainingInline(_ t: String) -> Double? {
+            if let m = t.range(of: #"(?:剩余|remaining)\s*[:：]?\s*([0-9][0-9,]*\.?[0-9]*)(?!\s*%)"#, options: [.regularExpression, .caseInsensitive]) {
+                let seg = String(t[m])
+                let nums = seg.split(whereSeparator: { !$0.isNumber && $0 != "." && $0 != "," }).compactMap { parseWbNumber(String($0)) }
+                if let v = nums.first { return v }
+            }
+            return nil
+        }
+
+        func parseRewardSubPackages(from idx: Int, consumed: inout Set<Int>) -> [[String: Any]] {
+            var subs: [[String: Any]] = []
+            var lastTitle = ""
+            var pendingDate = ""
+            var j = idx + 1
+            let limit = min(texts.count, idx + 36)
+            while j < limit {
+                let t = texts[j]
+                let low = t.lowercased()
+                if isSectionBoundary(t) && t != "平台奖励积分" {
+                    break
+                }
+                if let inlineRem = extractRemainingInline(t) {
+                    var dt = parseWbDateIso(t)
+                    if dt.isEmpty { dt = pendingDate }
+                    if dt.isEmpty {
+                        for k in (j + 1)..<min(limit, j + 4) {
+                            if isSectionBoundary(texts[k]) { break }
+                            let cand = parseWbDateIso(texts[k])
+                            if !cand.isEmpty { dt = cand; break }
+                        }
+                    }
+                    subs.append([
+                        "name": lastTitle.isEmpty ? "平台奖励积分" : lastTitle,
+                        "remaining": inlineRem,
+                        "expiresAt": dt,
+                        "pool": "reward",
+                    ])
+                    lastTitle = ""
+                    pendingDate = ""
+                    j += 1
+                    continue
+                }
+                if (t == "剩余" || low == "remaining") && j + 1 < limit, let nextRem = parseWbNumber(texts[j + 1]) {
+                    consumed.insert(j + 1)
+                    var dt = pendingDate
+                    if dt.isEmpty {
+                        for k in (j + 2)..<min(limit, j + 5) {
+                            if isSectionBoundary(texts[k]) { break }
+                            let cand = parseWbDateIso(texts[k])
+                            if !cand.isEmpty { dt = cand; break }
+                        }
+                    }
+                    subs.append([
+                        "name": lastTitle.isEmpty ? "平台奖励积分" : lastTitle,
+                        "remaining": nextRem,
+                        "expiresAt": dt,
+                        "pool": "reward",
+                    ])
+                    lastTitle = ""
+                    pendingDate = ""
+                    j += 2
+                    continue
+                }
+                let iso = parseWbDateIso(t)
+                if !iso.isEmpty {
+                    pendingDate = iso
+                } else if parseWbNumber(t) == nil && t.count >= 2 && t.count <= 32
+                    && t != "积分" && low != "credits" && t != "到期" && low != "expires"
+                    && !t.contains("已用") && !t.contains("已使用") {
+                    lastTitle = t
+                    pendingDate = ""
+                }
+                j += 1
+            }
+            return subs
+        }
+
+        var totalAvail: Double? = nil
+        var planLabel = ""
+        var accountName = ""
+        var resetAt = ""
+        var summaryPlan: Double? = nil
+        var summaryAddon: Double? = nil
+        var summaryReward: Double? = nil
+        var detailPlanPkg: [String: Any]? = nil
+        var detailAddonPkgs: [[String: Any]] = []
+        var detailRewardPkgs: [[String: Any]] = []
+        var consumedNumberIndices = Set<Int>()
+
+        let planBadges: Set<String> = [
+            "体验版", "个人版", "免费版", "标准版", "专业版", "企业版",
+            "pro", "free", "standard", "plus", "team", "enterprise", "trial",
+        ]
+
         for (idx, txt) in texts.enumerated() {
-            if planLabel.isEmpty && (txt == "体验版" || txt == "个人版" || txt == "免费版" || txt == "标准版" || txt == "专业版" || txt == "企业版" || txt == "Pro" || txt == "Free" || txt == "Standard") {
+            let low = txt.lowercased()
+            if accountName.isEmpty && txt.contains("@") && txt.count <= 64,
+               txt.range(of: #"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"#, options: .regularExpression) != nil {
+                accountName = txt
+            }
+            if planLabel.isEmpty && (planBadges.contains(txt) || planBadges.contains(low)) {
                 planLabel = txt
             }
-            if totalAvail == nil && (txt == "可用积分" || txt.lowercased() == "available credits") {
-                if idx > 0, let prev = parseWbNumber(texts[idx - 1]) {
+            if totalAvail == nil && (txt == "可用积分" || txt == "剩余可用积分" || txt.contains("剩余可用积分")
+                || low == "available credits" || low == "remaining available credits" || low == "remaining credits") {
+                if let m = txt.range(of: #"([0-9][0-9,]*\.?[0-9]*)"#, options: .regularExpression),
+                   let inlineNum = parseWbNumber(String(txt[m])) {
+                    totalAvail = inlineNum
+                } else if idx > 0 && !consumedNumberIndices.contains(idx - 1), let prev = parseWbNumber(texts[idx - 1]) {
                     totalAvail = prev
                 } else if idx + 1 < texts.count, let next = parseWbNumber(texts[idx + 1]) {
                     totalAvail = next
                 }
             }
-            if txt == "套餐基础积分" || txt.contains("套餐基础") || txt.lowercased().contains("plan credit") || txt.lowercased().contains("base credit") {
+
+            let isPlanHeading = txt == "套餐积分" || txt == "套餐基础积分" || txt == "基础积分"
+                || txt.contains("套餐基础")
+                || low == "plan credits" || low == "base credits"
+                || low.contains("plan credit") || low.contains("base credit")
+            let isRewardHeading = txt == "平台奖励积分" || txt.contains("奖励积分") || txt.contains("赠送积分")
+                || low.contains("bonus credit") || low.contains("reward credit")
+            let isAddonHeading = txt == "加购积分" || txt.contains("加购") || txt.contains("加油包")
+                || low.contains("add-on") || low.contains("addon")
+
+            if isPlanHeading {
+                let nextNum = (idx + 1 < texts.count) ? parseWbNumber(texts[idx + 1]) : nil
                 let usage = parsePoolUsage(near: idx)
-                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
-                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
-                if let rem = remOpt {
-                    let dt = parsePoolDate(near: idx, keywords: ["下次刷新", "刷新", "reset", "refresh"])
-                    if !dt.isEmpty && resetAt.isEmpty { resetAt = dt }
+                let dt = parsePoolDate(near: idx, keywords: ["下次重置", "重置时间", "重置", "下次刷新", "刷新", "reset", "refresh"])
+                if !dt.isEmpty && resetAt.isEmpty { resetAt = dt }
+                let hasDetailInfo = (usage.total != nil || usage.used != nil || usage.pct != nil || !dt.isEmpty)
+                if let num = nextNum, !hasDetailInfo {
+                    if summaryPlan == nil {
+                        summaryPlan = num
+                        consumedNumberIndices.insert(idx + 1)
+                    }
+                } else if let rem = nextNum ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil) {
+                    if nextNum != nil { consumedNumberIndices.insert(idx + 1) }
                     var pkg: [String: Any] = ["name": "套餐基础积分", "remaining": rem, "expiresAt": dt, "pool": "plan"]
                     if let t = usage.total { pkg["total"] = t }
                     if let u = usage.used { pkg["used"] = u }
                     if let pc = usage.pct { pkg["remainingPct"] = pc }
-                    packages.append(pkg)
-                    planSum += rem
-                    hasPlan = true
+                    if detailPlanPkg == nil || (pkg["total"] != nil && detailPlanPkg?["total"] == nil) {
+                        detailPlanPkg = pkg
+                    }
                 }
-            } else if txt == "平台奖励积分" || txt.contains("奖励积分") || txt.contains("赠送积分") || txt.lowercased().contains("bonus credit") || txt.lowercased().contains("reward credit") {
+            } else if isRewardHeading {
+                let nextNum = (idx + 1 < texts.count) ? parseWbNumber(texts[idx + 1]) : nil
                 let usage = parsePoolUsage(near: idx)
-                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
-                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
-                if let rem = remOpt {
-                    let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                let hasDetailInfo = (usage.total != nil || usage.used != nil || usage.pct != nil || !dt.isEmpty)
+                if let num = nextNum, !hasDetailInfo {
+                    if summaryReward == nil {
+                        summaryReward = num
+                        consumedNumberIndices.insert(idx + 1)
+                    }
+                } else if let rem = nextNum ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil) {
+                    if nextNum != nil { consumedNumberIndices.insert(idx + 1) }
                     var pkg: [String: Any] = ["name": "平台奖励积分", "remaining": rem, "expiresAt": dt, "pool": "reward"]
                     if let t = usage.total { pkg["total"] = t }
                     if let u = usage.used { pkg["used"] = u }
                     if let pc = usage.pct { pkg["remainingPct"] = pc }
-                    packages.append(pkg)
-                    rewardSum += rem
-                    hasReward = true
+                    detailRewardPkgs.append(pkg)
+                } else if detailRewardPkgs.isEmpty {
+                    let subs = parseRewardSubPackages(from: idx, consumed: &consumedNumberIndices)
+                    if !subs.isEmpty {
+                        detailRewardPkgs = subs
+                    }
                 }
-            } else if txt.contains("加购") || txt.contains("加油包") || txt.lowercased().contains("add-on") {
+            } else if isAddonHeading {
+                let nextNum = (idx + 1 < texts.count) ? parseWbNumber(texts[idx + 1]) : nil
                 let usage = parsePoolUsage(near: idx)
-                let remOpt: Double? = (idx + 1 < texts.count ? parseWbNumber(texts[idx + 1]) : nil)
-                    ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil)
-                if let rem = remOpt {
-                    let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                let dt = parsePoolDate(near: idx, keywords: ["到期", "expire"])
+                let hasDetailInfo = (usage.total != nil || usage.used != nil || usage.pct != nil || !dt.isEmpty)
+                if let num = nextNum, !hasDetailInfo {
+                    if summaryAddon == nil {
+                        summaryAddon = num
+                        consumedNumberIndices.insert(idx + 1)
+                    }
+                } else if let rem = nextNum ?? ((usage.total != nil && usage.used != nil) ? max(0, (usage.total ?? 0) - (usage.used ?? 0)) : nil) {
+                    if nextNum != nil { consumedNumberIndices.insert(idx + 1) }
                     var pkg: [String: Any] = ["name": "加购积分", "remaining": rem, "expiresAt": dt, "pool": "addon"]
                     if let t = usage.total { pkg["total"] = t }
                     if let u = usage.used { pkg["used"] = u }
                     if let pc = usage.pct { pkg["remainingPct"] = pc }
-                    packages.append(pkg)
-                    addonSum += rem
-                    hasAddon = true
+                    detailAddonPkgs.append(pkg)
                 }
             }
         }
 
+        var packages: [[String: Any]] = []
+        var planSum: Double = 0
+        var rewardSum: Double = 0
+        var addonSum: Double = 0
+        var hasPlan = false
+        var hasReward = false
+        var hasAddon = false
+
+        if let dp = detailPlanPkg {
+            let dpRem = (dp["remaining"] as? Double) ?? 0
+            planSum = dpRem
+            hasPlan = true
+            packages.append(dp)
+        } else if let sp = summaryPlan {
+            planSum = sp
+            hasPlan = true
+            packages.append(["name": "套餐基础积分", "remaining": sp, "expiresAt": resetAt, "pool": "plan"])
+        }
+
+        if !detailAddonPkgs.isEmpty {
+            addonSum = detailAddonPkgs.reduce(0.0) { $0 + (($1["remaining"] as? Double) ?? 0) }
+            hasAddon = true
+            packages.append(contentsOf: detailAddonPkgs)
+        } else if let sa = summaryAddon {
+            addonSum = sa
+            hasAddon = true
+            if sa > 0 {
+                packages.append(["name": "加购积分", "remaining": sa, "expiresAt": "", "pool": "addon"])
+            }
+        }
+
+        if !detailRewardPkgs.isEmpty {
+            let detailRewardSum = detailRewardPkgs.reduce(0.0) { $0 + (($1["remaining"] as? Double) ?? 0) }
+            if let sr = summaryReward, abs(detailRewardSum - sr) > 1.0 {
+                rewardSum = sr
+                hasReward = true
+                if sr > 0 {
+                    packages.append(["name": "平台奖励积分", "remaining": sr, "expiresAt": "", "pool": "reward"])
+                }
+            } else {
+                rewardSum = detailRewardSum
+                hasReward = true
+                packages.append(contentsOf: detailRewardPkgs)
+            }
+        } else if let sr = summaryReward {
+            rewardSum = sr
+            hasReward = true
+            if sr > 0 {
+                packages.append(["name": "平台奖励积分", "remaining": sr, "expiresAt": "", "pool": "reward"])
+            }
+        }
+
         let hasAnyPool = hasPlan || hasReward || hasAddon
-        let poolRemainingSum = (planSum + rewardSum + addonSum)
+        let poolRemainingSum = ((planSum + rewardSum + addonSum) * 100).rounded() / 100
         let remaining: Double
         if hasAnyPool {
-            remaining = (poolRemainingSum * 100).rounded() / 100
+            remaining = poolRemainingSum
+            // Cross-validate non-adjacent total token (e.g. Intl BFS order where `375` sits deep in tree far from `剩余可用积分`)
+            if totalAvail == nil {
+                for (i, t) in texts.enumerated() where !consumedNumberIndices.contains(i) {
+                    if let n = parseWbNumber(t), abs(n - poolRemainingSum) <= 0.01 {
+                        totalAvail = n
+                        break
+                    }
+                }
+            }
         } else if let t = totalAvail {
             remaining = t
         } else {
@@ -1439,8 +1700,8 @@ extension AppDelegate {
 
         var breakdown: [String: Double] = [:]
         if hasPlan { breakdown["plan"] = (planSum * 100).rounded() / 100 }
-        if hasAddon && addonSum > 0 { breakdown["addon"] = (addonSum * 100).rounded() / 100 }
-        if hasReward && rewardSum > 0 { breakdown["reward"] = (rewardSum * 100).rounded() / 100 }
+        if hasAddon { breakdown["addon"] = (addonSum * 100).rounded() / 100 }
+        if hasReward { breakdown["reward"] = (rewardSum * 100).rounded() / 100 }
 
         let totalSum = packages.reduce(0.0) { acc, pk in
             acc + ((pk["total"] as? Double) ?? 0)
@@ -1457,10 +1718,88 @@ extension AppDelegate {
             "region": "cn",
             "source": "workbuddy_panel_ax",
         ]
+        if !accountName.isEmpty {
+            result["accountName"] = accountName
+        }
         if let rawTotal = totalAvail {
             result["reported_remaining"] = rawTotal
         }
         return result
+    }
+
+    func readWorkBuddyCreditsFromWindow(_ win: AXUIElement, appEl: AXUIElement? = nil) -> [String: Any]? {
+        var resolvedAppEl = appEl
+        if resolvedAppEl == nil {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(win, &pid) == .success, pid > 0 {
+                resolvedAppEl = AXUIElementCreateApplication(pid)
+            }
+        }
+        let winFrame = axFrame(win)
+        var texts: [String] = []
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var visitedWebAreas: [AXUIElement] = []
+        var probedFrames = Set<String>()
+
+        while !stack.isEmpty && visited < 6000 {
+            let (el, d) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == "AXWebArea" && !visitedWebAreas.contains(where: { CFEqual($0, el) }) {
+                visitedWebAreas.append(el)
+            }
+            if role == (kAXStaticTextRole as String) || role == "AXHeading" {
+                let v = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let s = !v.isEmpty ? v : t
+                if !s.isEmpty && s.count <= 140 {
+                    if texts.last != s || parseWbNumber(s) != nil {
+                        texts.append(s)
+                    }
+                }
+            }
+            if d < 26 {
+                let kids = axChildren(el)
+                if !kids.isEmpty {
+                    for k in kids.reversed() { stack.append((k, d + 1)) }
+                } else if let axApp = resolvedAppEl,
+                          role == (kAXGroupRole as String) || role == "AXWebArea" || role == "AXScrollArea" || role == "AXUnknown" {
+                    let desc = axStringAttr(el, kAXDescriptionAttribute as String).lowercased()
+                    let axId = axStringAttr(el, kAXIdentifierAttribute as String).lowercased()
+                    let isExplicitCreditsContainer = desc == "credits-usage"
+                        || desc.contains("credits-usage")
+                        || axId.contains("credits-usage")
+                    if isExplicitCreditsContainer || (role == (kAXGroupRole as String) && probedFrames.count < 4) {
+                        if let ef = axFrame(el), ef.width >= 120, ef.height >= 120 {
+                            let isLargeRightPane: Bool
+                            if let wf = winFrame, wf.width > 400, wf.height > 300 {
+                                isLargeRightPane = ef.width >= max(260, wf.width * 0.35)
+                                    && ef.height >= max(220, wf.height * 0.35)
+                                    && ef.midX > wf.minX + wf.width * 0.45
+                            } else {
+                                isLargeRightPane = false
+                            }
+                            if isExplicitCreditsContainer || isLargeRightPane {
+                                let frameKey = "\(Int(ef.minX / 8))_\(Int(ef.minY / 8))_\(Int(ef.width / 8))_\(Int(ef.height / 8))"
+                                if probedFrames.insert(frameKey).inserted,
+                                   let oopifWebArea = probeWorkBuddyOopifWebArea(
+                                       appEl: axApp,
+                                       containerFrame: ef,
+                                       isExplicitCreditsContainer: isExplicitCreditsContainer,
+                                       visitedWebAreas: visitedWebAreas
+                                   ) {
+                                    visitedWebAreas.append(oopifWebArea)
+                                    // Reset depth to 0 so the penetrated OOPIF AXWebArea gets full traversal depth
+                                    stack.append((oopifWebArea, 0))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return parseWorkBuddyCreditsTokens(texts)
     }
 
     @discardableResult
@@ -1490,35 +1829,49 @@ extension AppDelegate {
 
     @discardableResult
     func clickWorkBuddyCreditsNavTab(_ win: AXUIElement) -> Bool {
-        // Strictly read-only navigation tab ("套餐和积分" / "套餐与积分") — NEVER click purchase/redeem/check-in buttons.
+        // Strictly read-only navigation tab ("套餐与积分" / "套餐和积分" / "Plan & Credits") — NEVER click purchase/redeem/check-in buttons.
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
         while !stack.isEmpty && visited < 1800 {
             let (el, d) = stack.removeLast()
             visited += 1
             let role = axStringAttr(el, kAXRoleAttribute as String)
-            if role == (kAXButtonRole as String) || role == "AXRadioButton" || role == "AXTab" || role == "AXStaticText" || role == "AXRow" || role == "AXGroup" {
+            if role == (kAXButtonRole as String) || role == "AXRadioButton" || role == "AXTab" || role == "AXStaticText" || role == "AXRow" || role == "AXGroup" || role == "AXLink" || role == "AXMenuItem" {
                 let title = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
                 let val = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = !title.isEmpty ? title : val
-                let low = label.lowercased()
-                let isCreditsTab = label == "套餐和积分" || label == "套餐与积分"
-                    || label.contains("套餐和积分") || label.contains("套餐与积分")
-                    || (low.contains("plan") && low.contains("credit"))
-                    || low == "credits" || low == "billing" || low == "subscription"
+                let desc = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidates = [title, val, desc].filter { !$0.isEmpty }
+                let isCreditsTab = candidates.contains { label in
+                    let low = label.lowercased()
+                    if label.contains("购买") || label.contains("升级") || label.contains("充值") || label.contains("兑换") || label.contains("签到")
+                        || low.contains("upgrade") || low.contains("purchase") || low.contains("redeem") || low.contains("buy") {
+                        return false
+                    }
+                    return label == "套餐与积分" || label == "套餐和积分"
+                        || label.contains("套餐与积分") || label.contains("套餐和积分")
+                        || low == "plan & credits" || low == "plans & credits"
+                        || (low.contains("plan") && low.contains("credit"))
+                        || low == "credits" || low == "billing" || low == "subscription"
+                }
                 if isCreditsTab {
                     AXUIElementSetMessagingTimeout(el, 0.5)
                     if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                         return true
                     }
-                    // Fallback: try pressing parent element if the label was a nested AXStaticText
-                    var parentRef: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
-                       let p = parentRef {
-                        let parentEl = p as! AXUIElement
-                        AXUIElementSetMessagingTimeout(parentEl, 0.5)
-                        if AXUIElementPerformAction(parentEl, kAXPressAction as CFString) == .success {
-                            return true
+                    // Fallback: climb up to 3 parent levels if the label was a nested AXStaticText inside a button/group
+                    var cur = el
+                    for _ in 0..<3 {
+                        var parentRef: CFTypeRef?
+                        if AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parentRef) == .success,
+                           let p = parentRef {
+                            let parentEl = p as! AXUIElement
+                            AXUIElementSetMessagingTimeout(parentEl, 0.5)
+                            if AXUIElementPerformAction(parentEl, kAXPressAction as CFString) == .success {
+                                return true
+                            }
+                            cur = parentEl
+                        } else {
+                            break
                         }
                     }
                 }
@@ -1542,6 +1895,9 @@ extension AppDelegate {
             "region": payload["region"] ?? "cn",
             "source": "workbuddy_panel_ax",
         ]
+        if let rr = payload["reported_remaining"] { body["reported_remaining"] = rr }
+        if let tot = payload["total"], !(tot is NSNull) { body["total"] = tot }
+        if let acct = payload["accountName"] as? String, !acct.isEmpty { body["accountName"] = acct }
         if !accountId.isEmpty { body["accountId"] = accountId }
         guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return }
         var req = URLRequest(url: url)
@@ -1553,16 +1909,22 @@ extension AppDelegate {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    private static let workBuddyCandidateBundleIds: [String] = [
-        "com.tencent.workbuddy.mac",
+    private static let workBuddyIntlCandidateBundleIds: [String] = [
+        "com.workbuddy.workbuddy-ai",
         "com.tencent.workbuddy.intl.mac",
         "com.tencent.workbuddy.global.mac",
         "ai.workbuddy.mac",
-        "com.workbuddy.mac",
+    ]
+
+    private static let workBuddyCnCandidateBundleIds: [String] = [
+        "com.tencent.workbuddy.mac",
         "com.tencent.workbuddy",
         "com.tencent.codebuddy.mac",
         "com.tencent.codebuddycn",
     ]
+
+    private static let workBuddyCandidateBundleIds: [String] =
+        workBuddyIntlCandidateBundleIds + ["com.workbuddy.mac"] + workBuddyCnCandidateBundleIds
 
     private func isWorkBuddyHelperProcess(_ app: NSRunningApplication) -> Bool {
         let name = (app.localizedName ?? "").lowercased()
@@ -1581,19 +1943,46 @@ extension AppDelegate {
         if combined.contains("workbuddy") { score += 50 }
         else if combined.contains("codebuddy") { score += 20 }
         if combined.contains("workbuddy code") || combined.contains("codebuddycn") { score -= 15 }
-        let looksIntl = combined.contains("intl") || combined.contains("global") || combined.contains("workbuddy.ai") || combined.contains("international")
-        let looksCn = combined.contains("cn") || combined.contains("codebuddy.cn")
+        let intlIds = Set(Self.workBuddyIntlCandidateBundleIds.map { $0.lowercased() })
+        let cnIds = Set(Self.workBuddyCnCandidateBundleIds.map { $0.lowercased() })
+        let looksIntl = intlIds.contains(bid)
+            || combined.contains("workbuddy-ai")
+            || combined.contains("workbuddy ai")
+            || combined.contains("workbuddy.ai")
+            || combined.contains("intl")
+            || combined.contains("global")
+            || combined.contains("international")
+        let looksCn = !looksIntl && (cnIds.contains(bid) || combined.contains("cn") || combined.contains("codebuddy.cn"))
         if preferredRegion == "intl" {
-            if looksIntl { score += 30 }
+            if looksIntl { score += 40 }
             else if !looksCn { score += 10 }
+            if bid == "com.workbuddy.workbuddy-ai" { score += 10 }
         } else if preferredRegion == "cn" {
-            if looksCn { score += 20 }
+            if looksCn { score += 40 }
             else if !looksIntl { score += 10 }
+            if bid == "com.tencent.workbuddy.mac" { score += 10 }
         }
         return score
     }
 
     private func findRunningWorkBuddyApp(preferredRegion: String = "") -> NSRunningApplication? {
+        let pref = preferredRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let orderedExactIds: [String]
+        if pref == "intl" {
+            orderedExactIds = Self.workBuddyIntlCandidateBundleIds
+        } else if pref == "cn" {
+            orderedExactIds = Self.workBuddyCnCandidateBundleIds
+        } else {
+            orderedExactIds = []
+        }
+        for bid in orderedExactIds {
+            let matches = NSRunningApplication.runningApplications(withBundleIdentifier: bid).filter {
+                !$0.isTerminated && !isWorkBuddyHelperProcess($0)
+            }
+            if let regular = matches.first(where: { $0.activationPolicy == .regular }) ?? matches.first {
+                return regular
+            }
+        }
         let knownSet = Set(Self.workBuddyCandidateBundleIds.map { $0.lowercased() })
         let running = NSWorkspace.shared.runningApplications.filter { app in
             if app.isTerminated || isWorkBuddyHelperProcess(app) { return false }
@@ -1614,22 +2003,26 @@ extension AppDelegate {
                 bundleId: a.bundleIdentifier ?? "",
                 name: a.localizedName ?? "",
                 path: a.bundleURL?.path ?? "",
-                preferredRegion: preferredRegion
+                preferredRegion: pref
             )
             let sb = scoreWorkBuddyCandidate(
                 bundleId: b.bundleIdentifier ?? "",
                 name: b.localizedName ?? "",
                 path: b.bundleURL?.path ?? "",
-                preferredRegion: preferredRegion
+                preferredRegion: pref
             )
             return sa < sb
         }
     }
 
     private func findInstalledWorkBuddyAppURL(preferredRegion: String = "") -> URL? {
+        let pref = preferredRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let orderedIds = pref == "intl"
+            ? (Self.workBuddyIntlCandidateBundleIds + ["com.workbuddy.mac"] + Self.workBuddyCnCandidateBundleIds)
+            : (Self.workBuddyCnCandidateBundleIds + ["com.workbuddy.mac"] + Self.workBuddyIntlCandidateBundleIds)
         var candidates: [(url: URL, bundleId: String)] = []
         var seenPaths = Set<String>()
-        for bid in Self.workBuddyCandidateBundleIds {
+        for bid in orderedIds {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
                 if seenPaths.insert(url.path).inserted {
                     candidates.append((url, bid))
@@ -1658,13 +2051,13 @@ extension AppDelegate {
                 bundleId: a.bundleId,
                 name: a.url.deletingPathExtension().lastPathComponent,
                 path: a.url.path,
-                preferredRegion: preferredRegion
+                preferredRegion: pref
             )
             let sb = scoreWorkBuddyCandidate(
                 bundleId: b.bundleId,
                 name: b.url.deletingPathExtension().lastPathComponent,
                 path: b.url.path,
-                preferredRegion: preferredRegion
+                preferredRegion: pref
             )
             return sa < sb
         }?.url
@@ -1673,8 +2066,16 @@ extension AppDelegate {
     private func inferWorkBuddyRegion(app: NSRunningApplication, preferredRegion: String) -> String {
         let pref = preferredRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if pref == "intl" || pref == "cn" { return pref }
-        let combined = "\((app.bundleIdentifier ?? "").lowercased()) \((app.localizedName ?? "").lowercased()) \((app.bundleURL?.path ?? "").lowercased())"
-        if combined.contains("intl") || combined.contains("global") || combined.contains("international") || combined.contains("workbuddy.ai") {
+        let bid = (app.bundleIdentifier ?? "").lowercased()
+        let combined = "\(bid) \((app.localizedName ?? "").lowercased()) \((app.bundleURL?.path ?? "").lowercased())"
+        let intlIds = Set(Self.workBuddyIntlCandidateBundleIds.map { $0.lowercased() })
+        if intlIds.contains(bid)
+            || combined.contains("workbuddy-ai")
+            || combined.contains("workbuddy ai")
+            || combined.contains("workbuddy.ai")
+            || combined.contains("intl")
+            || combined.contains("global")
+            || combined.contains("international") {
             return "intl"
         }
         return "cn"
@@ -1722,9 +2123,10 @@ extension AppDelegate {
 
         // Fast zero-UI path: if 套餐与积分 is already visible, read directly
         for w in wins {
-            if var direct = readWorkBuddyCreditsFromWindow(w) {
+            if var direct = readWorkBuddyCreditsFromWindow(w, appEl: appEl) {
                 direct["region"] = resolvedRegion
                 postWorkBuddyQuotaToServer(direct, accountId: accountId)
+                logPaste("syncWorkBuddyAppQuota ok remaining=\(direct["remaining"] ?? "?") plan=\(direct["plan"] ?? "") direct=true")
                 completion(direct)
                 return
             }
@@ -1738,13 +2140,13 @@ extension AppDelegate {
 
         let wasHidden = wbApp.isHidden
         let wasMinimized = wins.first.map { axBoolAttr($0, kAXMinimizedAttribute as String, defaultValue: false) } ?? false
-        var wasCoopVisible = false
+        var wasCoopFocused = false
         DispatchQueue.main.sync { [weak self] in
-            wasCoopVisible = self?.panel?.isVisible ?? false
+            wasCoopFocused = self?.isCooperationActivelyFocused() ?? false
         }
 
         _ = openWorkBuddySettingsViaMenuBar(appEl)
-        // Wait until the settings navigation tab ("套餐和积分" / "套餐与积分") appears and can be clicked across any open window.
+        // Wait until the settings navigation tab ("套餐与积分" / "套餐和积分" / "Plan & Credits") appears and can be clicked across any open window.
         var clickedTab = false
         for _ in 0..<25 {
             Thread.sleep(forTimeInterval: 0.12)
@@ -1768,7 +2170,7 @@ extension AppDelegate {
         for _ in 0..<25 {
             Thread.sleep(forTimeInterval: 0.12)
             for w in wins {
-                if let snap = readWorkBuddyCreditsFromWindow(w) {
+                if let snap = readWorkBuddyCreditsFromWindow(w, appEl: appEl) {
                     found = snap
                     break
                 }
@@ -1789,7 +2191,7 @@ extension AppDelegate {
                 }
                 Thread.sleep(forTimeInterval: 0.25)
                 for w in wins {
-                    if let snap = readWorkBuddyCreditsFromWindow(w) {
+                    if let snap = readWorkBuddyCreditsFromWindow(w, appEl: appEl) {
                         found = snap
                         break
                     }
@@ -1802,15 +2204,11 @@ extension AppDelegate {
             _ = AXUIElementSetAttributeValue(firstWin, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         }
         if wasHidden { _ = wbApp.hide() }
-        DispatchQueue.main.async { [weak self] in
-            if wasCoopVisible {
-                self?.showPanel()
-            } else if let prev = prevFrontApp,
-                      prev.processIdentifier != wbApp.processIdentifier,
-                      prev.bundleIdentifier != Bundle.main.bundleIdentifier {
-                prev.activate(options: [])
-            }
-        }
+        restoreFocusAfterTemporarySwitch(
+            wasCoopFocused: wasCoopFocused,
+            previousApp: prevFrontApp,
+            temporaryTargetBundleIds: Set([wbApp.bundleIdentifier ?? ""].filter { !$0.isEmpty })
+        )
 
         if var snap = found {
             snap["region"] = resolvedRegion

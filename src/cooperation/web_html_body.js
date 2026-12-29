@@ -176,21 +176,20 @@ export function renderCooperationBody() {
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
         <div id="queueVoiceNotice" class="queue-voice-banner" style="display:none;" role="status" aria-live="polite"></div>
         <div class="unified-composer-footer">
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div class="unified-composer-footer-left">
             <button id="btnAddQueueImages" class="btn xs" type="button" style="display:inline-flex;align-items:center;gap:4px;" title="选择或追加附件：图片直接发送；文本类文件（txt/md/json/csv/代码等，单文件 ≤512 KB）随消息附上；PDF/Office/压缩包暂不支持" aria-label="添加附件（图片 / 文件）">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
               <span>附件</span>
             </button>
             <button id="btnQueueVoice" class="btn xs voice-mic-btn" type="button" aria-pressed="false" aria-label="语音输入" title="本地语音转文字（不上传录音）· 兜底快捷键：Mac 连按两下 Fn / Windows Win+H">
               <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-              <span class="voice-rec-dot" aria-hidden="true"></span>
-              <span class="voice-rec-wave" aria-hidden="true"><i></i><i></i><i></i></span>
               <span id="btnQueueVoiceLabel" class="voice-mic-lbl">语音</span>
             </button>
+            <div id="queueVoiceInlineBar" class="queue-voice-inline-pill" style="display:none;" role="status" aria-live="polite"></div>
             <input id="queueImageFileInput" type="file" multiple style="display:none;" />
             <span id="queueImageCountHint" class="card-meta" style="display:none;"></span>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div class="unified-composer-footer-right">
             <div id="queueChannelSwitch" class="queue-channel-seg" role="group" aria-label="发送通道">
               <button type="button" class="queue-ch-btn active" data-queue-channel="app" title="发送到桌面端 Gemini.app"><span id="qchDotApp" class="qch-dot" aria-hidden="true"></span>Gemini.app</button>
               <button type="button" class="queue-ch-btn" data-queue-channel="web" title="通过 Chrome 扩展直接发往 gemini.google.com（不唤起 Gemini.app）"><span id="qchDotWeb" class="qch-dot" aria-hidden="true"></span>网页版</button>
@@ -657,7 +656,10 @@ flowchart LR
 <dialog id="aiStudioConfigDialog">
   <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
     <h3 style="margin:0;">Google AI Studio 用量与 Key</h3>
-    <a class="btn xs" href="https://aistudio.google.com/usage" target="_blank" rel="noopener" style="text-decoration:none;">去用量页 ↗</a>
+    <div style="display:inline-flex; align-items:center; gap:6px;">
+      <a class="btn xs" href="https://aistudio.google.com/billing" target="_blank" rel="noopener" style="text-decoration:none;">账单页 ↗</a>
+      <a class="btn xs" href="https://aistudio.google.com/usage" target="_blank" rel="noopener" style="text-decoration:none;">去用量页 ↗</a>
+    </div>
   </div>
   <form id="aiStudioConfigForm" method="dialog">
     <div id="aiStudioKeyStatusHint" class="card-meta" style="margin-bottom:10px;"></div>
@@ -741,6 +743,18 @@ flowchart LR
               <div class="settings-row-actions">
                 <label class="hig-switch" aria-label="窗口始终置顶">
                   <input id="chkNativePinOnTop" type="checkbox" />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <div class="settings-row-label">启用全局快捷键（⌘⇧G / R / E / S）</div>
+                <div class="settings-row-desc">默认关闭，避免与浏览器 ⌘⇧R 强刷、编辑器 ⌘⇧E/⌘⇧G、另存为 ⌘⇧S 等快捷键冲突导致窗口弹出。</div>
+              </div>
+              <div class="settings-row-actions">
+                <label class="hig-switch" aria-label="启用全局快捷键">
+                  <input id="chkNativeGlobalHotKeys" type="checkbox" />
                   <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
                 </label>
               </div>

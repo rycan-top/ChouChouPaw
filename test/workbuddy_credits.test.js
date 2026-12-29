@@ -178,7 +178,53 @@ try {
   assert.equal(panelExpiredRewardSnap.windows.length, 1, "expired reward pool must be hidden");
   assert.equal(panelExpiredRewardSnap.windows[0].pool, "plan");
 
-  console.log("workbuddy_credits.test.js PASS (7/7 checks)");
+  // 8. WorkBuddy Intl OOPIF panel sync payload (375 = plan 100 + addon 0 + reward 275) & Swift AX contract
+  const futureDate2 = new Date(nowMs + 14 * 86400_000).toISOString().slice(0, 10) + "T12:16:00+08:00";
+  const futureDate1 = new Date(nowMs + 2 * 86400_000).toISOString().slice(0, 10) + "T23:59:59+08:00";
+  const intlPanelSnap = await fetchQuota(
+    { id: "workbuddy-intl", name: "WorkBuddy（国际版）", region: "intl", adapter: "local_auto", baseUrl: "https://www.workbuddy.ai" },
+    {
+      id: "workbuddy-intl-main",
+      label: "rycan.top@gmail.com",
+      plan: "Free",
+      workbuddySync: {
+        remaining: 375,
+        reported_remaining: 375,
+        total: 100,
+        plan: "Free",
+        accountName: "rycan.top@gmail.com",
+        breakdown: { plan: 100, addon: 0, reward: 275 },
+        packages: [
+          { name: "套餐基础积分", pool: "plan", remaining: 100, total: 100, used: 0, expiresAt: futureDate2 },
+          { name: "官方活动发放", pool: "reward", remaining: 25, expiresAt: futureDate1 },
+          { name: "注册欢迎奖励", pool: "reward", remaining: 250, expiresAt: futureDate2 },
+        ],
+        resetAt: futureDate2,
+        region: "intl",
+      },
+    },
+  );
+  assert.equal(intlPanelSnap.source, "workbuddy_panel_ax");
+  assert.equal(intlPanelSnap.plan, "Free");
+  assert.equal(intlPanelSnap.credits.remaining, 375);
+  assert.deepEqual(intlPanelSnap.credits.breakdown, { plan: 100, addon: 0, reward: 275 });
+  assert.equal(intlPanelSnap.credits.syncAnomaly, undefined);
+  assert.equal(intlPanelSnap.windows.length, 2);
+  assert.equal(intlPanelSnap.windows[0].pool, "plan");
+  assert.equal(intlPanelSnap.windows[0].remaining, 100);
+  assert.equal(intlPanelSnap.windows[0].remainingPercent, 100);
+  assert.equal(intlPanelSnap.windows[1].pool, "reward");
+  assert.equal(intlPanelSnap.windows[1].remaining, 275);
+
+  const swiftQuotaPath = new URL("../apps/gemini-cooperation-menubar/gemini_quota.swift", import.meta.url);
+  const swiftSrc = fs.readFileSync(swiftQuotaPath, "utf8");
+  assert.ok(swiftSrc.includes('"com.workbuddy.workbuddy-ai"'), "Swift must include Intl bundle ID com.workbuddy.workbuddy-ai");
+  assert.ok(swiftSrc.includes("AXUIElementCopyElementAtPosition"), "Swift must penetrate OOPIF via AXUIElementCopyElementAtPosition");
+  assert.ok(swiftSrc.includes("credits-usage") && swiftSrc.includes("plans-usage"), "Swift must target credits-usage container and plans-usage AXWebArea");
+  assert.ok(swiftSrc.includes("套餐与积分") && swiftSrc.includes("套餐和积分") && swiftSrc.includes("plan & credits"), "Swift nav matcher must support 套餐与积分 / 套餐和积分 / Plan & Credits");
+  assert.ok(swiftSrc.includes("剩余可用积分") && swiftSrc.includes("套餐积分") && swiftSrc.includes("基础积分"), "Swift parser must support Intl credits labels");
+
+  console.log("workbuddy_credits.test.js PASS (8/8 checks)");
 } finally {
   if (prevDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDir;

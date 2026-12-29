@@ -163,6 +163,33 @@ export const DUAL_REGION_BRANDS = Object.freeze([
     }),
   }),
   Object.freeze({
+    brand: "minimax-plan",
+    name: "MiniMax M Plan",
+    category: "vendor",
+    cn: Object.freeze({
+      providerId: "minimax-plan",
+      ledger: "minimax-plan-cn",
+      region: "cn",
+      tabLabel: "国内版",
+      badgeLabel: "国内版",
+      baseUrl: "https://api.minimax.cn",
+      apiKeyUrl: "https://platform.minimaxi.com/",
+      homeUrl: "https://platform.minimaxi.com/",
+      homeLabel: "platform.minimaxi.com",
+    }),
+    intl: Object.freeze({
+      providerId: "minimax-plan-intl",
+      ledger: "minimax-plan-intl",
+      region: "intl",
+      tabLabel: "国际版",
+      badgeLabel: "国际版",
+      baseUrl: "https://api.minimax.io",
+      apiKeyUrl: "https://platform.minimax.io/",
+      homeUrl: "https://platform.minimax.io/",
+      homeLabel: "platform.minimax.io",
+    }),
+  }),
+  Object.freeze({
     brand: "siliconflow",
     name: "SiliconFlow",
     category: "relay",
@@ -299,8 +326,9 @@ export function resolveProviderRegionMeta(providerOrId) {
       region = explicitRegion;
     } else if (baseUrl) {
       if (id === "moonshot" && baseUrl.includes("moonshot.ai")) region = "intl";
-      else if (id === "minimax" && baseUrl.includes("minimax.io")) region = "intl";
-      else if (id === "zhipu" && baseUrl.includes("z.ai")) region = "intl";
+      else if (id === "kimi-code" && baseUrl.includes("kimi.ai")) region = "intl";
+      else if ((id === "minimax" || id === "minimax-plan") && baseUrl.includes("minimax.io")) region = "intl";
+      else if ((id === "zcode" || id === "zhipu") && baseUrl.includes("z.ai")) region = "intl";
       else if (id === "siliconflow" && baseUrl.includes("siliconflow.com")) region = "intl";
       else if (id === "workbuddy" && baseUrl.includes("workbuddy.ai")) region = "intl";
       else if (id === "bailian-plan" && (baseUrl.includes("dashscope-intl") || baseUrl.includes("alibabacloud"))) region = "intl";
@@ -818,7 +846,7 @@ export async function detectRegionForBrandKey(brandOrPid, rawKey, {
   const key = String(rawKey || "").trim();
   if (!key) {
     // No key yet: check local client region hint
-    if (brandDef.brand === "zhipu") {
+    if (brandDef.brand === "zcode" || brandDef.brand === "zhipu") {
       const zc = detectZCodeLocalMeta({ homeOverride });
       if (zc.installed && (zc.region === "cn" || zc.region === "intl")) {
         const slot = zc.region === "intl" ? brandDef.intl : brandDef.cn;
@@ -904,12 +932,13 @@ export async function detectRegionForBrandKey(brandOrPid, rawKey, {
       ],
     };
   }
-  if (brandDef.brand === "minimax") {
-    const pathSuffix = key.startsWith("sk-cp-") ? "/v1/token_plan/remains" : "/account/query_balance";
+  if (brandDef.brand === "minimax" || brandDef.brand === "minimax-plan") {
+    const isPlan = brandDef.brand === "minimax-plan" || key.startsWith("sk-cp-");
+    const pathSuffix = isPlan ? "/v1/token_plan/remains" : "/account/query_balance";
     const cnSt = await tryProbe(`https://api.minimax.cn${pathSuffix}`);
-    if (cnSt === 200) return { ok: true, region: "cn", providerId: "minimax", baseUrl: brandDef.cn.baseUrl };
+    if (cnSt === 200) return { ok: true, region: "cn", providerId: brandDef.cn.providerId, baseUrl: brandDef.cn.baseUrl };
     const intlSt = await tryProbe(`https://api.minimax.io${pathSuffix}`);
-    if (intlSt === 200) return { ok: true, region: "intl", providerId: "minimax-intl", baseUrl: brandDef.intl.baseUrl };
+    if (intlSt === 200) return { ok: true, region: "intl", providerId: brandDef.intl.providerId, baseUrl: brandDef.intl.baseUrl };
     return {
       ok: false,
       needsRegionChoice: true,
@@ -4339,15 +4368,18 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       note: "这家查不到额度，cooperation 不显示猜测数字。",
     };
   }
-  // B7: Bailian Plan uses official `bl` CLI (never reads ~/.bailian/config.json; pasted Key cannot query quota)
-  if (pid === "bailian-plan") {
+  // B7: Bailian Plan (CN & Alibaba Cloud INTL) uses official `bl` CLI (never reads ~/.bailian/config.json; pasted Key cannot query quota)
+  if (pid === "bailian-plan" || pid === "bailian-intl") {
+    const isBailianIntl = pid === "bailian-intl";
     const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
     if (!blBin) {
       return {
         ...base,
         source: "official",
         status: "not_installed",
-        note: "未安装阿里云百炼 CLI：请执行 npm i -g bailian-cli 并运行 bl auth login --console 后自动读取额度（套餐 API Key 无法查询额度）。",
+        note: isBailianIntl
+          ? "未安装阿里云百炼 CLI：请执行 npm i -g bailian-cli 并登录国际站（bl auth login --console）后自动读取额度（套餐 API Key 无法查询额度）。"
+          : "未安装阿里云百炼 CLI：请执行 npm i -g bailian-cli 并运行 bl auth login --console 后自动读取额度（套餐 API Key 无法查询额度）。",
       };
     }
     const runBl = typeof hooks?.execBl === "function"
@@ -4384,10 +4416,10 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (allWindows.length) {
       return finalize({
         ...base,
-        plan: base.plan || detectedPlan || "百炼套餐",
+        plan: base.plan || detectedPlan || (isBailianIntl ? "百炼国际站套餐" : "百炼套餐"),
         windows: allWindows,
         source: "official",
-        note: "阿里云百炼官方 CLI（bl usage）",
+        note: isBailianIntl ? "阿里云百炼国际站官方 CLI（bl usage）" : "阿里云百炼官方 CLI（bl usage）",
       });
     }
     if (sawAuthExpired) {
@@ -5019,12 +5051,16 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     if (codexLocal) {
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
     }
-    if (pid === "zcode" || pid === "zhipu-coding") {
+    if (pid === "zcode" || pid === "zhipu-coding" || pid === "zai") {
       const zcHomeOverride = options?.homeOverride || hooks?.homeOverride || "";
       const zcAuth = readZCodeLocalConfigAuth({ homeOverride: zcHomeOverride });
       const zcMeta = detectZCodeLocalMeta({ homeOverride: zcHomeOverride });
-      const resolvedRegion = zcAuth.region || (zcMeta.region === "intl" ? "intl" : "cn");
+      const resolvedRegion = zcAuth.found ? (zcAuth.region || "cn") : (zcMeta.region === "intl" ? "intl" : "cn");
       const resolvedLabel = zcAuth.accountLabel || (zcMeta.uidLast4 ? `ZCode ···${zcMeta.uidLast4}` : (zcAuth.loginMethod || "ZCode 本机登录"));
+      // For international `zai` ledger without an API Key, only use local ZCode session/logs
+      // when ZCode itself is logged into the international (z.ai) region; never cross-pollinate CN data.
+      const allowLocalZcode = pid !== "zai" || ((zcAuth.found || zcMeta?.installed) && resolvedRegion === "intl");
+      if (allowLocalZcode) {
       if (zcAuth.hasToken) {
         const quotaUrl = `${zcAuth.baseUrl}/api/monitor/usage/quota/limit`;
         try {
@@ -5162,6 +5198,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         windows: [],
         note: "未在 ~/.zcode/v2/config.json 读取到 ZCode 登录凭据；请去 ZCode 登录，或配置套餐 API Key。",
       });
+      }
     }
     return { ...base, source: "balance_api", status: "not_logged_in", note: "请配置官方 API Key 以查询余额或套餐窗口。" };
   }
