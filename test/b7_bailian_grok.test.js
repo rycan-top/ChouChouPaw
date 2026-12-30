@@ -16,10 +16,12 @@ const {
   parseBailianUsageOutput,
   parseBailianFreeTierOutput,
   parseBailianAuthStatusOutput,
+  probeBailianCliStatus,
   readSuperGrokLocalToken,
   parseSuperGrokQuota,
   parseXaiManagementBalance,
   fetchQuota,
+  getCachedProviderSnapshot,
   getQuotaHistory,
   setAccountSecret,
 } = await import("../src/cooperation/providers.js");
@@ -127,6 +129,49 @@ try {
   assert.equal(ftParsed.freeTier.stopOnExhaust, true);
   assert.equal(ftParsed.freeTier.models[0].model, "qwen-plus", "Active earliest-expiring model sorted first");
 
+  // 5a-2. Bailian free-tier parser: `expires` field + mixed `autoStop: false` detection
+  const expiresAndAutoStopJson = JSON.stringify({
+    items: [
+      { model: "qwen3-max", remaining: 900000, total: 1000000, expires: "2027-04-20", autoStop: true },
+      { model: "qwen3-coder", remaining: 400000, total: 1000000, expires: "2027-02-10", autoStop: false },
+      { model: "qwen3-vl", remaining: 300000, total: 1000000, expires: "2027-05-01", autoStop: false },
+    ],
+  });
+  const ftExpStop = parseBailianFreeTierOutput(expiresAndAutoStopJson, sampleNowMs);
+  assert.equal(ftExpStop.empty, false);
+  assert.equal(ftExpStop.freeTier.earliestExpiresAt, "2027-02-10T00:00:00.000Z", "Must parse `expires` field for earliestExpiresAt");
+  assert.equal(ftExpStop.freeTier.models[0].expiresAt, "2027-02-10T00:00:00.000Z", "Must populate per-model expiresAt from `expires`");
+  assert.equal(ftExpStop.freeTier.stopOnExhaust, false, "Mixed autoStop=false must NOT mark stopOnExhaust=true");
+  assert.equal(ftExpStop.freeTier.autoStopOffModels, 2, "Must count models with autoStop=false");
+
+  // 5a-3. probeBailianCliStatus: not installed -> not logged in -> logged in with Coding Plan only
+  const probeNotInst = await probeBailianCliStatus({ blBin: "" });
+  assert.equal(probeNotInst.installed, false);
+  assert.equal(probeNotInst.installCmd, "npm i -g bailian-cli");
+  const probeNotLogin = await probeBailianCliStatus({
+    blBin: "/usr/local/bin/bl",
+    execBl: async (args) => {
+      if (args[0] === "auth") return { stdout: JSON.stringify({ loggedIn: false }) };
+      return { stdout: "{}" };
+    },
+  });
+  assert.equal(probeNotLogin.installed, true);
+  assert.equal(probeNotLogin.loggedIn, false);
+  assert.equal(probeNotLogin.loginCmd, "bl auth login --oauth");
+  const probeSub = await probeBailianCliStatus({
+    blBin: "/usr/local/bin/bl",
+    execBl: async (args) => {
+      if (args[0] === "auth") return { stdout: JSON.stringify({ loggedIn: true, email: "bl_user@example.test" }) };
+      if (args[1] === "coding-plan") return { stdout: JSON.stringify({ plan: "Coding Plan", five_hour: { usedPercent: 20 } }) };
+      return { stdout: "{}" };
+    },
+  });
+  assert.equal(probeSub.installed, true);
+  assert.equal(probeSub.loggedIn, true);
+  assert.equal(probeSub.accountLabel, "bl_user@example.test");
+  assert.equal(probeSub.plans.codingPlan.subscribed, true);
+  assert.equal(probeSub.plans.tokenPlan.subscribed, false);
+
   // 5b. Account identity parsing (sanitized email & UID tail; never returns "主账号")
   assert.equal(parseBailianAuthStatusOutput(JSON.stringify({ loggedIn: true, email: "demo_user@example.test" })).accountLabel, "demo_user@example.test");
   assert.equal(parseBailianAuthStatusOutput(JSON.stringify({ loggedIn: true, uid: "100000009876" })).accountLabel, "百炼账号 ···9876");
@@ -151,7 +196,8 @@ try {
       },
     },
   );
-  assert.ok(ftCmds.includes("benefit free-tier --output json"), "Must try `bl benefit free-tier --output json` first");
+  assert.ok(ftCmds.includes("benefit free-tier --all --output json"), "Must try `bl benefit free-tier --all --output json` first for full pagination");
+  assert.ok(ftCmds.includes("benefit free-tier --output json"), "Must fall back to `bl benefit free-tier --output json` when --all fails");
   assert.ok(ftCmds.includes("usage free --output json"), "Must fall back to legacy `bl usage free --output json`");
   assert.equal(blFtSnap.keyConnected, true, "Key connectivity remains separate & intact");
   assert.equal(blFtSnap.windows.length, 0, "Free tier stays separate from plan windows");
@@ -162,6 +208,27 @@ try {
   assert.equal(blFtSnap.unifiedRecord?.source, "unofficial");
   const ftHist = getQuotaHistory("bailian-api", "bl-ft-api", 30);
   assert.ok(ftHist.length >= 1 && ftHist[ftHist.length - 1].freeTierRemaining === 1_850_000, "Free tier remaining must enter quota trend history");
+
+  // 5c-2. Cached / min_interval throttled bailian-api snapshot preserves freeTier + keyConnected without triggering failure backoff
+  const blFtCached = getCachedProviderSnapshot(
+    { id: "bailian-api", name: "阿里云百炼 按量 API", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+    { id: "bl-ft-api", label: "demo_acct@example.test", authRef: "keychain:quota:bl-ft-api", hasKey: true },
+  );
+  assert.equal(blFtCached?.freeTier?.totalRemainingTokens, 1_850_000, "Cached snapshot must preserve freeTier across page reloads");
+  assert.equal(blFtCached?.freeTierStatus, "ok", "Cached snapshot must preserve freeTierStatus=ok");
+  assert.equal(blFtCached?.keyConnected, true, "Cached bailian-api snapshot must preserve keyConnected=true");
+
+  const blFtThrottled = await fetchQuota(
+    { id: "bailian-api", name: "阿里云百炼 按量 API", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+    { id: "bl-ft-api", label: "demo_acct@example.test", authRef: "keychain:quota:bl-ft-api", hasKey: true },
+    async () => { throw new Error("throttled auto call must not hit network"); },
+    { blBin: "/usr/local/bin/bl", execBl: async () => { throw new Error("throttled auto call must not invoke CLI"); } },
+    { auto: true, force: false, reason: "startup" },
+  );
+  assert.equal(blFtThrottled.throttled, true);
+  assert.equal(blFtThrottled.throttleReason, "min_interval");
+  assert.equal(blFtThrottled.freeTier?.totalRemainingTokens, 1_850_000, "min_interval throttled snapshot must preserve freeTier");
+  assert.equal(blFtThrottled.keyConnected, true, "min_interval throttled snapshot must preserve keyConnected");
 
   // 5d. Login expired after previous good free-tier sync -> preserves last-good freeTier & updatedAt, prompts `bl auth login`, Key connectivity still intact
   const blFtExpired = await fetchQuota(
@@ -182,8 +249,22 @@ try {
   const unoffMatch = PROV_JS.match(/const PROV_UNOFFICIAL_IDS = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(unoffMatch && unoffMatch[1].includes('"bailian-api"'), "bailian-api must be in PROV_UNOFFICIAL_IDS for 2x (360s) refresh & per-account toggle");
   assert.equal(unoffMatch[1].includes('"bailian-plan"') || unoffMatch[1].includes('"bailian-intl"'), false, "Plan cards must NOT be marked unofficial");
-  assert.ok(PROV_JS.includes("按量 API · Key 连通状态") && PROV_JS.includes("展开模型明细"), "bailian-api card must render both Free Tier and Key Connectivity blocks");
+  assert.equal(PROV_JS.includes("粘贴百炼通用按量 API Key"), false, "bailian-api card body must NOT render inline API Key input");
+  assert.equal(PROV_JS.includes("按量 API · Key 连通状态"), false, "bailian-api card body must NOT render Key Connectivity prompt box");
+  assert.ok(PROV_JS.includes("展开模型明细"), "bailian-api card must still render Free Tier expandable details");
+  assert.ok(PROV_JS.includes("按量 API Key（可选）") && PROV_JS.includes("可选填：仅用于调用模型，查额度不需要"), "bailian-api edit modal must mark Key as optional and not needed for quota");
+  assert.ok(PROV_JS.includes("function provAccountHasKey("), "Key presence must come from unified provAccountHasKey helper");
+  assert.equal(PROV_JS.includes("后付费按量计费，无余额池"), false, "bailian-api alert schema must not hide measurable free-tier quota behind postpay-none note");
   assert.equal(PROV_JS.includes('provMaskHtml(lbl || pln || "主账号")'), false, "fmtAcctLabel must never fall back to placeholder 主账号");
+  assert.ok(PROV_JS.includes('snap?.throttleReason === "rate_limited"'), "Backoff warning must only render for rate_limited, never for normal min_interval cooldown");
+  assert.ok(PROV_JS.includes("recHasFt") && PROV_JS.includes("freeTier: rec.freeTier"), "provLoad unifiedRecords hydration must preserve freeTier on page reload");
+  assert.ok(PROV_JS.includes("if (maxRem <= minRem) return \"\""), "Flat free-tier trend must not render an empty grid SVG");
+  assert.ok(PROV_JS.includes("is-no-exp"), "Free-tier model list must omit trailing dash column when no model has expiry");
+  assert.ok(PROV_JS.includes("data-prov-ft-unit") && PROV_JS.includes("provRankFreeTierTopUsage") && PROV_JS.includes("data-prov-ft-input"), "Free-tier UI must support Token/% unit switch, Top-N highest-usage ranking, and custom model input/pin");
+  assert.ok(PROV_JS.includes("/api/cooperation/providers/bailian-cli-status"), "Bailian modal must probe bl CLI status on open");
+  assert.ok(PROV_JS.includes("个模型未开启用完即停（可能转按量扣费）"), "UI must warn when models have autoStop=false");
+  assert.ok(PROV_JS.includes("只验连通、查不了额度"), "Bailian Key input must state Key only verifies connectivity and cannot query quota");
+  assert.equal(PROV_JS.includes('{ pid: "bailian-token", name: "Token Plan"'), false, "Bailian vendor modal must not force users to choose between separate Coding/Token Plan rows");
 
   // 6. SuperGrok: ~/.grok/auth.json + weekly pool
   const fakeHome = path.join(tmpDir, "home");

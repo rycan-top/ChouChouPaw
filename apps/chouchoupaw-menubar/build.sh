@@ -5,7 +5,7 @@ APP_SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${APP_SRC_DIR}/../.." && pwd)"
 # Build output lives in a .noindex directory so Spotlight/Launchpad do not
 # index the repo copy and show a duplicate icon next to /Applications.
-OUT_APP="${APP_SRC_DIR}/.build.noindex/Gemini Cooperation.app"
+OUT_APP="${APP_SRC_DIR}/.build.noindex/ChouChouPaw.app"
 CONTENTS_DIR="${OUT_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 FRAMEWORKS_DIR="${CONTENTS_DIR}/Frameworks"
@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
     --arch) ARCH_REQUEST="${2:-}"; shift 2 ;;
     --version) VERSION_OVERRIDE="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "Usage: bash apps/gemini-cooperation-menubar/build.sh [--lite | --both] [--install] [--dmg] [--notarize] [--universal | --arch arm64|x86_64|universal] [--version X.Y.Z]"
+      echo "Usage: bash apps/chouchoupaw-menubar/build.sh [--lite | --both] [--install] [--dmg] [--notarize] [--universal | --arch arm64|x86_64|universal] [--version X.Y.Z]"
       echo "Env: ARCH=x86_64 | ARCHS=universal; standalone cross-arch Node via COOPERATION_NODE_BIN_ARM64 / COOPERATION_NODE_BIN_X86_64"
       exit 0
       ;;
@@ -88,10 +88,10 @@ if [[ "${DO_BOTH}" -eq 1 ]]; then
   bash "${BASH_SOURCE[0]}" "${COMMON_ARGS[@]}"
 
   DIST_DIR="${REPO_ROOT}/dist"
-  (cd "${DIST_DIR}" && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
+  (cd "${DIST_DIR}" && shasum -a 256 ChouChouPaw-*.dmg > SHA256SUMS.txt)
   echo "============================================================"
   echo "✓ 双包构建完成："
-  ls -lh "${DIST_DIR}"/Gemini-Cooperation-*.dmg
+  ls -lh "${DIST_DIR}"/ChouChouPaw-*.dmg
   echo "✓ 校验文件已更新: ${DIST_DIR}/SHA256SUMS.txt"
   exit 0
 fi
@@ -142,8 +142,8 @@ fi
 APP_VERSION="${APP_VERSION#v}"
 [[ -n "${APP_VERSION}" ]] || APP_VERSION="1.5.1"
 
-REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
-BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.gemini-cooperation-menubar}"
+REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/ChouChouPaw}"
+BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.chouchoupaw-menubar}"
 SPARKLE_FEED_URL="${COOPERATION_SPARKLE_FEED_URL:-https://github.com/${REPO_SLUG}/releases/latest/download/appcast.xml}"
 # Public EdDSA key matching GitHub Releases appcast.xml (safe to embed; CI may still override via SPARKLE_PUBLIC_ED_KEY).
 DEFAULT_SPARKLE_PUBLIC_ED_KEY="pFiNDXb7eN8+wBTnjYGZ0C9pC8BMpp9TqdtoH22qM/8="
@@ -200,9 +200,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Gemini Cooperation</string>
+  <string>ChouChouPaw</string>
   <key>CFBundleDisplayName</key>
-  <string>Gemini Cooperation</string>
+  <string>ChouChouPaw</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleIconFile</key>
@@ -214,7 +214,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <key>GCBundledBuild</key>
   <string>${BUNDLED_BUILD}</string>
   <key>CFBundleExecutable</key>
-  <string>GeminiCooperation</string>
+  <string>ChouChouPaw</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
@@ -302,15 +302,15 @@ if [[ "${#TARGET_ARCHS[@]}" -gt 1 ]]; then
     swiftc "${SWIFTC_FLAGS[@]}" -target "${arch}-apple-macosx13.0" "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_${arch}"
     SLICES+=("${ICON_TMP_DIR}/bin_${arch}")
   done
-  /usr/bin/lipo -create -output "${MACOS_DIR}/GeminiCooperation" "${SLICES[@]}"
-  echo "→ Swift 主程序架构: $(/usr/bin/lipo -archs "${MACOS_DIR}/GeminiCooperation" 2>/dev/null || echo unknown)"
+  /usr/bin/lipo -create -output "${MACOS_DIR}/ChouChouPaw" "${SLICES[@]}"
+  echo "→ Swift 主程序架构: $(/usr/bin/lipo -archs "${MACOS_DIR}/ChouChouPaw" 2>/dev/null || echo unknown)"
 elif [[ "${TARGET_ARCHS[0]}" != "${HOST_ARCH}" ]]; then
   echo "→ 正在交叉编译 ${TARGET_ARCHS[0]} 二进制（host: ${HOST_ARCH}）..."
-  swiftc "${SWIFTC_FLAGS[@]}" -target "${TARGET_ARCHS[0]}-apple-macosx13.0" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/GeminiCooperation"
+  swiftc "${SWIFTC_FLAGS[@]}" -target "${TARGET_ARCHS[0]}-apple-macosx13.0" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/ChouChouPaw"
 else
-  swiftc "${SWIFTC_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/GeminiCooperation"
+  swiftc "${SWIFTC_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/ChouChouPaw"
 fi
-chmod +x "${MACOS_DIR}/GeminiCooperation"
+chmod +x "${MACOS_DIR}/ChouChouPaw"
 
 # 4. Bundle pruned server payload (always included so even --lite is double-click ready on Node 22+)
 #    and optional embedded Node.js 22+ runtime (standalone mode)
@@ -326,7 +326,7 @@ cp "${REPO_ROOT}/package.json" "${SERVER_RES_DIR}/package.json"
 [[ -f "${REPO_ROOT}/.env.example" ]] && cp "${REPO_ROOT}/.env.example" "${SERVER_RES_DIR}/.env.example"
 SRC_EXCLUDES=(--exclude='.DS_Store')
 if [[ "${COOPERATION_BUNDLE_MERMAID:-0}" != "1" ]]; then
-  # Mermaid (3.2 MB) is lazy-loaded & cached in ~/.gemini-cooperation/vendor-cache/ on first preview.
+  # Mermaid (3.2 MB) is lazy-loaded & cached in ~/.chouchoupaw/vendor-cache/ on first preview.
   SRC_EXCLUDES+=(--exclude='cooperation/vendor/mermaid.min.js')
 fi
 rsync -a "${SRC_EXCLUDES[@]}" "${REPO_ROOT}/src/" "${SERVER_RES_DIR}/src/"
@@ -456,7 +456,7 @@ if [[ -z "${SIGN_IDENTITY}" ]]; then
   if [[ -n "${DEV_ID_FOUND}" ]]; then
     SIGN_IDENTITY="${DEV_ID_FOUND}"
   else
-    SIGN_IDENTITY="Gemini Cooperation Local Signer"
+    SIGN_IDENTITY="ChouChouPaw Local Signer"
   fi
 fi
 
@@ -559,7 +559,7 @@ build_notary_auth_args() {
 
 if [[ "${DO_NOTARIZE}" -eq 1 ]]; then
   build_notary_auth_args
-  APP_ZIP="${ICON_TMP_DIR}/GeminiCooperation-notary.zip"
+  APP_ZIP="${ICON_TMP_DIR}/ChouChouPaw-notary.zip"
   echo "→ 正在打包 .app 并提交 Apple 公证 (notarytool)..."
   /usr/bin/ditto -c -k --keepParent "${OUT_APP}" "${APP_ZIP}"
   xcrun notarytool submit "${APP_ZIP}" "${NOTARY_AUTH_ARGS[@]}" --wait
@@ -569,9 +569,9 @@ if [[ "${DO_NOTARIZE}" -eq 1 ]]; then
   echo "✓ .app 公证、装订与 Gatekeeper 校验通过"
 fi
 
-# 6. Optional: install into /Applications/Gemini Cooperation.app
+# 6. Optional: install into /Applications/ChouChouPaw.app
 if [[ "${DO_INSTALL}" -eq 1 ]]; then
-  INSTALL_DST="/Applications/Gemini Cooperation.app"
+  INSTALL_DST="/Applications/ChouChouPaw.app"
   echo "→ 正在安装到 ${INSTALL_DST} ..."
   rm -rf "${INSTALL_DST}"
   cp -R "${OUT_APP}" "${INSTALL_DST}"
@@ -589,9 +589,9 @@ if [[ "${DO_DMG}" -eq 1 ]]; then
   if [[ "${LITE_MODE}" -eq 1 ]]; then
     VARIANT_TAG="lite"
   fi
-  DMG_PATH="${DIST_DIR}/Gemini-Cooperation-${APP_VERSION}-${ARCH_TAG}-${VARIANT_TAG}.dmg"
+  DMG_PATH="${DIST_DIR}/ChouChouPaw-${APP_VERSION}-${ARCH_TAG}-${VARIANT_TAG}.dmg"
   DMG_STAGE="$(mktemp -d)"
-  cp -R "${OUT_APP}" "${DMG_STAGE}/Gemini Cooperation.app"
+  cp -R "${OUT_APP}" "${DMG_STAGE}/ChouChouPaw.app"
   ln -s /Applications "${DMG_STAGE}/Applications"
   rm -f "${DMG_PATH}"
   echo "→ 正在生成 macOS .dmg 安装镜像（${VARIANT_TAG}，ULMO/LZMA 高压缩）..."
@@ -599,7 +599,7 @@ if [[ "${DO_DMG}" -eq 1 ]]; then
   DMG_OK=0
   for attempt in 1 2 3 4 5; do
     if /usr/bin/hdiutil create  \
-      -volname "Gemini Cooperation" \
+      -volname "ChouChouPaw" \
       -srcfolder "${DMG_STAGE}" \
       -ov \
       -format ULMO \

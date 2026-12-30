@@ -658,7 +658,7 @@ export function registerShellTools(server) {
 
   server.tool(
     "read_shell_job",
-    "Read the current status, PID, elapsed time, exit code, and recent log output of a background shell job. Logs over 80 lines or 4000 chars are distilled (head + error context + tail) instead of tail-clipped, with the full log saved under ~/.gemini-cooperation/logs/ (full_log_path).",
+    "Read the current status, PID, elapsed time, exit code, and recent log output of a background shell job. Logs over 80 lines or 4000 chars are distilled (head + error context + tail) instead of tail-clipped, with the full log saved under ~/.chouchoupaw/logs/ (full_log_path).",
     {
       job_id: z.string().optional().default("latest").describe("Job ID from run_background_shell, or 'latest'"),
       tail_lines: z.number().int().min(10).max(500).optional().default(120).describe("Max tail lines to return"),

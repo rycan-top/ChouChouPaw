@@ -1,4 +1,15 @@
-import { getSetting, markIntelDayRead, updateIntelItemState } from "../db.js";
+import {
+  getIntelTabCounts,
+  getSetting,
+  markIntelDayRead,
+  updateFreebieVerification,
+  updateIntelItemState,
+  upsertIntelItems,
+} from "../db.js";
+import {
+  buildManualFreebieItem,
+  checkFreebiesLiveness,
+} from "../freebies.js";
 import {
   getSummarizerStatus,
   summarizePendingIntel,
@@ -61,17 +72,23 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
     const subGroup = String(url?.searchParams?.get("subGroup") || "").trim();
     const language = String(url?.searchParams?.get("language") || "").trim();
     const query = String(url?.searchParams?.get("q") || "").trim();
+    const channel = String(url?.searchParams?.get("channel") || "").trim();
+    const dealMode = String(url?.searchParams?.get("dealMode") || "").trim();
     const force =
       url?.searchParams?.get("force") === "1" ||
       url?.searchParams?.get("force") === "true";
 
     const extraSourcesEnabled = getSetting("news_extra_sources_enabled", "0") === "1";
+    const mixFreebiesInHot = getSetting("freebies_mix_into_hot", "0") === "1";
     const result = await getIntelFeedView({
       tab,
       onlyUnread,
       subGroup,
       language,
       query,
+      channel,
+      dealMode,
+      mixFreebiesInHot,
       force,
       includeExtraSources: extraSourcesEnabled || tab === "github" || tab === "forum",
       onSummarized: (sumRes) => {
@@ -187,6 +204,72 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
     ctx.broadcastSse?.("news_updated", {
       action: "mark_day_read",
       day_key: dayReadMatch[1],
+      tab_counts: outcome.tab_counts,
+      total_unread: effectiveTotalUnread,
+    });
+    sendJson(res, 200, { ...outcome, total_unread: effectiveTotalUnread });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/news/freebies/manual" && req.method === "POST") {
+    if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const built = buildManualFreebieItem(body);
+    if (!built.ok) {
+      sendJson(res, 400, built);
+      return true;
+    }
+    const syncRes = upsertIntelItems([built.item]);
+    const counts = getIntelTabCounts();
+    const effectiveTotalUnread = visibleUnreadCount(counts.tab_counts, counts.total_unread);
+    ctx.broadcastSse?.("news_updated", {
+      action: "freebie_manual",
+      tab_counts: counts.tab_counts,
+      total_unread: effectiveTotalUnread,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      sync: syncRes,
+      tab_counts: counts.tab_counts,
+      total_unread: effectiveTotalUnread,
+    });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/news/freebies/check-liveness" && req.method === "POST") {
+    if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const outcome = await checkFreebiesLiveness({
+      limit: Number(body?.limit || 15),
+    });
+    if (outcome.auto_hidden > 0) {
+      const counts = getIntelTabCounts();
+      ctx.broadcastSse?.("news_updated", {
+        action: "freebie_liveness",
+        tab_counts: counts.tab_counts,
+        total_unread: visibleUnreadCount(counts.tab_counts, counts.total_unread),
+      });
+    }
+    sendJson(res, 200, outcome);
+    return true;
+  }
+
+  const verifyMatch = pathname.match(/^\/api\/cooperation\/news\/items\/(\d+)\/verify$/);
+  if (verifyMatch && req.method === "POST") {
+    if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const outcome = updateFreebieVerification(Number(verifyMatch[1]), {
+      qualityTier: String(body?.quality_tier || "").trim(),
+      markDead: Boolean(body?.mark_dead),
+    });
+    if (!outcome.ok) {
+      sendJson(res, 400, outcome);
+      return true;
+    }
+    const effectiveTotalUnread = visibleUnreadCount(outcome.tab_counts, outcome.total_unread);
+    ctx.broadcastSse?.("news_updated", {
+      action: "verify",
+      id: Number(verifyMatch[1]),
       tab_counts: outcome.tab_counts,
       total_unread: effectiveTotalUnread,
     });

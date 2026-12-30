@@ -48,7 +48,7 @@ const enReport = buildFeedbackReport({
   now: new Date("2026-12-25T13:00:00Z"),
   recentEvents: [],
 });
-assert.ok(enReport.includes("## Gemini Cooperation Issue Report"));
+assert.ok(enReport.includes("## ChouChouPaw Issue Report"));
 assert.ok(enReport.includes("- Version: 1.5.15"));
 assert.ok(enReport.includes("### Issue Description"));
 assert.ok(enReport.includes("### Recent Events (Sanitized)"));

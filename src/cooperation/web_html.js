@@ -16,19 +16,28 @@ export function renderCooperationHtml(token) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Gemini Cooperation · 本地协作面板</title>
+<title>ChouChouPaw · 本地协作面板</title>
+<link rel="icon" type="image/svg+xml" href="/cooperation/hud/assets/chouchoupaw-icon.svg" />
 <script>
 (() => {
   try {
     const p = new URLSearchParams(location.search);
-    const s = p.get("style") || localStorage.getItem("gemini_cooperation_style_v1") || "song";
-    const t = p.get("theme") || localStorage.getItem("gemini_cooperation_theme_ink_v2") || "light";
-    const l = p.get("lang") || localStorage.getItem("gemini_cooperation_lang_v1") || "zh";
+    const s = p.get("style") || localStorage.getItem("chouchoupaw_style_v1") || "song";
+    const tMode = p.get("theme") || localStorage.getItem("chouchoupaw_theme_mode_v1") || localStorage.getItem("chouchoupaw_theme_ink_v2") || "light";
+    const t = tMode === "system"
+      ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : (tMode === "dark" ? "dark" : "light");
+    const l = p.get("lang") || localStorage.getItem("chouchoupaw_lang_v1") || "zh";
     const normLang = String(l).toLowerCase().startsWith("en") ? "en" : "zh";
     document.documentElement.setAttribute("data-style", s === "ink" ? "ink" : "song");
-    document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme", t);
+    document.documentElement.setAttribute("data-theme-mode", tMode === "system" ? "system" : t);
     document.documentElement.setAttribute("data-lang", normLang);
     document.documentElement.lang = normLang === "en" ? "en" : "zh-CN";
+    const accent = localStorage.getItem("chouchoupaw_accent_v1") || "default";
+    if (accent && accent !== "default") document.documentElement.setAttribute("data-accent", accent);
+    const fs = localStorage.getItem("chouchoupaw_font_scale_v1") || "100";
+    if (fs && fs !== "100") document.documentElement.style.setProperty("--ui-font-scale", String(Number(fs) / 100));
   } catch {}
 })();
 </script>
@@ -56,6 +65,8 @@ ${CLIENT_SETTINGS}
 <script src="/cooperation/hud/news.js"></script>
 <script src="/cooperation/hud/ops.js"></script>
 <script src="/cooperation/hud/hosts.js"></script>
+<script src="/cooperation/hud/mobile_connect.js"></script>
+<script src="/cooperation/hud/sidebar_settings.js"></script>
 <script src="/cooperation/hud/i18n.js"></script>
 </body>
 </html>`;

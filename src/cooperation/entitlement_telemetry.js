@@ -110,7 +110,7 @@ function readGeminiApiCliConfigKey() {
 
 function readProviderFileSecretFallback(ref) {
   try {
-    const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".gemini-cooperation");
+    const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".chouchoupaw");
     const p = path.join(dir, "provider-secrets.json");
     if (!fs.existsSync(p)) return "";
     const parsed = JSON.parse(fs.readFileSync(p, "utf8"));

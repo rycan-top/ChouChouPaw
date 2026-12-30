@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 
 const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "gc-builtin-scope-"));
-const prevDbPath = process.env.GEMINI_COOPERATION_DB_PATH;
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
+const prevDbPath = process.env.CHOUCHOUPAW_DB_PATH;
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation.db");
 
 const {
   upsertQuotaAccount,
@@ -109,7 +109,7 @@ try {
 
   console.log("PASS quota_builtin_scope_isolation.test.js");
 } finally {
-  if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
-  else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
+  if (prevDbPath === undefined) delete process.env.CHOUCHOUPAW_DB_PATH;
+  else process.env.CHOUCHOUPAW_DB_PATH = prevDbPath;
   await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 }

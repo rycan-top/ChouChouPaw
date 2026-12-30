@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  One-click Windows installer for Gemini Cooperation.
+  One-click Windows installer for ChouChouPaw.
 
 .DESCRIPTION
   1. Verifies Node.js >= 22.5 (guides winget install if missing).
@@ -28,7 +28,7 @@ function Fail($Message) {
     exit 1
 }
 
-Write-Host "=== Gemini Cooperation · Windows 一键安装 ===" -ForegroundColor Cyan
+Write-Host "=== ChouChouPaw · Windows 一键安装 ===" -ForegroundColor Cyan
 
 # 1. Node.js >= 22.5 check
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -67,19 +67,19 @@ function New-GcShortcut([string]$LnkPath, [string]$Args, [string]$Desc) {
 }
 
 $desktopDir = [Environment]::GetFolderPath("Desktop")
-$startMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Gemini Cooperation"
+$startMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "ChouChouPaw"
 $defaultArgs = if ($Mcp) { "-Mode oauth -Background" } else { "-Mode auto -Background" }
 
-New-GcShortcut (Join-Path $desktopDir "Gemini Cooperation.lnk") $defaultArgs "Gemini Cooperation 协作面板（独立应用窗口）"
-New-GcShortcut (Join-Path $startMenuDir "Gemini Cooperation.lnk") $defaultArgs "Gemini Cooperation 协作面板（独立应用窗口）"
-New-GcShortcut (Join-Path $startMenuDir "Gemini Cooperation (MCP).lnk") "-Mode oauth -Background" "Gemini Cooperation + 本地 MCP Server (:3847)"
-Write-Host "[OK] 已创建桌面与开始菜单快捷方式：Gemini Cooperation" -ForegroundColor Green
+New-GcShortcut (Join-Path $desktopDir "ChouChouPaw.lnk") $defaultArgs "ChouChouPaw 协作面板（独立应用窗口）"
+New-GcShortcut (Join-Path $startMenuDir "ChouChouPaw.lnk") $defaultArgs "ChouChouPaw 协作面板（独立应用窗口）"
+New-GcShortcut (Join-Path $startMenuDir "ChouChouPaw (MCP).lnk") "-Mode oauth -Background" "ChouChouPaw + 本地 MCP Server (:3847)"
+Write-Host "[OK] 已创建桌面与开始菜单快捷方式：ChouChouPaw" -ForegroundColor Green
 
 # 4. Optional login auto-start
 if ($AutoStart) {
     $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
     $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$startPs1`" $defaultArgs -NoBrowser"
-    Set-ItemProperty -Path $runKey -Name "GeminiCooperation" -Value $cmd
+    Set-ItemProperty -Path $runKey -Name "ChouChouPaw" -Value $cmd
     Write-Host "[OK] 已开启开机自启（后台服务模式）" -ForegroundColor Green
 }
 
@@ -87,8 +87,8 @@ if ($AutoStart) {
 $extPath = Join-Path $RepoRoot "extensions\gemini-web-bridge"
 Write-Host ""
 Write-Host "安装完成！Windows 使用说明：" -ForegroundColor Cyan
-Write-Host "  • 启动方式：双击桌面「Gemini Cooperation」快捷方式（将以独立应用窗口打开）"
-Write-Host "  • 数据目录：$env:USERPROFILE\.gemini-cooperation"
+Write-Host "  • 启动方式：双击桌面「ChouChouPaw」快捷方式（将以独立应用窗口打开）"
+Write-Host "  • 数据目录：$env:USERPROFILE\.chouchoupaw"
 Write-Host "  • Chrome / Edge 扩展目录（用于同步 Gemini 网页版额度与队列）："
 Write-Host "    $extPath" -ForegroundColor Yellow
 Write-Host "    （在 edge://extensions 或 chrome://extensions 开启开发者模式 -> 加载解压缩的扩展）"

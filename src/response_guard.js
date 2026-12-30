@@ -296,7 +296,7 @@ function isLiveDiskBudgetAllowed(now) {
 function getSessionBudgetPath() {
   return (
     process.env.MAC_MCP_BUDGET_STATE_PATH?.trim() ||
-    path.join(homeDir(), ".gemini-cooperation", "session-budget.json")
+    path.join(homeDir(), ".chouchoupaw", "session-budget.json")
   );
 }
 

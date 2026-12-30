@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-phase4-"));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chouchoupaw-phase4-"));
 const repoDir = path.join(tmpRoot, "repo");
 fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
 fs.mkdirSync(path.join(repoDir, "node_modules", "pkg"), { recursive: true });
@@ -22,13 +22,13 @@ execFileSync("git", ["-C", repoDir, "config", "user.name", "Test"]);
 execFileSync("git", ["-C", repoDir, "add", "-A"]);
 execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
 
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
-process.env.GEMINI_COOPERATION_CHECKPOINT_DIR = path.join(tmpRoot, "checkpoints");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "cooperation.db");
+process.env.CHOUCHOUPAW_CHECKPOINT_DIR = path.join(tmpRoot, "checkpoints");
 process.env.MAC_MCP_SNAPSHOT_DIR = path.join(tmpRoot, "snapshots");
 process.env.MAC_MCP_CONTROL_STATE_PATH = path.join(tmpRoot, "control.json");
 process.env.MAC_MCP_AUDIT_LOG = path.join(tmpRoot, "audit.jsonl");
 process.env.MAC_MCP_WORKSPACE_STATE_PATH = path.join(tmpRoot, "workspace.json");
-process.env.GEMINI_COOPERATION_LOG_DIR = path.join(tmpRoot, "logs");
+process.env.CHOUCHOUPAW_LOG_DIR = path.join(tmpRoot, "logs");
 
 // ---- RepoMap signature extraction ----
 const { extractSignatures, buildRepoMapFromEntries, generateRepoMap } = await import("../src/repo_map.js");
@@ -144,28 +144,32 @@ try {
   const settled = settleQueueItemClaim(task.id, "tok1", "sent");
   assert.equal(settled.verify_status, "pending");
 
+  const pendingBefore = (await reqJson("GET", "/api/cooperation/queue")).data.items
+    .filter((x) => x.session_key === "sess_p4" && x.status === "pending").length;
   const fail1 = await reqJson("POST", "/api/cooperation/verify-gate/run", {
     session_key: "sess_p4", queue_item_id: task.id,
   });
   assert.equal(fail1.status, 200, JSON.stringify(fail1.data));
   assert.equal(fail1.data.action, "retry");
   assert.equal(fail1.data.retry_count, 1);
-  assert.ok(fail1.data.retry_item?.id, "retry item enqueued server-side");
-  assert.equal(fail1.data.retry_item.retry_count, 1);
-  assert.ok(fail1.data.retry_item.content.includes("boom_marker"));
-  assert.ok(fail1.data.retry_item.sort_order < later.sort_order, "retry inserted at queue head");
-  assert.equal(getQueueItemById(task.id).status, "failed");
+  assert.equal(fail1.data.retry_item, null, "in-place self-heal must NOT enqueue a new retry item");
+  assert.ok(String(fail1.data.retry_prompt || "").includes("boom_marker"), "retry prompt includes error marker");
+  const pendingAfter = (await reqJson("GET", "/api/cooperation/queue")).data.items
+    .filter((x) => x.session_key === "sess_p4" && x.status === "pending").length;
+  assert.equal(pendingAfter, pendingBefore, "queue pending count unchanged on verify failure");
+  assert.equal(getQueueItemById(task.id).status, "sent");
   assert.equal(getQueueItemById(task.id).verify_status, "retrying");
+  assert.equal(getQueueItemById(task.id).retry_count, 1);
 
-  // retry item fails again at cap -> circuit break blocked
-  const retryId = fail1.data.retry_item.id;
-  claimQueueItemForDispatch(retryId, "tok2");
-  settleQueueItemClaim(retryId, "tok2", "sent");
+  // Client dispatches retry_prompt in-place and re-arms verify_status="pending";
+  // failing again at cap -> circuit break blocked on the same item.
+  await reqJson("PATCH", `/api/cooperation/queue/${task.id}`, { verify_status: "pending" });
   const fail2 = await reqJson("POST", "/api/cooperation/verify-gate/run", {
-    session_key: "sess_p4", queue_item_id: retryId,
+    session_key: "sess_p4", queue_item_id: task.id,
   });
   assert.equal(fail2.data.action, "blocked");
-  assert.equal(getQueueItemById(retryId).verify_status, "blocked");
+  assert.equal(getQueueItemById(task.id).verify_status, "blocked");
+  assert.equal(getQueueItemById(task.id).status, "failed");
   assert.equal(fail2.data.run.gate_status, "blocked");
 
   // passing verify marks done
@@ -230,7 +234,8 @@ try {
   claimQueueItemForDispatch(dupTask.id, "tok_dup");
   settleQueueItemClaim(dupTask.id, "tok_dup", "sent");
 
-  // Auto-triggered call when auto_verify_gate is OFF must be rejected server-side
+  // Auto-triggered call when queue_automation_enabled is OFF must be skipped server-side
+  await reqJson("POST", "/api/cooperation/settings", { queue_automation_enabled: false });
   const autoOff = await reqJson("POST", "/api/cooperation/verify-gate/run", {
     session_key: "sess_p4_dup",
     queue_item_id: dupTask.id,
@@ -239,10 +244,11 @@ try {
   assert.equal(autoOff.status, 200);
   assert.equal(autoOff.data.skipped, true);
   assert.equal(autoOff.data.reason, "auto_disabled");
+  await reqJson("POST", "/api/cooperation/settings", { queue_automation_enabled: true });
 
   const [c1, c2] = await Promise.all([
-    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id }),
-    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id }),
+    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id, auto: true }),
+    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id, auto: true }),
   ]);
   const results = [c1.data, c2.data];
   const retried = results.filter((x) => x.action === "retry");
@@ -262,7 +268,7 @@ try {
   const dupPending = (queueRes.data.items || []).filter(
     (x) => x.session_key === "sess_p4_dup" && x.status === "pending",
   );
-  assert.equal(dupPending.length, 1, `expected exactly 1 pending retry item, got ${dupPending.length}`);
+  assert.equal(dupPending.length, 0, `in-place retry must enqueue 0 pending items, got ${dupPending.length}`);
 } finally {
   server.close();
 }

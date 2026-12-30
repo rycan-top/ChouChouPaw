@@ -350,6 +350,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private static let cardInnerWidth: CGFloat = popoverWidth - horizontalPadding * 2 - 24
 
     private let basePortProvider: () -> Int
+    private let cooperationTokenProvider: () -> String
     private let onOpenApp: (_ tab: String?) -> Void
     private let onOpenSettings: () -> Void
     private let onCheckUpdates: () -> Void
@@ -467,11 +468,13 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
     init(
         basePortProvider: @escaping () -> Int,
+        cooperationTokenProvider: @escaping () -> String = { "" },
         onOpenApp: @escaping (_ tab: String?) -> Void,
         onOpenSettings: @escaping () -> Void,
         onCheckUpdates: @escaping () -> Void = {}
     ) {
         self.basePortProvider = basePortProvider
+        self.cooperationTokenProvider = cooperationTokenProvider
         self.onOpenApp = onOpenApp
         self.onOpenSettings = onOpenSettings
         self.onCheckUpdates = onCheckUpdates
@@ -537,7 +540,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         badgeDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         badgeDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
 
-        let titleLabel = NSTextField(labelWithString: "Gemini Cooperation")
+        let titleLabel = NSTextField(labelWithString: "ChouChouPaw")
         titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         titleLabel.textColor = PopoverPalette.primaryText
 
@@ -873,13 +876,40 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 let extGroup = DispatchGroup()
                 let lock = NSLock()
                 var collected: [(Int, PopoverQuotaRow)] = []
+                let unifiedList = (obj?["unifiedRecords"] as? [[String: Any]]) ?? []
+                var unifiedByKey: [String: [String: Any]] = [:]
+                for rec in unifiedList {
+                    let rp = (rec["providerId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let ra = (rec["accountId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rp.isEmpty && !ra.isEmpty {
+                        unifiedByKey["\(rp)::\(ra)"] = rec
+                    }
+                }
                 let prevRowsById: [String: PopoverQuotaRow] = Dictionary(
                     uniqueKeysWithValues: self.cachedQuotaRows.map { ($0.id, $0) }
                 )
+                let token = self.cooperationTokenProvider().trimmingCharacters(in: .whitespacesAndNewlines)
                 for (idx, p) in enabled.enumerated() {
                     let pid = p["id"] as? String ?? ""
                     let name = (p["name"] as? String ?? pid).trimmingCharacters(in: .whitespacesAndNewlines)
                     let activeAcctId = p["activeAccountId"] as? String ?? ""
+                    let unifiedRec = unifiedByKey["\(pid)::\(activeAcctId)"]
+                    let rowId = "ext:\(pid)"
+                    if token.isEmpty {
+                        let row: PopoverQuotaRow
+                        if let rec = unifiedRec {
+                            row = self.parseUnifiedRecordRow(id: rowId, name: name, record: rec)
+                        } else if let prev = prevRowsById[rowId],
+                                  (!prev.rings.isEmpty || prev.balanceText != nil) {
+                            row = prev
+                        } else {
+                            row = self.parseExternalProviderRow(id: rowId, name: name, snapshot: nil, history: [])
+                        }
+                        lock.lock()
+                        collected.append((idx, row))
+                        lock.unlock()
+                        continue
+                    }
                     let reqBody: [String: Any] = forceProbeRemoteHosts
                         ? ["providerId": pid, "accountId": activeAcctId, "force": true, "reason": "popover_refresh"]
                         : ["providerId": pid, "accountId": activeAcctId, "cachedOnly": true, "auto": true, "reason": "popover_open"]
@@ -890,12 +920,13 @@ final class MenubarStatusPopoverViewController: NSViewController {
                         body: reqBody,
                         timeout: reqTimeout
                     ) { qObj in
-                        let rowId = "ext:\(pid)"
                         let snap = qObj?["snapshot"] as? [String: Any]
                         let row: PopoverQuotaRow
-                        if snap == nil,
-                           let prev = prevRowsById[rowId],
-                           (!prev.rings.isEmpty || prev.balanceText != nil) {
+                        if snap == nil, let rec = unifiedRec {
+                            row = self.parseUnifiedRecordRow(id: rowId, name: name, record: rec)
+                        } else if snap == nil,
+                                  let prev = prevRowsById[rowId],
+                                  (!prev.rings.isEmpty || prev.balanceText != nil) {
                             row = prev
                         } else {
                             row = self.parseExternalProviderRow(
@@ -1041,6 +1072,10 @@ final class MenubarStatusPopoverViewController: NSViewController {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let token = cooperationTokenProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            req.setValue(token, forHTTPHeaderField: "X-Cooperation-Token")
+        }
         req.httpBody = bodyData
         URLSession.shared.dataTask(with: req) { data, response, error in
             guard error == nil,
@@ -1090,7 +1125,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
             comps.second = endOfDay ? 59 : 0
             return Calendar.current.date(from: comps)
         }
-        // 3) Chinese "1月1日" / "1月1号" / "12月30日 18:58"
+        // 3) Chinese "1月1日" / "1月1号" (date-only -> end of day / next 00:00) or "12月30日 18:58" (exact)
         if let rx = try? NSRegularExpression(pattern: #"(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?:\s*(\d{1,2}):(\d{2}))?"#),
            let m = rx.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
            let moR = Range(m.range(at: 1), in: s),
@@ -1100,6 +1135,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
             let cal = Calendar.current
             var comps = cal.dateComponents([.year], from: now)
             comps.month = mo; comps.day = dy
+            let hasTime = (Range(m.range(at: 3), in: s) != nil && Range(m.range(at: 4), in: s) != nil)
             if let hR = Range(m.range(at: 3), in: s), let mR = Range(m.range(at: 4), in: s) {
                 comps.hour = Int(s[hR]) ?? 0
                 comps.minute = Int(s[mR]) ?? 0
@@ -1108,9 +1144,17 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 comps.minute = endOfDay ? 59 : 0
             }
             if var dt = cal.date(from: comps) {
-                if dt.timeIntervalSince(now) < -43200 {
+                if !hasTime && !endOfDay {
+                    dt = cal.date(byAdding: .day, value: 1, to: dt) ?? dt
+                }
+                if dt.timeIntervalSince(now) < -86400 {
                     comps.year = (comps.year ?? 2026) + 1
-                    dt = cal.date(from: comps) ?? dt
+                    if var nextDt = cal.date(from: comps) {
+                        if !hasTime && !endOfDay {
+                            nextDt = cal.date(byAdding: .day, value: 1, to: nextDt) ?? nextDt
+                        }
+                        dt = nextDt
+                    }
                 }
                 return dt
             }
@@ -1150,9 +1194,34 @@ final class MenubarStatusPopoverViewController: NSViewController {
         if !rawLbl.isEmpty && (rawLbl.hasSuffix("后重置") || rawLbl.hasSuffix("后到期") || rawLbl.hasSuffix("后")) {
             return rawLbl
         }
+        let dateOnly = isDateOnlyResetSpec(resetAt: resetAt, resetLabel: rawLbl)
         let targetDate = parseResetDate(resetAt, endOfDay: isExpiry) ?? parseResetDate(rawLbl, endOfDay: isExpiry)
         guard let dt = targetDate else {
             return rawLbl
+        }
+        if dateOnly {
+            let cal = Calendar.current
+            // Date-only timestamps are synthesized as next-day 00:00 (end-of-day); step back 1s to get the actual reset calendar day
+            let resetCalDate = dt.addingTimeInterval(-1)
+            let todayStart = cal.startOfDay(for: Date())
+            let targetStart = cal.startOfDay(for: resetCalDate)
+            let dayDiff = cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 0
+            let comps = cal.dateComponents([.month, .day], from: resetCalDate)
+            let mon = comps.month ?? 1
+            let day = comps.day ?? 1
+            if dayDiff > 0 {
+                if isEnglish {
+                    let verb = isExpiry ? "expires in " : "resets in "
+                    return "\(verb)\(dayDiff)d (\(mon)/\(day))"
+                }
+                let suffix = isExpiry ? "后到期" : "后重置"
+                return "\(dayDiff)天\(suffix)（\(mon)月\(day)日）"
+            } else if dayDiff == 0 {
+                if !isExpiry, let rem = remainingPercent, rem >= 99.9 {
+                    return tr("已重置", "Reset")
+                }
+                return isExpiry ? tr("今日到期（\(mon)月\(day)日）", "Expires today (\(mon)/\(day))") : tr("今日重置", "Resets today")
+            }
         }
         let diff = dt.timeIntervalSinceNow
         if diff <= 0 {
@@ -1190,6 +1259,39 @@ final class MenubarStatusPopoverViewController: NSViewController {
         let raw = (w["expiresAt"] as? String ?? w["resetAt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let exp = parseResetDate(raw, endOfDay: true) else { return false }
         return Date() > exp
+    }
+
+    private func parseUnifiedRecordRow(id: String, name: String, record: [String: Any]) -> PopoverQuotaRow {
+        let wins = (record["windows"] as? [[String: Any]]) ?? []
+        if let balWin = wins.first(where: { ($0["kind"] as? String ?? "").lowercased() == "balance" }),
+           let amt = balWin["remaining"], !(amt is NSNull) {
+            let unit = (balWin["unit"] as? String ?? "").uppercased()
+            let sym = unit == "USD" ? "$" : (unit == "CNY" ? "¥" : (unit.isEmpty ? "" : "\(unit) "))
+            let numText: String
+            if let d = (amt as? NSNumber)?.doubleValue {
+                numText = d.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", d) : String(format: "%.2f", d)
+            } else {
+                numText = "\(amt)"
+            }
+            return PopoverQuotaRow(
+                id: id,
+                label: name,
+                detail: (balWin["label"] as? String ?? "账户余额"),
+                rings: [],
+                balanceText: "\(sym)\(numText)",
+                errorText: nil,
+                windowHistory: [],
+                balanceHistory: []
+            )
+        }
+        var synthSnap: [String: Any] = [:]
+        if !wins.isEmpty {
+            synthSnap["windows"] = wins
+        }
+        if let plan = record["plan"] as? String, !plan.isEmpty {
+            synthSnap["plan"] = plan
+        }
+        return parseExternalProviderRow(id: id, name: name, snapshot: synthSnap.isEmpty ? nil : synthSnap, history: [])
     }
 
     private func parseExternalProviderRow(id: String, name: String, snapshot: [String: Any]?, history: [[String: Any]]) -> PopoverQuotaRow {

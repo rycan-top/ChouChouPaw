@@ -1,4 +1,4 @@
-# Gemini Cooperation — Release workflow (Universal / 双架构 DMG)
+# ChouChouPaw — Release workflow (Universal / 双架构 DMG)
 #
 # 本文件由本地生成，尚未推送到仓库（.github/workflows/release.yml 的新版草稿）。
 # 与现行版差异：
@@ -108,7 +108,7 @@ jobs:
 
       - name: Run core automated tests
         env:
-          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          CHOUCHOUPAW_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
           node test/cooperation.test.js
@@ -123,10 +123,10 @@ jobs:
           SPARKLE_ARCHIVE="${TMP_DIR}/Sparkle-${SPARKLE_VERSION}.tar.xz"
           curl -fL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" -o "${SPARKLE_ARCHIVE}"
           tar -xf "${SPARKLE_ARCHIVE}" -C "${TMP_DIR}"
-          mkdir -p apps/gemini-cooperation-menubar/vendor
-          cp -R "${TMP_DIR}/Sparkle.framework" apps/gemini-cooperation-menubar/vendor/Sparkle.framework
-          cp -R "${TMP_DIR}/bin" apps/gemini-cooperation-menubar/vendor/sparkle-bin
-          chmod +x apps/gemini-cooperation-menubar/vendor/sparkle-bin/* 2>/dev/null || true
+          mkdir -p apps/chouchoupaw-menubar/vendor
+          cp -R "${TMP_DIR}/Sparkle.framework" apps/chouchoupaw-menubar/vendor/Sparkle.framework
+          cp -R "${TMP_DIR}/bin" apps/chouchoupaw-menubar/vendor/sparkle-bin
+          chmod +x apps/chouchoupaw-menubar/vendor/sparkle-bin/* 2>/dev/null || true
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "Sparkle ${SPARKLE_VERSION} prepared."
 
@@ -253,16 +253,16 @@ jobs:
           VER="${{ steps.meta.outputs.version }}"
           COMMON_ARGS=(--dmg --version "${VER}")
           if [[ "${{ steps.sparkle.outputs.enabled }}" == "true" ]]; then
-            export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/gemini-cooperation-menubar/vendor/Sparkle.framework"
+            export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/chouchoupaw-menubar/vendor/Sparkle.framework"
           fi
           if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
             COMMON_ARGS+=(--notarize)
           fi
           # 1. Universal Lite (~4-5 MB): arm64 + x86_64 Swift shell, reuses system Node 22+
-          bash apps/gemini-cooperation-menubar/build.sh --lite --arch universal "${COMMON_ARGS[@]}"
+          bash apps/chouchoupaw-menubar/build.sh --lite --arch universal "${COMMON_ARGS[@]}"
           # 2. Split per-arch Standalone (~30 MB each instead of 70+ MB universal dual-Node):
-          bash apps/gemini-cooperation-menubar/build.sh --arch arm64 "${COMMON_ARGS[@]}"
-          bash apps/gemini-cooperation-menubar/build.sh --arch x86_64 "${COMMON_ARGS[@]}"
+          bash apps/chouchoupaw-menubar/build.sh --arch arm64 "${COMMON_ARGS[@]}"
+          bash apps/chouchoupaw-menubar/build.sh --arch x86_64 "${COMMON_ARGS[@]}"
 
       - name: Verify built DMGs & embedded standalone Node runtimes
         env:
@@ -275,7 +275,7 @@ jobs:
             mkdir -p "${mnt}"
             hdiutil verify "${dmg}"
             hdiutil attach "${dmg}" -mountpoint "${mnt}" -nobrowse -readonly -quiet
-            local app="${mnt}/Gemini Cooperation.app"
+            local app="${mnt}/ChouChouPaw.app"
             codesign --verify --deep --strict "${app}"
             local dr
             dr="$(codesign -dr - "${app}" 2>&1)"
@@ -288,7 +288,7 @@ jobs:
               fi
             fi
             for arch in ${expected_app_archs}; do
-              lipo -archs "${app}/Contents/MacOS/GeminiCooperation" | grep -qw "${arch}" || { hdiutil detach "${mnt}" -quiet 2>/dev/null || true; echo "App binary missing ${arch}" >&2; exit 1; }
+              lipo -archs "${app}/Contents/MacOS/ChouChouPaw" | grep -qw "${arch}" || { hdiutil detach "${mnt}" -quiet 2>/dev/null || true; echo "App binary missing ${arch}" >&2; exit 1; }
             done
             if [[ -n "${expected_node_arch}" ]]; then
               echo "[$(basename "${dmg}")] Embedded node size: $(ls -lh "${app}/Contents/MacOS/node" | awk '{print $5}')"
@@ -302,9 +302,9 @@ jobs:
             hdiutil detach "${mnt}" -quiet 2>/dev/null || true
             rmdir "${mnt}" 2>/dev/null || true
           }
-          verify_dmg "dist/Gemini-Cooperation-${VER}-universal-lite.dmg" "arm64 x86_64" "" "0"
-          verify_dmg "dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg" "arm64" "arm64" "1"
-          verify_dmg "dist/Gemini-Cooperation-${VER}-x86_64-standalone.dmg" "x86_64" "x86_64" "0"
+          verify_dmg "dist/ChouChouPaw-${VER}-universal-lite.dmg" "arm64 x86_64" "" "0"
+          verify_dmg "dist/ChouChouPaw-${VER}-arm64-standalone.dmg" "arm64" "arm64" "1"
+          verify_dmg "dist/ChouChouPaw-${VER}-x86_64-standalone.dmg" "x86_64" "x86_64" "0"
           echo "✓ All 3 slim DMGs passed verification."
 
       - name: Sign DMG with Sparkle EdDSA key (if configured)
@@ -313,8 +313,8 @@ jobs:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
         run: |
-          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg"
-          SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
+          DMG_PATH="dist/ChouChouPaw-${{ steps.meta.outputs.version }}-arm64-standalone.dmg"
+          SIGN_BIN="apps/chouchoupaw-menubar/vendor/sparkle-bin/sign_update"
           node scripts/sign-sparkle.mjs "${SIGN_BIN}" "${DMG_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Check whether release version is latest (appcast downgrade guard)
@@ -347,7 +347,7 @@ jobs:
           VER="${{ steps.meta.outputs.version }}"
           node scripts/check-release-notes.mjs --version "${VER}"
           USER_NOTES="$(node scripts/check-release-notes.mjs --version "${VER}" --format plain)"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
+          DMG_PATH="dist/ChouChouPaw-${VER}-arm64-standalone.dmg"
           if [[ "${{ steps.appcast_guard.outputs.is_latest }}" == "true" ]]; then
             node scripts/generate-appcast.mjs \
               --version "${VER}" \
@@ -360,7 +360,7 @@ jobs:
             echo "⚠ Skipping appcast.xml upload: v${VER} is older than latest release ${{ steps.appcast_guard.outputs.latest_tag }}"
             rm -f "dist/appcast.xml"
           fi
-          (cd dist && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
+          (cd dist && shasum -a 256 ChouChouPaw-*.dmg > SHA256SUMS.txt)
 
       - name: Generate release notes body
         run: |
@@ -372,14 +372,14 @@ jobs:
             cat <<BODY
           ### macOS 安装包（macOS 13+）
 
-          - **轻量通用版（推荐，已装 Node.js 22+，约 4–5 MB）**：\`Gemini-Cooperation-${VER}-universal-lite.dmg\`（Apple Silicon + Intel 通用）
-          - **Apple Silicon 独立版（免装 Node.js，约 30 MB）**：\`Gemini-Cooperation-${VER}-arm64-standalone.dmg\`
-          - **Intel Mac 独立版（免装 Node.js，约 32 MB）**：\`Gemini-Cooperation-${VER}-x86_64-standalone.dmg\`
+          - **轻量通用版（推荐，已装 Node.js 22+，约 4–5 MB）**：\`ChouChouPaw-${VER}-universal-lite.dmg\`（Apple Silicon + Intel 通用）
+          - **Apple Silicon 独立版（免装 Node.js，约 30 MB）**：\`ChouChouPaw-${VER}-arm64-standalone.dmg\`
+          - **Intel Mac 独立版（免装 Node.js，约 32 MB）**：\`ChouChouPaw-${VER}-x86_64-standalone.dmg\`
 
-          1. 下载对应 \`.dmg\`，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
+          1. 下载对应 \`.dmg\`，双击打开并将 **\`ChouChouPaw.app\`** 拖入 **\`Applications\`（应用程序）**。
           2. **首次打开解除安全拦截**（当前未配置付费 Developer ID 公证时）：
              - 前往 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
-             - 或在终端执行一次：\`xattr -cr "/Applications/Gemini Cooperation.app"\`
+             - 或在终端执行一次：\`xattr -cr "/Applications/ChouChouPaw.app"\`
           3. 日常版本更新自动走轻量热更新（仅 ~450 KB），无需重复下载完整 DMG。
 
           > Windows 用户请克隆仓库后双击 \`start-windows.bat\`（见 docs/windows.md）。
@@ -390,16 +390,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Gemini Cooperation ${{ steps.meta.outputs.tag }}
+          name: ChouChouPaw ${{ steps.meta.outputs.tag }}
           draft: ${{ inputs.draft || false }}
           make_latest: ${{ steps.appcast_guard.outputs.is_latest == 'true' && 'true' || 'false' }}
           fail_on_unmatched_files: false
           body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-lite.dmg
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-x86_64-standalone.dmg
+            dist/ChouChouPaw-${{ steps.meta.outputs.version }}-universal-lite.dmg
+            dist/ChouChouPaw-${{ steps.meta.outputs.version }}-arm64-standalone.dmg
+            dist/ChouChouPaw-${{ steps.meta.outputs.version }}-x86_64-standalone.dmg
             dist/appcast.xml
             dist/SHA256SUMS.txt
 
@@ -407,4 +407,4 @@ jobs:
         if: always()
         run: |
           rm -f "${RUNNER_TEMP}/build.keychain-db" "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}/cert.pem" "${RUNNER_TEMP}"/AuthKey_*.p8 || true
-          rm -rf apps/gemini-cooperation-menubar/vendor || true
+          rm -rf apps/chouchoupaw-menubar/vendor || true

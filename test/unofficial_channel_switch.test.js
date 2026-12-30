@@ -59,6 +59,7 @@ try {
     "workbuddy",
     "workbuddy-intl",
     "bailian-api",
+    "trae",
   ];
 
   for (const pid of expectedUnofficialIds) {
@@ -211,8 +212,8 @@ try {
   assert.equal(PROV_JS.includes("provEditUnofficialToggleBtn"), false, "Duplicate unofficial button must not exist");
   assert.equal(PROV_JS.includes("provChannelMigrationBanner"), false, "No migration banner in UI");
   assert.ok(
-    PROV_JS.includes('id="provEditUnofficialRefreshLink"') && PROV_JS.includes("2 倍频率刷新 ↗"),
-    "Edit modal must label 2 倍频率刷新 and link to refresh interval settings"
+    PROV_JS.includes('id="provEditUnofficialRefreshLink"') && PROV_JS.includes("低频刷新 ↗"),
+    "Edit modal must label 低频刷新 and link to refresh interval settings"
   );
   assert.equal(
     PROV_JS.includes("data-prov-open-unofficial-settings"),

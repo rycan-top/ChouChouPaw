@@ -61,14 +61,14 @@ function extractHtmlStrings(html) {
 const api = loadI18nApi();
 const html = renderCooperationHtml("test-token");
 
-// 1. Settings dialog (#syncDialog) must have 100% coverage (only literal "中文" toggle stays Chinese)
-const syncMatch = html.match(/<dialog id="syncDialog"[\s\S]*?<\/dialog>/);
-assert.ok(syncMatch, "#syncDialog must exist in rendered HTML");
+// 1. Settings dialog (#settingsDialog) must have 100% coverage (only literal "中文" toggle stays Chinese)
+const syncMatch = html.match(/<dialog id="settingsDialog"[\s\S]*?<\/dialog>/);
+assert.ok(syncMatch, "#settingsDialog must exist in rendered HTML");
 const syncRes = extractHtmlStrings(syncMatch[0]);
 const syncMissText = syncRes.texts.filter((s) => s !== "中文" && hasCJK(api.translateText(s)));
 const syncMissAttr = syncRes.attrs.filter((s) => hasCJK(api.translateText(s)));
-assert.deepEqual(syncMissText, [], `#syncDialog untranslated text: ${syncMissText.join(" | ")}`);
-assert.deepEqual(syncMissAttr, [], `#syncDialog untranslated attrs: ${syncMissAttr.join(" | ")}`);
+assert.deepEqual(syncMissText, [], `#settingsDialog untranslated text: ${syncMissText.join(" | ")}`);
+assert.deepEqual(syncMissAttr, [], `#settingsDialog untranslated attrs: ${syncMissAttr.join(" | ")}`);
 
 // 2. Entire rendered HTML (all tabs + all dialogs + onboarding + audit + MCP + hosts) must have 0 untranslated strings
 const allRes = extractHtmlStrings(html);
@@ -145,7 +145,7 @@ const dynamicSamples = [
   ["4 项可查余额 · 6 项其他福利", "4 tracked credits · 6 perks"],
   ["昨天 21:48", "Yesterday 21:48"],
   ["今天 14:20", "Today 14:20"],
-  ["Gemini Cooperation v1.5.15 已是最新版本，无需更新。", "Gemini Cooperation v1.5.15 is already the latest version."],
+  ["ChouChouPaw v1.5.15 已是最新版本，无需更新。", "ChouChouPaw v1.5.15 is already the latest version."],
   ["当前版本 v1.5.15，检测到新版本 v1.6.0。是否允许下载并安装此次更新？", "Current v1.5.15 → New version v1.6.0 is available. Allow downloading and installing this update?"],
   ["中文", "中文"],
 ];
@@ -210,7 +210,7 @@ function makeText(val) {
   const domSandbox = {
     window: { addEventListener() {}, dispatchEvent() {} },
     document: {
-      title: "Gemini Cooperation · 本地协作面板",
+      title: "ChouChouPaw · 本地协作面板",
       documentElement: { getAttribute() { return null; }, setAttribute() {}, dataset: makeStrictDataset(), lang: "zh-CN" },
       readyState: "complete",
       body: bodyEl,
@@ -243,7 +243,7 @@ function makeText(val) {
   vm.runInNewContext(src, domSandbox);
 
   domSandbox.window.__COOPERATION_I18N__.setLang("en", { persistLocal: true, persistServer: true });
-  assert.equal(domSandbox.document.title, "Gemini Cooperation · Local Workspace");
+  assert.equal(domSandbox.document.title, "ChouChouPaw · Local Workspace");
   assert.equal(navEl.getAttribute("aria-label"), "Navigation");
   assert.equal(navEl.getAttribute("title"), "Settings & Sync");
   assert.equal(navText.nodeValue, "Quota");
@@ -257,7 +257,7 @@ function makeText(val) {
 
   // Toggle back to Chinese — must restore losslessly
   domSandbox.window.__COOPERATION_I18N__.setLang("zh", { persistLocal: true, persistServer: true });
-  assert.equal(domSandbox.document.title, "Gemini Cooperation · 本地协作面板");
+  assert.equal(domSandbox.document.title, "ChouChouPaw · 本地协作面板");
   assert.equal(navEl.getAttribute("aria-label"), "功能分区");
   assert.equal(navText.nodeValue, "额度");
   assert.equal(settingsTitle.nodeValue, "设置与同步");

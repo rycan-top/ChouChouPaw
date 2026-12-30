@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-  Start Gemini Cooperation on Windows (Standalone App Window + optional MCP Server).
+  Start ChouChouPaw on Windows (Standalone App Window + optional MCP Server).
 
 .DESCRIPTION
   Checks Node.js >= 22.5 (required for built-in node:sqlite), installs production
   dependencies on first run, starts the local Cooperation UI on :3848 (and optionally
   the OAuth/HTTP MCP Server on :3847), and opens a clean Edge/Chrome standalone
   App Window (fallback: default browser). All data stays local under
-  %USERPROFILE%\.gemini-cooperation.
+  %USERPROFILE%\.chouchoupaw.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\start-windows.ps1
@@ -32,7 +32,7 @@ $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $RepoRoot
 
 function Fail($Message) {
-    Write-Host "[gemini-cooperation] $Message" -ForegroundColor Red
+    Write-Host "[chouchoupaw] $Message" -ForegroundColor Red
     exit 1
 }
 
@@ -71,7 +71,7 @@ $minor = [int]$parts[1]
 if ($major -lt 22 -or ($major -eq 22 -and $minor -lt 5)) {
     Fail "Node.js >= 22.5 is required (found $nodeVersionRaw). Upgrade via winget install OpenJS.NodeJS.LTS and retry."
 }
-Write-Host "[gemini-cooperation] Node.js $nodeVersionRaw OK"
+Write-Host "[chouchoupaw] Node.js $nodeVersionRaw OK"
 
 # --- 2. Dependencies (first run only) -----------------------------------------
 if (-not $SkipInstall -and -not (Test-Path (Join-Path $RepoRoot "node_modules"))) {
@@ -79,7 +79,7 @@ if (-not $SkipInstall -and -not (Test-Path (Join-Path $RepoRoot "node_modules"))
     if (-not $npm) {
         Fail "npm not found but node_modules is missing. Reinstall Node.js (includes npm) and retry."
     }
-    Write-Host "[gemini-cooperation] Installing dependencies (first run)..."
+    Write-Host "[chouchoupaw] Installing dependencies (first run)..."
     & npm install --omit=dev --no-fund --no-audit
     if ($LASTEXITCODE -ne 0) { Fail "npm install failed with exit code $LASTEXITCODE." }
 }
@@ -109,7 +109,7 @@ $healthUrl = "http://127.0.0.1:$Port/health"
 try {
     $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2
     if ($health.ok) {
-        Write-Host "[gemini-cooperation] Already running at $url"
+        Write-Host "[chouchoupaw] Already running at $url"
         if (-not $NoBrowser) { Open-CooperationUi $url (-not $NoAppWindow) }
         exit 0
     }
@@ -121,12 +121,12 @@ $useAppWin = -not $NoAppWindow
 
 # --- 5. Background or Foreground startup --------------------------------------
 if ($Background) {
-    $logDir = Join-Path $env:USERPROFILE ".gemini-cooperation\logs"
+    $logDir = Join-Path $env:USERPROFILE ".chouchoupaw\logs"
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $outLog = Join-Path $logDir "windows-server.log"
     $errLog = Join-Path $logDir "windows-server.err.log"
     Start-Process -FilePath $node.Source -ArgumentList $nodeArgs -WorkingDirectory $RepoRoot -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-    Write-Host "[gemini-cooperation] Started in background ($effectiveMode mode). Logs: $outLog"
+    Write-Host "[chouchoupaw] Started in background ($effectiveMode mode). Logs: $outLog"
     if (-not $NoBrowser) {
         for ($i = 0; $i -lt 40; $i++) {
             try {
@@ -158,10 +158,10 @@ if (-not $NoBrowser) {
     } -ArgumentList $healthUrl, $url, $browserPath
 }
 
-Write-Host "[gemini-cooperation] Starting $effectiveMode mode at $url (Ctrl+C to stop)"
+Write-Host "[chouchoupaw] Starting $effectiveMode mode at $url (Ctrl+C to stop)"
 if ($effectiveMode -ne "cooperation") {
-    Write-Host "[gemini-cooperation] MCP Server listening on http://127.0.0.1:$McpPort"
+    Write-Host "[chouchoupaw] MCP Server listening on http://127.0.0.1:$McpPort"
 }
-Write-Host "[gemini-cooperation] Data directory: $env:USERPROFILE\.gemini-cooperation"
+Write-Host "[chouchoupaw] Data directory: $env:USERPROFILE\.chouchoupaw"
 & node @nodeArgs
 exit $LASTEXITCODE

@@ -26,7 +26,7 @@ export function buildFeedbackReport(input = {}) {
   const isEn = String(input.lang || "zh").toLowerCase().startsWith("en");
   const lines = isEn
     ? [
-        "## Gemini Cooperation Issue Report",
+        "## ChouChouPaw Issue Report",
         "",
         `- Version: ${input.version || "unknown"}`,
         `- OS: ${input.platform || "unknown"} ${input.arch || ""} ${input.osRelease || ""}`.trimEnd(),
@@ -41,7 +41,7 @@ export function buildFeedbackReport(input = {}) {
         "",
       ]
     : [
-        "## Gemini Cooperation 问题报告",
+        "## ChouChouPaw 问题报告",
         "",
         `- 版本: ${input.version || "unknown"}`,
         `- 系统: ${input.platform || "unknown"} ${input.arch || ""} ${input.osRelease || ""}`.trimEnd(),

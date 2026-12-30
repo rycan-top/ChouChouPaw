@@ -59,6 +59,10 @@ function formatIntelRow(row) {
     gate_text: row.gate_text || "",
     quality_tier: row.quality_tier || "",
     risk_note: row.risk_note || "",
+    deal_mode: row.deal_mode || "window",
+    channel: row.channel || "ai_cloud",
+    dead_count: Number(row.dead_count || 0),
+    last_checked_at: row.last_checked_at || null,
   };
 }
 
@@ -84,7 +88,7 @@ export function getIntelTabCounts() {
       `SELECT tab_group, user_state, COUNT(*) AS cnt
        FROM intel_items
        WHERE user_state != 'deleted'
-         AND (tab_group != 'freebies' OR expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+         AND (tab_group != 'freebies' OR (dead_count < 3 AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)))
        GROUP BY tab_group, user_state`,
     )
     .all(now);
@@ -131,7 +135,7 @@ export function upsertIntelItems(items = []) {
   const findStmt = db.prepare(
     `SELECT id, user_state, summary, context_url, metrics_json, rank_num,
             cross_source_count, source_label, origin_channel, tab_group, sub_group, language, version,
-            expires_at, quota_text, gate_text, quality_tier, risk_note
+            expires_at, quota_text, gate_text, quality_tier, risk_note, deal_mode, channel
      FROM intel_items
      WHERE canonical_url = ?`,
   );
@@ -142,8 +146,8 @@ export function upsertIntelItems(items = []) {
       canonical_url, url, context_url, title, summary,
       language, version, rank_num, metrics_json, cross_source_count,
       day_key, published_at, fetched_at, user_state,
-      expires_at, quota_text, gate_text, quality_tier, risk_note
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?)`,
+      expires_at, quota_text, gate_text, quality_tier, risk_note, deal_mode, channel
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   const updateStmt = db.prepare(
@@ -160,7 +164,9 @@ export function upsertIntelItems(items = []) {
          quota_text = ?,
          gate_text = ?,
          quality_tier = ?,
-         risk_note = ?
+         risk_note = ?,
+         deal_mode = ?,
+         channel = ?
      WHERE id = ?`,
   );
 
@@ -194,6 +200,8 @@ export function upsertIntelItems(items = []) {
       const gateText = String(raw.gate_text || "").trim();
       const qualityTier = String(raw.quality_tier || "").trim();
       const riskNote = String(raw.risk_note || "").trim();
+      const dealMode = String(raw.deal_mode || "window").trim();
+      const channel = String(raw.channel || "ai_cloud").trim();
 
       const existing = findStmt.get(canonical);
       if (existing) {
@@ -215,6 +223,8 @@ export function upsertIntelItems(items = []) {
         const nextGateText = gateText || existing.gate_text || "";
         const nextQualityTier = qualityTier || existing.quality_tier || "";
         const nextRiskNote = riskNote || existing.risk_note || "";
+        const nextDealMode = dealMode || existing.deal_mode || "window";
+        const nextChannel = channel || existing.channel || "ai_cloud";
         const sameSource = String(existing.source_label || "").toLowerCase() === sourceLabel.toLowerCase();
         const nextCross = sameSource
           ? Number(existing.cross_source_count || 1)
@@ -234,6 +244,8 @@ export function upsertIntelItems(items = []) {
           nextGateText,
           nextQualityTier,
           nextRiskNote,
+          nextDealMode,
+          nextChannel,
           existing.id,
         );
         updated += 1;
@@ -262,6 +274,8 @@ export function upsertIntelItems(items = []) {
           gateText,
           qualityTier,
           riskNote,
+          dealMode,
+          channel,
         );
         inserted += 1;
       }
@@ -342,6 +356,9 @@ export function listIntelFeed({
   subGroup = "",
   language = "",
   query = "",
+  channel = "",
+  dealMode = "",
+  mixFreebiesInHot = false,
   limit = 260,
 } = {}) {
   const db = getDb();
@@ -353,12 +370,33 @@ export function listIntelFeed({
 
   if (normTab === "kept") {
     clauses.push("user_state = 'kept'");
+  } else if (normTab === "hot" && mixFreebiesInHot && (!subGroup || subGroup === "all")) {
+    clauses.push(
+      "(tab_group = 'hot' OR (tab_group = 'freebies' AND deal_mode = 'window' AND dead_count < 3 AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)))",
+    );
+    params.push(nowIso());
+    if (onlyUnread) {
+      clauses.push("user_state = 'unread'");
+    } else {
+      clauses.push("user_state != 'deleted'");
+    }
   } else {
     clauses.push("tab_group = ?");
     params.push(normTab);
     if (normTab === "freebies") {
+      clauses.push("dead_count < 3");
       clauses.push("(expires_at IS NULL OR expires_at = '' OR expires_at > ?)");
       params.push(nowIso());
+      const normChannel = String(channel || "").trim();
+      if (normChannel && normChannel !== "all") {
+        clauses.push("channel = ?");
+        params.push(normChannel);
+      }
+      const normMode = String(dealMode || "").trim();
+      if (normMode && normMode !== "all") {
+        clauses.push("deal_mode = ?");
+        params.push(normMode);
+      }
     }
     if (onlyUnread) {
       clauses.push("user_state = 'unread'");
@@ -545,12 +583,12 @@ export function pruneOldIntelItems({ readDays = 90, deletedDays = 180 } = {}) {
 const VALID_PROCESS_STATUSES = new Set(["pending", "ready", "fallback", "skipped"]);
 
 export function listIntelItemsNeedingSummary({
-  tabs = ["official", "github", "forum"],
+  tabs = ["official", "freebies", "github", "forum"],
   limit = 50,
   includeFallback = false,
 } = {}) {
   const db = getDb();
-  const validTabs = (Array.isArray(tabs) ? tabs : ["official", "github", "forum"]).filter((t) =>
+  const validTabs = (Array.isArray(tabs) ? tabs : ["official", "freebies", "github", "forum"]).filter((t) =>
     VALID_INTEL_TABS.has(t),
   );
   if (!validTabs.length) return [];
@@ -639,7 +677,7 @@ export function getIntelSummaryStats(todayDayKey = "") {
       `SELECT process_status, COUNT(*) AS cnt
        FROM intel_items
        WHERE user_state != 'deleted'
-         AND tab_group IN ('official', 'github', 'forum')
+         AND tab_group IN ('official', 'freebies', 'github', 'forum')
        GROUP BY process_status`,
     )
     .all();
@@ -680,5 +718,62 @@ export function getIntelSummaryStats(todayDayKey = "") {
     fallback_count: fallbackCount,
     today_summarized: Number(todayRow?.cnt || 0),
   };
+}
+
+export function listActiveFreebiesForLiveness({ limit = 20 } = {}) {
+  const db = getDb();
+  const maxRows = Math.max(1, Math.min(60, Number(limit || 20)));
+  const now = nowIso();
+  return db
+    .prepare(
+      `SELECT * FROM intel_items
+       WHERE tab_group = 'freebies'
+         AND user_state != 'deleted'
+         AND dead_count < 3
+         AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+       ORDER BY CASE WHEN last_checked_at IS NULL OR last_checked_at = '' THEN 0 ELSE 1 END ASC,
+                last_checked_at ASC,
+                id DESC
+       LIMIT ?`,
+    )
+    .all(now, maxRows)
+    .map(formatIntelRow);
+}
+
+export function recordFreebieLiveness(id, { ok = true } = {}) {
+  const db = getDb();
+  const numId = Number(id);
+  if (!Number.isFinite(numId) || numId <= 0) return null;
+  const ts = nowIso();
+  if (ok) {
+    db.prepare("UPDATE intel_items SET dead_count = 0, last_checked_at = ? WHERE id = ?").run(ts, numId);
+  } else {
+    db.prepare("UPDATE intel_items SET dead_count = dead_count + 1, last_checked_at = ? WHERE id = ?").run(ts, numId);
+  }
+  return getIntelItemById(numId);
+}
+
+export function updateFreebieVerification(id, { qualityTier = "", markDead = false } = {}) {
+  const db = getDb();
+  const numId = Number(id);
+  if (!Number.isFinite(numId) || numId <= 0) {
+    return { ok: false, error: "Invalid intel item id" };
+  }
+  const existing = db.prepare("SELECT * FROM intel_items WHERE id = ?").get(numId);
+  if (!existing) {
+    return { ok: false, error: "Intel item not found" };
+  }
+  const ts = nowIso();
+  if (markDead) {
+    db.prepare("UPDATE intel_items SET dead_count = 3, last_checked_at = ? WHERE id = ?").run(ts, numId);
+  } else if (["official", "verified", "unverified"].includes(qualityTier)) {
+    db.prepare("UPDATE intel_items SET quality_tier = ?, last_checked_at = ? WHERE id = ?").run(qualityTier, ts, numId);
+  } else {
+    return { ok: false, error: "Invalid qualityTier" };
+  }
+  const item = getIntelItemById(numId);
+  const { tab_counts, total_unread } = getIntelTabCounts();
+  emitChange("intel_items", markDead ? "freebie_dead" : `freebie_${qualityTier}`, String(numId));
+  return { ok: true, item, tab_counts, total_unread };
 }
 

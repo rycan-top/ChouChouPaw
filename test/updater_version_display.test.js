@@ -10,11 +10,11 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-upd-ver-"));
 const hotMetaPath = path.join(tmpDir, ".hot-meta.json");
 
 const savedEnv = {
-  GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-  GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-  GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-  GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
-  GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
+  CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+  CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+  CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+  CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
+  CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
 };
 const origFetch = globalThis.fetch;
 
@@ -40,8 +40,8 @@ function mockNetwork({ releaseTag = "1.5.18", hotVersion = "1.5.19", hotBuild = 
           published_at: "2026-12-26T00:00:00Z",
           assets: [
             {
-              name: `Gemini-Cooperation-${releaseTag}-arm64.dmg`,
-              browser_download_url: `https://github.com/test/repo/releases/download/v${releaseTag}/Gemini-Cooperation-${releaseTag}-arm64.dmg`,
+              name: `ChouChouPaw-${releaseTag}-arm64.dmg`,
+              browser_download_url: `https://github.com/test/repo/releases/download/v${releaseTag}/ChouChouPaw-${releaseTag}-arm64.dmg`,
               size: 12345678,
             },
           ],
@@ -74,11 +74,11 @@ try {
     hotMetaPath,
     JSON.stringify({ version: "1.5.19", build: "20261226000001-abc12345", sha256: "a".repeat(64) }),
   );
-  process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.18";
-  process.env.GEMINI_COOPERATION_HOT_BUILD = "20261226000001-abc12345";
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261225000000-00000000";
-  process.env.GEMINI_COOPERATION_HOT_META_PATH = hotMetaPath;
+  process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.18";
+  process.env.CHOUCHOUPAW_HOT_BUILD = "20261226000001-abc12345";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261225000000-00000000";
+  process.env.CHOUCHOUPAW_HOT_META_PATH = hotMetaPath;
   mockNetwork({ releaseTag: "1.5.18", hotVersion: "1.5.19", hotBuild: "20261226000002-def67890" });
 
   const r1 = await checkForUpdates({ repo: "test/repo" });
@@ -169,7 +169,7 @@ try {
   assert.equal(cachedHotApplied.has_update, false);
 
   const popoverSwift = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../apps/gemini-cooperation-menubar/status_popover.swift"),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../apps/chouchoupaw-menubar/status_popover.swift"),
     "utf8",
   );
   assert.ok(popoverSwift.includes('symbol: "arrow.down.circle"'), "Menubar popover header must include update icon button");

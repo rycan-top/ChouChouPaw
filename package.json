@@ -1,11 +1,11 @@
 {
-  "name": "gemini-cooperation",
+  "name": "chouchoupaw",
   "version": "1.6.7",
-  "description": "Cross-platform (macOS & Windows) Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
+  "description": "Cross-platform (macOS & Windows) ChouChouPaw (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/rycan-top/gemini-cooperation.git"
+    "url": "https://github.com/rycan-top/ChouChouPaw.git"
   },
   "type": "module",
   "engines": {
@@ -13,8 +13,9 @@
   },
   "main": "src/index.js",
   "bin": {
-    "mac-mcp-server": "bin/mac-mcp-server",
-    "gemini-cooperation": "bin/mac-mcp-server"
+    "chouchoupaw": "bin/chouchoupaw",
+    "mac-mcp-server": "bin/chouchoupaw",
+    "chouchoupaw": "bin/chouchoupaw"
   },
   "scripts": {
     "setup": "bash scripts/setup.sh",
@@ -25,15 +26,15 @@
     "start:windows:mcp": "powershell -ExecutionPolicy Bypass -File start-windows.ps1 -Mode oauth",
     "start:http": "node src/index.js --http --local-port 3848",
     "start:oauth": "node src/index.js --oauth --port 3847 --local-port 3848",
-    "build:app": "bash apps/gemini-cooperation-menubar/build.sh",
-    "build:app:lite": "bash apps/gemini-cooperation-menubar/build.sh --lite",
-    "install:app": "bash apps/gemini-cooperation-menubar/build.sh --install",
-    "build:dmg": "bash apps/gemini-cooperation-menubar/build.sh --dmg",
-    "build:dmg:lite": "bash apps/gemini-cooperation-menubar/build.sh --lite --dmg",
-    "build:dmg:all": "bash apps/gemini-cooperation-menubar/build.sh --both",
-    "build:dmg:universal": "bash apps/gemini-cooperation-menubar/build.sh --both --arch universal",
-    "build:dmg:intel": "bash apps/gemini-cooperation-menubar/build.sh --both --arch x86_64",
-    "build:notarize": "bash apps/gemini-cooperation-menubar/build.sh --dmg --notarize",
+    "build:app": "bash apps/chouchoupaw-menubar/build.sh",
+    "build:app:lite": "bash apps/chouchoupaw-menubar/build.sh --lite",
+    "install:app": "bash apps/chouchoupaw-menubar/build.sh --install",
+    "build:dmg": "bash apps/chouchoupaw-menubar/build.sh --dmg",
+    "build:dmg:lite": "bash apps/chouchoupaw-menubar/build.sh --lite --dmg",
+    "build:dmg:all": "bash apps/chouchoupaw-menubar/build.sh --both",
+    "build:dmg:universal": "bash apps/chouchoupaw-menubar/build.sh --both --arch universal",
+    "build:dmg:intel": "bash apps/chouchoupaw-menubar/build.sh --both --arch x86_64",
+    "build:notarize": "bash apps/chouchoupaw-menubar/build.sh --dmg --notarize",
     "release:appcast": "node scripts/generate-appcast.mjs",
     "release:check-notes": "node scripts/check-release-notes.mjs",
     "doctor": "node src/index.js --doctor",

@@ -1,0 +1,73 @@
+name: Build & Publish Tailscale Helper Component
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Helper version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+        type: string
+      min_app_version:
+        description: "Minimum cooperation app version"
+        required: false
+        default: "1.7.0"
+        type: string
+      mirror_base_url:
+        description: "Optional mirror base URL (no trailing slash)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-helper:
+    name: Cross-compile Tailscale Helper (macOS arm64/amd64 + Windows x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: helpers/tailscale-helper/go.sum
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Tidy Go module dependencies
+        working-directory: helpers/tailscale-helper
+        run: go mod tidy
+
+      - name: Cross-compile & sign component manifest
+        env:
+          COMPONENT_MANIFEST_SIGNING_KEY: ${{ secrets.COMPONENT_MANIFEST_SIGNING_KEY }}
+        run: |
+          TAG="tailscale-helper-v${{ inputs.version }}"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          EXTRA_ARGS=""
+          if [[ -n "${{ inputs.mirror_base_url }}" ]]; then
+            EXTRA_ARGS="--mirror-base-url ${{ inputs.mirror_base_url }}"
+          fi
+          node scripts/build-tailscale-helper.mjs \
+            --version "${{ inputs.version }}" \
+            --min-app-version "${{ inputs.min_app_version }}" \
+            --base-url "${BASE_URL}" \
+            ${EXTRA_ARGS}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="tailscale-helper-v${{ inputs.version }}"
+          gh release create "${TAG}" dist/tailscale-helper/* \
+            --title "Tailscale Helper v${{ inputs.version }}" \
+            --notes "On-demand embedded Tailscale Funnel helper (darwin-arm64, darwin-amd64, win32-x64) with Ed25519 signed manifest."

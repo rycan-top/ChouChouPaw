@@ -18,12 +18,12 @@ const hotMetaPath = path.join(tmpDir, ".hot-meta.json");
 const plistPath = path.join(tmpDir, "Info.plist");
 
 const savedEnv = {
-  GEMINI_COOPERATION_APP_VERSION: process.env.GEMINI_COOPERATION_APP_VERSION,
-  GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-  GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-  GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-  GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
-  GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
+  CHOUCHOUPAW_APP_VERSION: process.env.CHOUCHOUPAW_APP_VERSION,
+  CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+  CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+  CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+  CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
+  CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
 };
 
 function writePlist(version, bundledBuild) {
@@ -55,7 +55,7 @@ const server = http.createServer((req, res) => {
     <title>v${mockState.releaseVer}</title>
     <sparkle:shortVersionString>${mockState.releaseVer}</sparkle:shortVersionString>
     <sparkle:version>${mockState.releaseVer}</sparkle:version>
-    <enclosure url="https://example.invalid/Gemini-Cooperation-${mockState.releaseVer}.dmg" length="38000000" type="application/octet-stream" />
+    <enclosure url="https://example.invalid/ChouChouPaw-${mockState.releaseVer}.dmg" length="38000000" type="application/octet-stream" />
   </item></channel>
 </rss>`);
     return;
@@ -185,12 +185,12 @@ function createClientUpdateHarness({ initialBadge = "当前 v1.6.5", persistedSt
 try {
   // ===== 1. 当前等于目标不提示 (1.6.5 == 1.6.5) =====
   clearCachedUpdateStatus();
-  process.env.GEMINI_COOPERATION_APP_VERSION = "1.6.5";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.5";
-  process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
-  process.env.GEMINI_COOPERATION_HOT_BUILD = "";
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261229121949-b278ea1a";
-  process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
+  process.env.CHOUCHOUPAW_APP_VERSION = "1.6.5";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.5";
+  process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
+  process.env.CHOUCHOUPAW_HOT_BUILD = "";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261229121949-b278ea1a";
+  process.env.CHOUCHOUPAW_HOT_META_PATH = "";
 
   mockState = {
     releaseVer: "1.6.5",
@@ -210,9 +210,9 @@ try {
 
   // ===== 2. 当前高于目标不提示 (1.6.6 > 1.6.5, even if hot manifest has newer build stamp!) =====
   clearCachedUpdateStatus();
-  process.env.GEMINI_COOPERATION_APP_VERSION = "1.6.6";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.6";
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261229100000-local66";
+  process.env.CHOUCHOUPAW_APP_VERSION = "1.6.6";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.6";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261229100000-local66";
   mockState = {
     releaseVer: "1.6.5",
     hotVer: "1.6.5",
@@ -230,9 +230,9 @@ try {
 
   // ===== 3. 目标更高才提示 (1.6.6 > 1.6.5) =====
   clearCachedUpdateStatus();
-  process.env.GEMINI_COOPERATION_APP_VERSION = "1.6.5";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.5";
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261229121949-b278ea1a";
+  process.env.CHOUCHOUPAW_APP_VERSION = "1.6.5";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.5";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261229121949-b278ea1a";
   mockState = {
     releaseVer: "1.6.6",
     hotVer: "1.6.5",
@@ -250,11 +250,11 @@ try {
   // ===== 4. Live .app on-disk Info.plist upgraded to 1.6.5 while old Node env still says 1.6.3 =====
   // Exact reproduction of the live machine incident!
   clearCachedUpdateStatus();
-  process.env.GEMINI_COOPERATION_APP_VERSION = "1.6.4";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.3";
-  process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
-  process.env.GEMINI_COOPERATION_HOT_BUILD = "20261229082724-bc03d68a";
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261229074027-7d5a014e";
+  process.env.CHOUCHOUPAW_APP_VERSION = "1.6.4";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.3";
+  process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
+  process.env.CHOUCHOUPAW_HOT_BUILD = "20261229082724-bc03d68a";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261229074027-7d5a014e";
   fs.writeFileSync(
     hotMetaPath,
     JSON.stringify({ version: "1.6.4", build: "20261229082724-bc03d68a", sha256: "d".repeat(64) }),

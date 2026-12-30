@@ -232,6 +232,23 @@ function isLoopbackHost(host) {
   return bare === "127.0.0.1" || bare === "localhost" || bare === "::1" || bare === "0.0.0.0";
 }
 
+let _trustedForwardSecret = null;
+
+/**
+ * Set or clear the runtime shared secret used by the embedded tunnel helper
+ * when forwarding public requests to 127.0.0.1:3847.
+ * When non-null, X-Forwarded-Host/Proto headers are ONLY trusted when
+ * accompanied by a matching X-GC-Forward-Secret header (prevents local spoofing).
+ */
+export function setTrustedForwardSecret(secret) {
+  const s = typeof secret === "string" ? secret.trim() : "";
+  _trustedForwardSecret = s || null;
+}
+
+export function getTrustedForwardSecret() {
+  return _trustedForwardSecret;
+}
+
 /**
  * Determine the public HTTPS origin seen by the remote client (e.g. Gemini Spark).
  */
@@ -242,7 +259,11 @@ export function getPublicOrigin(req, fallbackHost, fallbackPort) {
   }
   const forwardedProto = (req.headers["x-forwarded-proto"] || "").toString().split(",")[0].trim();
   const forwardedHost = (req.headers["x-forwarded-host"] || "").toString().split(",")[0].trim();
-  if (forwardedHost) {
+  const providedSecret = (req.headers["x-gc-forward-secret"] || "").toString().trim();
+  const forwardedTrusted = _trustedForwardSecret
+    ? Boolean(providedSecret && timingSafeStringEqual(providedSecret, _trustedForwardSecret))
+    : true;
+  if (forwardedHost && forwardedTrusted) {
     const proto = forwardedProto || (isLoopbackHost(forwardedHost) ? "http" : "https");
     return `${proto}://${forwardedHost}`;
   }
@@ -252,7 +273,7 @@ export function getPublicOrigin(req, fallbackHost, fallbackPort) {
   }
   const host = req.headers.host || `${fallbackHost}:${fallbackPort}`;
   const proto =
-    forwardedProto ||
+    (forwardedTrusted ? forwardedProto : "") ||
     (host.includes("trycloudflare.com") || host.includes("ngrok") || host.includes(".ts.net") || !isLoopbackHost(host)
       ? "https"
       : "http");

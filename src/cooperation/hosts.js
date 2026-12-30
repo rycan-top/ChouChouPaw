@@ -130,9 +130,9 @@ const snapshotCache = new Map();
 const prevNetCache = new Map();
 
 export function getHostsConfigPath() {
-  const override = String(process.env.GEMINI_COOPERATION_HOSTS_PATH || "").trim();
+  const override = String(process.env.CHOUCHOUPAW_HOSTS_PATH || "").trim();
   if (override) return path.resolve(expandTilde(override));
-  return path.join(homeDir(), ".gemini-cooperation", "hosts.json");
+  return path.join(homeDir(), ".chouchoupaw", "hosts.json");
 }
 
 export function getHostKeysDir() {

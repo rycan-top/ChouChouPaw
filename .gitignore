@@ -1,6 +1,6 @@
 node_modules/
 apps/voyager-probe/node_modules/
-apps/gemini-cooperation-menubar/.build.noindex/
+apps/chouchoupaw-menubar/.build.noindex/
 dist/
 *.dmg
 .DS_Store

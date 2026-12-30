@@ -418,15 +418,89 @@ try {
     assert.equal(hit.identityLabel, expectedLabel);
   }
 
-  // Test 12: Add-provider modal subscription mode uses auto-scan (no manual subscription account input)
+  // Test 12: One-screen vendor modal uses auto-scan (no step bar, no manual subscription account input)
   new Function(CLIENT_SCRIPT_PART);
-  assert.ok(CLIENT_SCRIPT_PART.includes("自动扫描登录账号"), "Step 2 should use auto-scan title for subscription mode");
-  assert.ok(CLIENT_SCRIPT_PART.includes("provAddModalRefreshScan"), "Step 2 should include refresh scan button");
-  assert.ok(CLIENT_SCRIPT_PART.includes("data-prov-open-app"), "Step 2 should support launching desktop apps to sign in");
+  assert.ok(CLIENT_SCRIPT_PART.includes('id="provVendorLoginSec"'), "One-screen vendor modal should render unified Login section");
+  assert.ok(CLIENT_SCRIPT_PART.includes("provAddModalRefreshScan"), "Vendor/edit modal should include refresh scan button");
+  assert.ok(CLIENT_SCRIPT_PART.includes("data-prov-open-app"), "Vendor/edit modal should support launching desktop apps to sign in");
   assert.equal(CLIENT_SCRIPT_PART.includes("填写订阅账号"), false, "Manual subscription account step title must be removed");
   assert.equal(CLIENT_SCRIPT_PART.includes("请填写订阅账号（邮箱或用户名）"), false, "Manual subscription account validation must be removed");
 
-  console.log("account_discovery.test.js PASS (12/12 checks)");
+  // Test 13: Enabled providers with manually added / renamed accounts (no fingerprint/slotRef) should not resurface as pending candidates
+  const cfgBeforeManual = loadProvidersConfig();
+  const museProv = cfgBeforeManual.providers.find((p) => p.id === "muse");
+  if (museProv) {
+    museProv.enabled = true;
+    museProv.accounts = [{ id: "muse-main", label: "主账号" }];
+    museProv.activeAccountId = "muse-main";
+  } else {
+    cfgBeforeManual.providers.push({
+      id: "muse",
+      name: "Muse（个人版）",
+      adapter: "muse_app",
+      enabled: true,
+      order: 98,
+      activeAccountId: "muse-main",
+      accounts: [{ id: "muse-main", label: "主账号" }],
+    });
+  }
+  const wbProv = cfgBeforeManual.providers.find((p) => p.id === "workbuddy");
+  if (wbProv) {
+    wbProv.enabled = true;
+    wbProv.accounts = [{ id: "workbuddy-main", label: "自定义别名" }];
+    wbProv.activeAccountId = "workbuddy-main";
+  } else {
+    cfgBeforeManual.providers.push({
+      id: "workbuddy",
+      name: "WorkBuddy",
+      adapter: "workbuddy_local",
+      enabled: true,
+      order: 99,
+      activeAccountId: "workbuddy-main",
+      accounts: [{ id: "workbuddy-main", label: "自定义别名" }],
+    });
+  }
+  saveProvidersConfig(cfgBeforeManual);
+
+  fs.mkdirSync(path.join(fakeHome, ".workbuddy", "auth"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeHome, ".workbuddy", "auth", "workbuddy-desktop.info"),
+    JSON.stringify({
+      auth: {
+        accessToken: { $wbEncrypted: 1, envelope: "WB_TEST_ENVELOPE" },
+        domain: "www.workbuddy.cn",
+      },
+      account: {
+        uid: "11111111-2222-3333-4444-555555559999",
+        type: "personal",
+        loginMethod: "wechat",
+        lastLogin: true,
+      },
+    }),
+    "utf8",
+  );
+  const discAfterManualEnabled = discoverLocalAccounts({
+    homeOverride: fakeHome,
+    envOverride: { HOME: fakeHome },
+    installedItems: [],
+    allowKeychain: false,
+    getSettingFn,
+  });
+  assert.equal(
+    discAfterManualEnabled.candidates.some((c) => c.providerId === "muse" || c.providerId === "workbuddy"),
+    false,
+    "Enabled Muse/WorkBuddy with manual or renamed accounts must not resurface as pending candidates",
+  );
+  assert.ok(
+    discAfterManualEnabled.existingMatched.some((c) => c.providerId === "muse" && c.accountId === "muse-main"),
+    "Enabled Muse manual account should be reconciled into existingMatched",
+  );
+  assert.ok(
+    discAfterManualEnabled.existingMatched.some((c) => c.providerId === "workbuddy" && c.accountId === "workbuddy-main"),
+    "Enabled WorkBuddy renamed account should be reconciled into existingMatched",
+  );
+
+  console.log("account_discovery.test.js PASS (13/13 checks)");
 } finally {
   if (prevDataDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevDataDir;

@@ -1,4 +1,4 @@
-# Windows 使用指南（Gemini Cooperation）
+# Windows 使用指南（ChouChouPaw）
 
 > 状态：**代码已适配，未在 Windows 真机验证**。协作核心（提示词 / 会话 / 队列 / 额度 / 热点）
 > 以纯协作模式（cooperation-only）在浏览器中运行；macOS 原生 App 专属功能按下方降级表处理。
@@ -15,8 +15,8 @@
 ## 安装与启动
 
 ```powershell
-git clone https://github.com/rycan-top/gemini-cooperation.git
-cd gemini-cooperation
+git clone https://github.com/rycan-top/ChouChouPaw.git
+cd chouchoupaw
 .\start-windows.ps1
 ```
 
@@ -48,20 +48,20 @@ node src\index.js --cooperation-only --port 3848
 
 | 内容 | 路径 |
 | --- | --- |
-| 数据库 / 设置 / 密钥 | `%USERPROFILE%\.gemini-cooperation\`（`data.db`、`secrets.env`、`.env`） |
+| 数据库 / 设置 / 密钥 | `%USERPROFILE%\.chouchoupaw\`（`data.db`、`secrets.env`、`.env`） |
 | 导出文件 | `%USERPROFILE%\Documents\GeminiExports\`（可在设置中改，支持 `~/` 与 `~\` 前缀） |
 | MCP 运行状态（可选扩展） | `%USERPROFILE%\.gemini\mac-mcp-run\` |
 
 注意：若「文档」被 OneDrive 重定向，默认导出目录仍是
 `%USERPROFILE%\Documents\GeminiExports`，可在设置里指向 OneDrive 目录。
-备份/迁移：停服后复制整个 `.gemini-cooperation` 目录即可。
+备份/迁移：停服后复制整个 `.chouchoupaw` 目录即可。
 
 环境变量（可选）：
 
 | 变量 | 作用 |
 | --- | --- |
-| `GEMINI_COOPERATION_DB_PATH` | 自定义数据库文件路径 |
-| `GEMINI_COOPERATION_EXPORT_DIR` | 自定义导出目录 |
+| `CHOUCHOUPAW_DB_PATH` | 自定义数据库文件路径 |
+| `CHOUCHOUPAW_EXPORT_DIR` | 自定义导出目录 |
 | `MAC_MCP_ALLOWED_DIRS` | MCP 允许目录，Windows 用 `;` 分隔（如 `C:\Projects;D:\Work`） |
 | `MAC_MCP_SHELL` | 指定 shell（如 `C:\Program Files\PowerShell\7\pwsh.exe` 或 `cmd.exe`） |
 | `MAC_MCP_BASH_BIN` | 指定 Git Bash 路径（隧道脚本用） |

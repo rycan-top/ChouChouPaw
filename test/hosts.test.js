@@ -24,8 +24,8 @@ import {
 import { getCooperationToken, handleCooperationRequest } from "../src/cooperation/web.js";
 
 const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "gc-hosts-test-"));
-process.env.GEMINI_COOPERATION_HOSTS_PATH = path.join(tmpDir, "hosts.json");
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation-hosts-test.db");
+process.env.CHOUCHOUPAW_HOSTS_PATH = path.join(tmpDir, "hosts.json");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation-hosts-test.db");
 
 const mkLocal = (port = "") => `http://${["127", "0", "0", "1"].join(".")}${port ? `:${port}` : ""}`;
 

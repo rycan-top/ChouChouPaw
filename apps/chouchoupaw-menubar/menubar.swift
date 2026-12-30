@@ -46,7 +46,7 @@ extension AppDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        let aboutItem = NSMenuItem(title: tr("关于 Gemini Cooperation", "About Gemini Cooperation"), action: #selector(showAboutPanel), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: tr("关于 ChouChouPaw", "About ChouChouPaw"), action: #selector(showAboutPanel), keyEquivalent: "")
         aboutItem.target = self
         appMenu.addItem(aboutItem)
         let updateItem = NSMenuItem(title: tr("检查更新…", "Check for Updates…"), action: #selector(checkForUpdatesAction), keyEquivalent: "")
@@ -60,7 +60,7 @@ extension AppDelegate {
         toggleWinItem.target = self
         appMenu.addItem(toggleWinItem)
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: tr("退出 Gemini Cooperation", "Quit Gemini Cooperation"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: tr("退出 ChouChouPaw", "Quit ChouChouPaw"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
@@ -87,15 +87,71 @@ extension AppDelegate {
         NSApp.mainMenu = mainMenu
     }
 
+    private func makeChouChouPawMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+
+            // Ledge bar at bottom
+            let ledge = NSBezierPath()
+            ledge.lineWidth = 1.5
+            ledge.lineCapStyle = .round
+            ledge.move(to: NSPoint(x: 1.5, y: 3.4))
+            ledge.line(to: NSPoint(x: 16.5, y: 3.4))
+            ledge.stroke()
+
+            // Cat head & ears silhouette (flipped:false => y increases upward)
+            let head = NSBezierPath()
+            head.lineWidth = 1.35
+            head.lineJoinStyle = .round
+            head.lineCapStyle = .round
+            head.move(to: NSPoint(x: 3.8, y: 8.6))
+            head.curve(to: NSPoint(x: 4.5, y: 15.2), controlPoint1: NSPoint(x: 3.4, y: 11.4), controlPoint2: NSPoint(x: 3.7, y: 14.4))
+            head.curve(to: NSPoint(x: 7.4, y: 13.4), controlPoint1: NSPoint(x: 5.3, y: 15.7), controlPoint2: NSPoint(x: 6.7, y: 14.5))
+            head.curve(to: NSPoint(x: 10.6, y: 13.4), controlPoint1: NSPoint(x: 8.4, y: 13.8), controlPoint2: NSPoint(x: 9.6, y: 13.8))
+            head.curve(to: NSPoint(x: 13.5, y: 15.2), controlPoint1: NSPoint(x: 11.3, y: 14.5), controlPoint2: NSPoint(x: 12.7, y: 15.7))
+            head.curve(to: NSPoint(x: 14.2, y: 8.6), controlPoint1: NSPoint(x: 14.3, y: 14.4), controlPoint2: NSPoint(x: 14.6, y: 11.4))
+            head.curve(to: NSPoint(x: 12.8, y: 5.2), controlPoint1: NSPoint(x: 14.5, y: 6.8), controlPoint2: NSPoint(x: 13.9, y: 5.8))
+            head.curve(to: NSPoint(x: 5.2, y: 5.2), controlPoint1: NSPoint(x: 10.8, y: 4.3), controlPoint2: NSPoint(x: 7.2, y: 4.3))
+            head.curve(to: NSPoint(x: 3.8, y: 8.6), controlPoint1: NSPoint(x: 4.1, y: 5.8), controlPoint2: NSPoint(x: 3.5, y: 6.8))
+            head.close()
+            head.stroke()
+
+            // Forehead tabby tuft (P2 signature)
+            let tuft = NSBezierPath()
+            tuft.move(to: NSPoint(x: 8.3, y: 13.5))
+            tuft.line(to: NSPoint(x: 10.8, y: 13.2))
+            tuft.line(to: NSPoint(x: 11.7, y: 10.6))
+            tuft.line(to: NSPoint(x: 10.3, y: 10.8))
+            tuft.line(to: NSPoint(x: 9.6, y: 12.2))
+            tuft.line(to: NSPoint(x: 8.8, y: 11.3))
+            tuft.close()
+            tuft.fill()
+
+            // Eyes
+            NSBezierPath(ovalIn: NSRect(x: 6.0, y: 8.1, width: 1.7, height: 1.7)).fill()
+            NSBezierPath(ovalIn: NSRect(x: 10.3, y: 8.1, width: 1.7, height: 1.7)).fill()
+
+            // Tiny nose
+            NSBezierPath(ovalIn: NSRect(x: 8.45, y: 6.7, width: 1.1, height: 0.85)).fill()
+
+            // Left & right paws hanging over ledge
+            let leftPaw = NSBezierPath(roundedRect: NSRect(x: 3.3, y: 1.5, width: 3.1, height: 3.5), xRadius: 1.4, yRadius: 1.4)
+            leftPaw.fill()
+            let rightPaw = NSBezierPath(roundedRect: NSRect(x: 11.6, y: 1.5, width: 3.1, height: 3.5), xRadius: 1.4, yRadius: 1.4)
+            rightPaw.fill()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "ChouChouPaw"
+        return img
+    }
+
     func setupMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemini Cooperation") {
-                img.isTemplate = true
-                button.image = img
-            } else {
-                button.title = "✦"
-            }
+            button.image = makeChouChouPawMenuBarIcon()
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -124,6 +180,9 @@ extension AppDelegate {
         let vc = MenubarStatusPopoverViewController(
             basePortProvider: { [weak self] in
                 Int(self?.cooperationURL.port ?? 3848)
+            },
+            cooperationTokenProvider: { [weak self] in
+                self?.cooperationToken ?? ""
             },
             onOpenApp: { [weak self] tab in
                 guard let self else { return }
@@ -156,7 +215,7 @@ extension AppDelegate {
     func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let openItem = NSMenuItem(title: tr("打开 Gemini Cooperation", "Open Gemini Cooperation"), action: #selector(openMainWindowAction), keyEquivalent: "")
+        let openItem = NSMenuItem(title: tr("打开 ChouChouPaw", "Open ChouChouPaw"), action: #selector(openMainWindowAction), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 
@@ -172,13 +231,13 @@ extension AppDelegate {
         versionItem.isEnabled = false
         menu.addItem(versionItem)
 
-        let restartItem = NSMenuItem(title: tr("重启 Gemini Cooperation", "Restart Gemini Cooperation"), action: #selector(relaunchAppAction), keyEquivalent: "")
+        let restartItem = NSMenuItem(title: tr("重启 ChouChouPaw", "Restart ChouChouPaw"), action: #selector(relaunchAppAction), keyEquivalent: "")
         restartItem.target = self
         menu.addItem(restartItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: tr("退出 Gemini Cooperation", "Quit Gemini Cooperation"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: tr("退出 ChouChouPaw", "Quit ChouChouPaw"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         return menu
@@ -320,7 +379,7 @@ extension AppDelegate {
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "开机自启设置提示"
-                alert.informativeText = "请先将 Gemini Cooperation.app 放入 /Applications（应用程序）目录后再开启开机自启。\n\n详情：\(error.localizedDescription)"
+                alert.informativeText = "请先将 ChouChouPaw.app 放入 /Applications（应用程序）目录后再开启开机自启。\n\n详情：\(error.localizedDescription)"
                 alert.addButton(withTitle: "好")
                 alert.runModal()
             }
@@ -380,7 +439,7 @@ extension AppDelegate {
     @objc func showAboutPanel() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationName: "Gemini Cooperation",
+            .applicationName: "ChouChouPaw",
             .credits: NSAttributedString(
                 string: "Gemini 桌面协作面板（Mac / Windows）与本地智能工作台\n支持宋韵工笔 / 水墨双美学主题、多平台额度监控、40+ 全球 AI 热点、提示词与会话归档及可选 MCP 协同。",
                 attributes: [
@@ -502,7 +561,7 @@ extension AppDelegate {
     }
 
     @objc func captureRegionScreenshotToCooperation() {
-        let tmpFile = NSTemporaryDirectory() + "gemini-cooperation-shot-\(Int(Date().timeIntervalSince1970)).png"
+        let tmpFile = NSTemporaryDirectory() + "chouchoupaw-shot-\(Int(Date().timeIntervalSince1970)).png"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -1180,7 +1239,7 @@ extension AppDelegate {
     }
 
     /// Safely restore focus after a temporary AX switch to another app (e.g. Gemini/Muse/WorkBuddy):
-    /// - Never pop Gemini Cooperation to front unless it was actively key/frontmost before the switch.
+    /// - Never pop ChouChouPaw to front unless it was actively key/frontmost before the switch.
     /// - Never steal focus if the user already manually switched to another unrelated app mid-operation.
     func restoreFocusAfterTemporarySwitch(
         wasCoopFocused: Bool,

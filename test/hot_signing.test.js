@@ -77,18 +77,18 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
   const manifestUrl = `http://127.0.0.1:${port}/hot-manifest.json`;
 
   const prevEnv = {
-    GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-    GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
-    GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-    GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-    GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
+    CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+    CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
+    CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+    CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+    CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
   };
   try {
-    process.env.GEMINI_COOPERATION_SHELL_VERSION = curVer;
-    process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261219163919-b12f7bac";
-    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
-    process.env.GEMINI_COOPERATION_HOT_BUILD = "";
-    process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
+    process.env.CHOUCHOUPAW_SHELL_VERSION = curVer;
+    process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261219163919-b12f7bac";
+    process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
+    process.env.CHOUCHOUPAW_HOT_BUILD = "";
+    process.env.CHOUCHOUPAW_HOT_META_PATH = "";
 
     // Older remote build than bundled build -> MUST NOT trigger hot update
     const older = await checkForHotUpdate({ manifestUrl });
@@ -108,9 +108,9 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
 
     // Shell guards also present in Swift sources
     const repoRoot = path.resolve(import.meta.dirname, "..");
-    const engineSwift = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/engine_process.swift"), "utf8");
-    const updaterSwift = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/updater_shell.swift"), "utf8");
-    assert.ok(engineSwift.includes("GEMINI_COOPERATION_BUNDLED_BUILD"), "engine passes bundled build to Node");
+    const engineSwift = fs.readFileSync(path.join(repoRoot, "apps/chouchoupaw-menubar/engine_process.swift"), "utf8");
+    const updaterSwift = fs.readFileSync(path.join(repoRoot, "apps/chouchoupaw-menubar/updater_shell.swift"), "utf8");
+    assert.ok(engineSwift.includes("CHOUCHOUPAW_BUNDLED_BUILD"), "engine passes bundled build to Node");
     assert.ok(updaterSwift.includes("build <= bundledBuild"), "shell refuses applying stale hot bundle");
     assert.ok(updaterSwift.includes("activeResolved.hotBuild"), "shell deduplicates hot update against active hotBuild (decoupled from semver)");
     assert.ok(updaterSwift.includes("/api/cooperation/updates/hot"), "menu bar fallback update check also queries hot updates");
@@ -141,22 +141,22 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
   const appcastUrl = `http://127.0.0.1:${port}/appcast.xml`;
 
   const prevEnv = {
-    GEMINI_COOPERATION_APP_VERSION: process.env.GEMINI_COOPERATION_APP_VERSION,
-    GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-    GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-    GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-    GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
+    CHOUCHOUPAW_APP_VERSION: process.env.CHOUCHOUPAW_APP_VERSION,
+    CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+    CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+    CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+    CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
   };
   try {
     // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6:
     // Effective version (1.5.6) already equals remote release (1.5.6), so has_update MUST be false
     // (no misleading top banner or gear blue dot after hot update completed), while shell_behind=true
     // and hot_already_at_latest=true preserve full channel transparency.
-    process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
-    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.5";
-    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
-    process.env.GEMINI_COOPERATION_HOT_BUILD = "20261220120000-abc";
-    process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
+    process.env.CHOUCHOUPAW_APP_VERSION = "1.5.6";
+    process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.5";
+    process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
+    process.env.CHOUCHOUPAW_HOT_BUILD = "20261220120000-abc";
+    process.env.CHOUCHOUPAW_HOT_META_PATH = "";
 
     const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
     assert.equal(res.has_update, false);
@@ -167,8 +167,8 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     assert.ok(res.message.includes("热更新"));
 
     // Both shell and running are 1.5.6 -> clean up_to_date
-    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";
-    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
+    process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.6";
+    process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
     const upToDate = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
     assert.equal(upToDate.has_update, false);
     assert.equal(upToDate.status, "up_to_date");
@@ -201,19 +201,19 @@ test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot
   const manifestUrl = `http://127.0.0.1:${port}/hot-manifest.json`;
 
   const prevEnv = {
-    GEMINI_COOPERATION_APP_VERSION: process.env.GEMINI_COOPERATION_APP_VERSION,
-    GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-    GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-    GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-    GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
+    CHOUCHOUPAW_APP_VERSION: process.env.CHOUCHOUPAW_APP_VERSION,
+    CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+    CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+    CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+    CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
   };
   try {
     // Simulate older shell (1.5.6) whose env hasn't restarted yet, but disk already has 1.5.7 applied
-    process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
-    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";
-    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
-    process.env.GEMINI_COOPERATION_HOT_BUILD = "";
-    process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261219100000-old11111";
+    process.env.CHOUCHOUPAW_APP_VERSION = "1.5.6";
+    process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.6";
+    process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
+    process.env.CHOUCHOUPAW_HOT_BUILD = "";
+    process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261219100000-old11111";
 
     fs.writeFileSync(metaPath, JSON.stringify({
       version: "1.5.7",

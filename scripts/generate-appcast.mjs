@@ -13,9 +13,9 @@ const DC_XMLNS = "http://purl.org/dc/elements/1.1/";
 
 function parseArgs(argv) {
   const args = {
-    repo: "rycan-top/gemini-cooperation",
+    repo: "rycan-top/ChouChouPaw",
     minOs: "13.0",
-    title: "Gemini Cooperation",
+    title: "ChouChouPaw",
     notes: "",
     edSignature: process.env.SPARKLE_ED_SIGNATURE || "",
     checksums: "",
@@ -64,7 +64,7 @@ function escapeCdata(str) {
 function notesToSimpleHtml(notes, version) {
   const clean = String(notes || "").trim();
   if (!clean) {
-    return `<p>Gemini Cooperation v${escapeXml(version)} macOS 独立安装镜像。</p>`;
+    return `<p>ChouChouPaw v${escapeXml(version)} macOS 独立安装镜像。</p>`;
   }
   const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const items = [];
@@ -76,8 +76,8 @@ function notesToSimpleHtml(notes, version) {
 }
 
 export function buildAppcastXml({
-  title = "Gemini Cooperation",
-  repo = "rycan-top/gemini-cooperation",
+  title = "ChouChouPaw",
+  repo = "rycan-top/ChouChouPaw",
   version,
   buildNumber,
   dmgUrl,
@@ -141,7 +141,7 @@ async function main() {
     args.version = String(pkg.version || "1.5.1").replace(/^v/, "");
   }
   if (!args.dmg) {
-    const defaultDmg = path.resolve(process.cwd(), "dist", `Gemini-Cooperation-${args.version}-arm64-standalone.dmg`);
+    const defaultDmg = path.resolve(process.cwd(), "dist", `ChouChouPaw-${args.version}-arm64-standalone.dmg`);
     if (!fs.existsSync(defaultDmg)) {
       throw new Error(`DMG not found (pass --dmg <path>): ${defaultDmg}`);
     }

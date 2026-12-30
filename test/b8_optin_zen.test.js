@@ -93,15 +93,22 @@ try {
   const uiBundle = `${BODY_HTML}\n${PROV_JS}\n${SET_JS}`;
   assert.equal(uiBundle.includes("实验层"), false, "UI must never use the internal word '实验层'");
 
-  // 6. Trae stays unavailable
-  const traeSnap = await fetchQuota(
-    { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
-    { id: "trae-1", label: "main", authRef: "keychain:quota:trae-1" },
-    async () => { throw new Error("Trae must make zero requests"); },
+  // 6. Trae International stays unavailable (Trae CN is opt-in unofficial, default OFF)
+  const traeIntlSnap = await fetchQuota(
+    { id: "trae-intl", name: "Trae（国际版）", adapter: "unavailable", baseUrl: "" },
+    { id: "trae-intl-1", label: "main", authRef: "keychain:quota:trae-intl-1" },
+    async () => { throw new Error("Trae Intl must make zero requests"); },
   );
-  assert.equal(traeSnap.source, "unavailable");
+  assert.equal(traeIntlSnap.source, "unavailable");
 
-  console.log("PASS: b8_optin_zen.test.js (Zen default-OFF 0-req, opencode.db read-only, balanceMicroCents, 401, no 实验层, Trae unavailable)");
+  const traeCnOffSnap = await fetchQuota(
+    { id: "trae", name: "Trae", adapter: "local_auto", baseUrl: "https://api.trae.cn" },
+    { id: "trae-1", label: "main", authRef: "keychain:quota:trae-1" },
+    async () => { throw new Error("Trae CN must make zero requests when switch is OFF"); },
+  );
+  assert.equal(traeCnOffSnap.status, "disabled");
+
+  console.log("PASS: b8_optin_zen.test.js (Zen default-OFF 0-req, opencode.db read-only, balanceMicroCents, 401, no 实验层, Trae Intl unavailable + Trae CN default-OFF)");
 } finally {
   try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 }

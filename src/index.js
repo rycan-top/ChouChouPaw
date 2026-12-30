@@ -12,11 +12,13 @@ import { APP_VERSION, createMacMcpServer, getToolProfile, getMcpServerName } fro
 import { resolveToolProfile } from "./tool_profile.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
-import { broadcastCooperationEvent, handleCooperationRequest, startCooperationQueueScheduler } from "./cooperation/web.js";
+import { broadcastCooperationEvent, handleCooperationRequest, startCooperationQueueScheduler, triggerQueueAutoDelivery } from "./cooperation/web.js";
+import { handleMobileRemoteRequest } from "./cooperation/mobile_routes.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportTrace } from "./audit.js";
 import { restoreSavedTunnelIfNeeded, startTunnelHealthWatchdog } from "./tunnel.js";
+import { getEmbeddedTailscaleManager } from "./component_manager.js";
 
 function parseArgs(argv) {
   const envLocalPort = process.env.MAC_MCP_LOCAL_PORT ? Number(process.env.MAC_MCP_LOCAL_PORT) : null;
@@ -236,6 +238,16 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         oauth: Boolean(oauthProvider),
         dualPortIsolated,
       });
+      return;
+    }
+
+    // Mobile PWA remote control paths (/m, /m/api/*) live on 3847 with independent device-hash auth
+    if (
+      await handleMobileRemoteRequest(req, res, pathname, url, {
+        triggerAutoDelivery: triggerQueueAutoDelivery,
+        broadcastSse: broadcastCooperationEvent,
+      })
+    ) {
       return;
     }
 
@@ -570,7 +582,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
   if (dualPortIsolated) {
     console.error(`[mac-mcp-server] Dual-port isolation ENABLED: local UI strictly bound to 127.0.0.1:${localPort}`);
   }
-  console.error(`[mac-mcp-server] Gemini Cooperation Panel: http://127.0.0.1:${effectiveLocalUiPort}/cooperation`);
+  console.error(`[mac-mcp-server] ChouChouPaw Panel: http://127.0.0.1:${effectiveLocalUiPort}/cooperation`);
   console.error(`[mac-mcp-server] Audit & Snapshots Panel: http://127.0.0.1:${effectiveLocalUiPort}/audit`);
   console.error(`[mac-mcp-server] Allowed dirs: ${process.env.MAC_MCP_ALLOWED_DIRS || "*"}`);
   if (oauthProvider) {
@@ -599,6 +611,9 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         alreadyServingMcpPort: true,
         onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
       });
+      const tsHelper = getEmbeddedTailscaleManager({ targetPort: port });
+      tsHelper.on("status", (snap) => broadcastCooperationEvent("component_updated", snap));
+      tsHelper.restoreOnStartup().catch(() => {});
     }
   }
 }
@@ -622,7 +637,7 @@ async function startCooperationOnly({ port }) {
     if (pathname === "/health" && req.method === "GET") {
       sendJson(res, 200, {
         ok: true,
-        server: "gemini-cooperation",
+        server: "chouchoupaw",
         version: APP_VERSION,
         role: "cooperation-only",
         platform: process.platform,
@@ -663,7 +678,7 @@ async function startCooperationOnly({ port }) {
   installGracefulShutdown([server]);
   startParentPidWatchdog();
 
-  console.error(`[gemini-cooperation] Cooperation-only mode listening on http://127.0.0.1:${uiPort}/cooperation`);
+  console.error(`[chouchoupaw] Cooperation-only mode listening on http://127.0.0.1:${uiPort}/cooperation`);
 
   // Start local one-shot scheduled queue scanner (15s interval, local-only)
   startCooperationQueueScheduler();
@@ -682,6 +697,9 @@ async function startCooperationOnly({ port }) {
       alreadyServingMcpPort: false,
       onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
     });
+    const tsHelper = getEmbeddedTailscaleManager({ targetPort: mcpPort });
+    tsHelper.on("status", (snap) => broadcastCooperationEvent("component_updated", snap));
+    tsHelper.restoreOnStartup().catch(() => {});
   }
 }
 
@@ -697,6 +715,7 @@ function triggerGracefulShutdown(reason = "SIGTERM") {
     clearInterval(_parentWatchdogTimer);
     _parentWatchdogTimer = null;
   }
+  getEmbeddedTailscaleManager().shutdown().catch(() => {});
   console.error(`[mac-mcp-server] Shutting down (${reason})...`);
   const servers = Array.from(_managedHttpServers);
   if (servers.length === 0) {
@@ -738,7 +757,7 @@ function installGracefulShutdown(servers = []) {
 
 function startParentPidWatchdog() {
   if (_parentWatchdogTimer) return;
-  const parentPid = Number(process.env.GEMINI_COOPERATION_PARENT_PID || 0);
+  const parentPid = Number(process.env.CHOUCHOUPAW_PARENT_PID || 0);
   if (!Number.isInteger(parentPid) || parentPid <= 1) return;
   _parentWatchdogTimer = setInterval(() => {
     try {
@@ -765,7 +784,7 @@ if (config.doctor) {
     });
 } else if (config.cooperationOnly) {
   startCooperationOnly({ port: config.localPort || (config.port === 3847 ? 3848 : config.port) }).catch((err) => {
-    console.error("[gemini-cooperation] Fatal cooperation-only error:", err);
+    console.error("[chouchoupaw] Fatal cooperation-only error:", err);
     process.exit(1);
   });
 } else if (config.http) {

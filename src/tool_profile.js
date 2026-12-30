@@ -71,8 +71,8 @@ export function resolveToolProfile(raw) {
 }
 
 export function getUserEnvPath() {
-  return process.env.GEMINI_COOPERATION_ENV_FILE
-    || path.join(homeDir(), ".gemini-cooperation", ".env");
+  return process.env.CHOUCHOUPAW_ENV_FILE
+    || path.join(homeDir(), ".chouchoupaw", ".env");
 }
 
 /** Read MAC_MCP_TOOL_PROFILE from .env content; null when absent/commented. */

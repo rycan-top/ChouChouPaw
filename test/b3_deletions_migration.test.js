@@ -22,9 +22,9 @@ import { handleCooperationRequest } from "../src/cooperation/web.js";
 
 const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "gc-b3-del-"));
 const prevProvidersDir = process.env.GC_PROVIDERS_DIR;
-const prevDbPath = process.env.GEMINI_COOPERATION_DB_PATH;
+const prevDbPath = process.env.CHOUCHOUPAW_DB_PATH;
 process.env.GC_PROVIDERS_DIR = tmpDir;
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation.db");
 
 try {
   // ===== 1. DOM / HTML REAL NODE ABSENCE ASSERTIONS =====
@@ -54,7 +54,7 @@ try {
   assert.ok(allProviderIds.has("muse") && allProviderIds.has("muse-code"), "Muse must be split into Muse (personal) and Muse Code");
   assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse")?.adapter, "muse_app");
   assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse-code")?.adapter, "local_auto");
-  for (const unavailId of ["trae", "siliconflow", "qwen"]) {
+  for (const unavailId of ["trae-intl", "siliconflow", "qwen"]) {
     assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === unavailId)?.adapter, "unavailable", `${unavailId} must be unavailable`);
   }
   assert.ok(html.includes("https://ai.meta.com/muse/"), "Muse personal official URL must point to ai.meta.com/muse/");
@@ -201,7 +201,7 @@ try {
 } finally {
   if (prevProvidersDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevProvidersDir;
-  if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
-  else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
+  if (prevDbPath === undefined) delete process.env.CHOUCHOUPAW_DB_PATH;
+  else process.env.CHOUCHOUPAW_DB_PATH = prevDbPath;
   await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 }

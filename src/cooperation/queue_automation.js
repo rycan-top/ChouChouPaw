@@ -27,7 +27,7 @@ export const DEFAULT_VERIFY_MAX_RETRIES = 3;
 export function autoSettingsFromMap(map = {}) {
   return {
     auto_enabled: map.queue_automation_enabled !== "0",
-    auto_verify_gate: map.auto_verify_gate === "1",
+    auto_verify_gate: map.queue_automation_enabled !== "0",
     verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? DEFAULT_VERIFY_MAX_RETRIES) || 0)),
   };
 }

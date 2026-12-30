@@ -5,11 +5,11 @@ export const CLIENT_SCRIPT_PART = `(() => {
   try {
     window.webkit?.messageHandlers?.registerCooperationToken?.postMessage({ token: TOKEN });
   } catch {}
-  const VAR_HIST_KEY = "gemini_cooperation_var_history_v1";
-  const STYLE_KEY = "gemini_cooperation_style_v1";
-  const THEME_KEY = "gemini_cooperation_theme_ink_v2";
-  const MOUNTAIN_KEY = "gemini_cooperation_mountain_v1";
-  const COMPACT_KEY = "gemini_cooperation_compact_v1";
+  const VAR_HIST_KEY = "chouchoupaw_var_history_v1";
+  const STYLE_KEY = "chouchoupaw_style_v1";
+  const THEME_KEY = "chouchoupaw_theme_ink_v2";
+  const MOUNTAIN_KEY = "chouchoupaw_mountain_v1";
+  const COMPACT_KEY = "chouchoupaw_compact_v1";
   const PRESET_VALUES = {
     语言: ["TypeScript", "JavaScript", "Python", "Swift", "Go"],
     框架: ["Node.js", "React", "SwiftUI", "FastAPI"],
@@ -81,12 +81,12 @@ export const CLIENT_SCRIPT_PART = `(() => {
         window.__startAxPermissionWatch?.();
         toast("已打开系统设置 → 辅助功能，开启后将自动关闭提醒");
       } else {
-        toast("请在系统设置 → 隐私与安全性 → 辅助功能中勾选 Gemini Cooperation");
+        toast("请在系统设置 → 隐私与安全性 → 辅助功能中勾选 ChouChouPaw");
       }
     };
   }
   const DRAFT_KEY = "gc_queue_draft_v1";
-  const DRAFT_LS_PREFIX_CORE = "gemini_cooperation_draft_v1_";
+  const DRAFT_LS_PREFIX_CORE = "chouchoupaw_draft_v1_";
   function saveQueueDraftStorage(val) {
     try {
       const str = String(val || "");
@@ -331,7 +331,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
   applyCompact((() => { try { return localStorage.getItem(COMPACT_KEY) === "1"; } catch { return false; } })());
 
   const btnQuickStyle = document.getElementById("btnQuickStyle");
-  if (btnQuickStyle) {
+  if (btnQuickStyle && !document.getElementById("themeQuickMenu")) {
     btnQuickStyle.onclick = () => {
       const cur = document.documentElement.getAttribute("data-style") === "ink" ? "ink" : "song";
       const next = cur === "song" ? "ink" : "song";
@@ -339,6 +339,9 @@ export const CLIENT_SCRIPT_PART = `(() => {
       toast(next === "song" ? "已切换至「宋代美学 · 汝窑天青」" : "已切换至「水墨风 · 宣纸墨韵」");
     };
   }
+  window.__gcApplyStyle = applyStyle;
+  window.__gcApplyTheme = applyTheme;
+  window.__gcSyncAppearanceUI = syncAppearanceUI;
   const btnStyleSong = document.getElementById("btnStyleSong");
   const btnStyleInk = document.getElementById("btnStyleInk");
   if (btnStyleSong) btnStyleSong.onclick = () => { applyStyle("song", true); toast("已切换至「宋代美学」"); };
@@ -361,7 +364,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     applyCompact(!document.body.classList.contains("compact-mode"));
   };
 
-  const AUTO_SEND_KEY = "gemini_cooperation_auto_send_v1";
+  const AUTO_SEND_KEY = "chouchoupaw_auto_send_v1";
   let autoSendEnabled = true;
   const chkAutoSend = document.getElementById("chkAutoSendGemini");
   if (chkAutoSend) {
@@ -645,28 +648,28 @@ export const CLIENT_SCRIPT_PART = `(() => {
   document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
   window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
   const SECONDARY_TABS = new Set(["conversations", "prompts", "preview", "hosts"]);
-  // 「更多」横向展开剩余 Tab 一行展示；再次点击收起。状态不持久化，重启恢复首屏+更多
-  document.getElementById("navMoreBtn")?.addEventListener("click", (e) => {
-    const btn = e.currentTarget;
-    const secondary = document.getElementById("navSecondaryTabs");
-    const expanded = secondary?.hidden !== false;
-    if (secondary) secondary.hidden = !expanded;
-    btn.setAttribute("aria-expanded", String(expanded));
-    // 展开后「更多」文字隐藏，按钮本身变成分隔线「|」，点击分隔线收起
-    btn.classList.toggle("expanded", expanded);
-    btn.textContent = expanded ? "|" : "更多 ▸";
-    btn.title = expanded ? "收起会话、提示词、预览与服务器" : "展开会话、提示词、预览与服务器";
-    btn.setAttribute("aria-label", expanded ? "收起更多标签" : "展开更多标签");
-  });
+  // Legacy top-bar navMoreBtn handler disabled when sidebar shell is present
+  if (!document.getElementById("appSidebar")) {
+    document.getElementById("navMoreBtn")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      const secondary = document.getElementById("navSecondaryTabs");
+      const expanded = secondary?.hidden !== false;
+      if (secondary) secondary.hidden = !expanded;
+      btn.setAttribute("aria-expanded", String(expanded));
+      btn.classList.toggle("expanded", expanded);
+      btn.textContent = expanded ? "|" : "更多 ▸";
+      btn.title = expanded ? "收起会话、提示词、预览与服务器" : "展开会话、提示词、预览与服务器";
+      btn.setAttribute("aria-label", expanded ? "收起更多标签" : "展开更多标签");
+    });
+  }
   document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
       btn.classList.add("active");
-      // 当前页在次级区时高亮「更多」入口；展开状态不因选页收起
-      document.getElementById("navMoreBtn")?.classList.toggle("active", Boolean(btn.closest("#navSecondaryTabs")));
-      document.getElementById("view-" + btn.dataset.tab).classList.add("active");
+      document.getElementById("view-" + btn.dataset.tab)?.classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
+      try { window.__gcOnMainTabActivated?.(btn.dataset.tab); } catch {}
       if (btn.dataset.tab === "quota") {
         refreshQuotaPill(false);
         try { window.__gcOnPanelWake?.("tab_quota"); } catch {}
@@ -1406,7 +1409,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     \`;
   }
 
-  const CONV_FOLD_KEY = "gemini_cooperation_conv_folds_v2";
+  const CONV_FOLD_KEY = "chouchoupaw_conv_folds_v2";
   function readConvFoldMap() {
     try { return JSON.parse(localStorage.getItem(CONV_FOLD_KEY) || "{}") || {}; } catch { return {}; }
   }

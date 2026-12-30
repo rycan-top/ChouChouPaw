@@ -17,7 +17,7 @@ export function resolvePath(inputPath) {
 
 /**
  * Resolve a path against the active workspace when inputPath is relative
- * (avoiding ENOENT when the MCP server's process.cwd() is ~/.gemini-cooperation).
+ * (avoiding ENOENT when the MCP server's process.cwd() is ~/.chouchoupaw).
  */
 export function resolveWorkspacePath(inputPath, activeWorkspace = null, { preferExisting = true } = {}) {
   if (!inputPath || typeof inputPath !== "string") {

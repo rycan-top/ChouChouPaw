@@ -11,6 +11,7 @@ import {
   detectLocalProviderPlan,
   detectZCodeLocalMeta,
   readWorkBuddyLocalAuth,
+  readTraeCnLocalMeta,
   readSuperGrokLocalToken,
   readOpenCodeZenLocalAuth,
   readWindsurfCachedPlanInfo,
@@ -634,6 +635,36 @@ export function discoverLocalAccounts({
     }
   }
 
+  // Trae CN desktop client — explicit exception: memory-only tc envelope decrypt for credits only (never returns token here)
+  {
+    const trae = readTraeCnLocalMeta({ homeOverride: h, envOverride: env });
+    if (trae.found) {
+      const suffix = trae.userId ? ` ···${trae.userId.slice(-4)}` : "";
+      const identityLabel = trae.accountLabel || `Trae 国内版${suffix}`;
+      const slotRef = trae.path
+        ? (h && trae.path.startsWith(h) ? `~${trae.path.slice(h.length)}` : trae.path)
+        : "~/Library/Application Support/Trae CN/User/globalStorage/storage.json";
+      const isExpired = Boolean(trae.expired || trae.decryptFailed);
+      rawCandidates.push({
+        candidateId: computeAccountFingerprint("trae", slotRef, identityLabel),
+        providerId: "trae",
+        providerName: "Trae",
+        brand: "trae",
+        region: "cn",
+        sourceTool: "Trae CN",
+        identityLabel,
+        userId: trae.userId || "",
+        plan: "国内版",
+        authKind: "session_ref",
+        slotRef,
+        status: isExpired ? "expired" : "ok",
+        statusNote: isExpired
+          ? "检测到本机 Trae 国内版登录态，但令牌已过期或解密失败；请先在 Trae 重新登录，添加后在账号编辑弹窗开启非官方通道即可查积分。"
+          : "检测到本机 Trae 国内版登录态，添加后在账号编辑弹窗开启非官方通道即可查积分（令牌仅内存使用、不刷新、不落盘）。",
+      });
+    }
+  }
+
   // 10) Alibaba Bailian CLI (bl auth login --console) — read-only metadata only, never leaks tokens
   {
     const blPaths = [
@@ -968,6 +999,28 @@ export function discoverLocalAccounts({
       continue;
     }
 
+    // Provider is already enabled in the quota panel with a manually-added / renamed account
+    // (no discovery fingerprint/slotRef bound yet, e.g. muse-main "主账号" or workbuddy-main "吨吨吨").
+    // Treat actionable candidates as already added so they do not perpetually resurface as pending.
+    const manualEnabledMatch = (
+      prov?.enabled === true
+      && cand.status !== "discontinued"
+      && cand.status !== "proxy"
+    )
+      ? accts.find((a) => a && !a.fingerprint && !a.slotRef)
+      : null;
+    if (manualEnabledMatch) {
+      alreadyAddedCount += 1;
+      existingMatched.push({
+        ...cand,
+        alreadyAdded: true,
+        accountId: manualEnabledMatch.id,
+        changedFromAccountId: "",
+        changedFromLabel: "",
+      });
+      continue;
+    }
+
     candidates.push({
       ...cand,
       alreadyAdded: false,
@@ -1057,6 +1110,7 @@ export function autoSyncDiscoveredAccounts({
         "kimi-code-intl": "https://api.kimi.ai/coding/v1",
         workbuddy: "https://www.codebuddy.cn",
         "workbuddy-intl": "https://www.workbuddy.ai",
+        trae: "https://api.trae.cn",
         "bailian-plan": "https://coding.dashscope.aliyuncs.com",
         "bailian-intl": "https://dashscope-intl.aliyuncs.com",
       };
@@ -1160,6 +1214,7 @@ export async function confirmDiscoveredAccounts(
         "kimi-code-intl": "https://api.kimi.ai/coding/v1",
         workbuddy: "https://www.codebuddy.cn",
         "workbuddy-intl": "https://www.workbuddy.ai",
+        trae: "https://api.trae.cn",
         "bailian-plan": "https://coding.dashscope.aliyuncs.com",
         "bailian-intl": "https://dashscope-intl.aliyuncs.com",
       };

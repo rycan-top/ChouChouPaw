@@ -80,7 +80,7 @@ test("platform win32: homeDir / expandTilde / data dirs", () => {
   assert.equal(expandTilde("~/Documents", { env: WIN_ENV, platform: "win32" }), "C:\\Users\\Can\\Documents");
   assert.equal(expandTilde("~\\Documents", { env: WIN_ENV, platform: "win32" }), "C:\\Users\\Can\\Documents");
   assert.equal(expandTilde("~other/x", { env: WIN_ENV, platform: "win32" }), "~other/x");
-  assert.equal(cooperationDataDir({ env: WIN_ENV, platform: "win32" }), "C:\\Users\\Can\\.gemini-cooperation");
+  assert.equal(cooperationDataDir({ env: WIN_ENV, platform: "win32" }), "C:\\Users\\Can\\.chouchoupaw");
   assert.equal(defaultExportDir({ env: WIN_ENV, platform: "win32" }), "C:\\Users\\Can\\Documents\\GeminiExports");
 });
 

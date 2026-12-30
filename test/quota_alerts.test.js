@@ -364,15 +364,15 @@ test("settings & quota merge: alerts master switch in notify pane, account-scope
   const html = renderCooperationHtml("test-token");
   assert.ok(!html.includes('data-settings-tab="alerts"'), "sidebar must not have separate alerts tab");
   assert.ok(!html.includes('data-settings-pane="alerts"'), "separate alerts pane must be removed");
-  const notifyPane = html.match(/<section class="settings-pane" data-settings-pane="notify"[\s\S]*?<\/section>/);
+  const notifyPane = html.match(/<section class="settings-pane" data-settings-pane="(?:quota_)?notify"[\s\S]*?<\/section>/);
   assert.ok(notifyPane, "notify pane must exist");
   assert.ok(!notifyPane[0].includes('id="chkQuotaAlertEnabled"'), "no global master alert switch; per-model/account switches only");
   assert.ok(!notifyPane[0].includes('id="settingsQuotaAlertsSection"'), "per-model alert list must be moved out of Settings notify pane");
-  const featuresPane = html.match(/<section class="settings-pane" data-settings-pane="features"[\s\S]*?<\/section>/);
-  assert.ok(featuresPane, "features pane must exist");
-  assert.ok(!featuresPane[0].includes('id="settingsUnofficialChannelsSection"'), "unofficial switches must be moved to Manage Models drawer");
-  assert.ok(!featuresPane[0].includes('id="settingsUnifiedBalancesSection"'), "balances list must be moved to Manage Models drawer");
-  assert.ok(!featuresPane[0].includes('id="chkAutoDiscoverAccounts"'), "auto-discovery switch must be moved to Manage Models drawer");
+  const settingsDialog = html.match(/<dialog id="settingsDialog"[\s\S]*?<\/dialog>/) || html.match(/<section id="view-settings"[\s\S]*?<\/section>/);
+  assert.ok(settingsDialog, "settings container must exist");
+  assert.ok(!settingsDialog[0].includes('id="settingsUnofficialChannelsSection"'), "unofficial switches must be moved to Manage Models drawer");
+  assert.ok(!settingsDialog[0].includes('id="settingsUnifiedBalancesSection"'), "balances list must be moved to Manage Models drawer");
+  assert.ok(!settingsDialog[0].includes('id="chkAutoDiscoverAccounts"'), "auto-discovery switch must be moved to Manage Models drawer");
   assert.ok(html.includes('id="quotaAccountAlertSection"'), "built-in Google account edit dialog must host account-scoped alerts");
   assert.ok(html.includes('id="provEditAlertSec"'), "external provider edit modal must host account-scoped alerts");
   assert.ok(!html.includes('id="provDrawerUnofficialAllChk"'), "no global unofficial toggle in drawer; per-model edit toggle only");
@@ -483,4 +483,140 @@ test("quota alerts: independent thresholds per tier (5h / weekly / both) evaluat
     nowMs: 1_000_000,
   });
   assert.deepEqual(resBoth.notifications.map((n) => n.id), ["prov:openai:main:5h"], "both tier uses 20%, so 19% fires and 25% does not");
+});
+
+test("bailian-api free tier alerts: per-model pct & abs token thresholds + expiry reminder + per-account toggle", () => {
+  const nowMs = Date.parse("2026-12-30T12:00:00Z");
+  const provider = { id: "bailian-api", name: "阿里云百炼 按量 API" };
+  const acct = { id: "bl-rycan", label: "rycan" };
+  const poolKey = "prov:bailian-api:bl-rycan";
+  const snapshot = {
+    unifiedRecord: {
+      providerId: "bailian-api",
+      accountId: "bl-rycan",
+      accountLabel: "rycan",
+      status: "ok",
+      windows: [],
+      freeTier: {
+        totalModels: 2,
+        activeModels: 2,
+        totalRemainingTokens: 980_000,
+        totalGrantTokens: 2_000_000,
+        models: [
+          { model: "qwen4-max", remaining: 80_000, total: 1_000_000, used: 920_000, expiresAt: "2027-01-03T12:00:00Z", active: true, expired: false, exhausted: false },
+          { model: "qwen-audio-3.1", remaining: 900_000, total: 1_000_000, used: 100_000, expiresAt: null, active: true, expired: false, exhausted: false },
+        ],
+      },
+    },
+  };
+
+  const readings = extractProviderQuotaReadings(provider, acct, snapshot);
+  // 1. Default pct mode (<= 15%): only qwen4-max (8%) triggers, qwen-audio-3.1 (90%) does not
+  const resPct = evaluateQuotaAlerts({
+    readings,
+    config: {
+      enabled: true,
+      pool_threshold_units: { [poolKey]: "pct" },
+      pool_thresholds_pct: { [poolKey]: 15 },
+    },
+    state: null,
+    nowMs,
+  });
+  assert.ok(resPct.notifications.some((n) => n.id === `${poolKey}:ft:qwen4-max` && n.unit === "pct"), "qwen4-max at 8% must alert in pct mode");
+  assert.equal(resPct.notifications.some((n) => n.id === `${poolKey}:ft:qwen-audio-3.1`), false, "qwen-audio-3.1 at 90% must not alert");
+
+  // 2. Absolute tokens mode (<= 100,000 tokens): qwen4-max (80,000) triggers with token unit; qwen-audio-3.1 (900,000) does not
+  const resAbs = evaluateQuotaAlerts({
+    readings,
+    config: {
+      enabled: true,
+      pool_threshold_units: { [poolKey]: "abs" },
+      pool_abs_thresholds: { [poolKey]: 100_000 },
+    },
+    state: null,
+    nowMs,
+  });
+  const absNote = resAbs.notifications.find((n) => n.id === `${poolKey}:ft:qwen4-max`);
+  assert.ok(absNote && absNote.unit === "abs" && absNote.amount_unit === "tokens", "qwen4-max must alert in abs tokens mode");
+  assert.ok(absNote.body.includes("tokens"), "abs token alert body must show tokens unit");
+  assert.equal(resAbs.notifications.some((n) => n.id === `${poolKey}:ft:qwen-audio-3.1`), false, "qwen-audio-3.1 at 900k tokens must not alert");
+
+  // 3. Per-account toggle off suppresses all alerts for this ledger
+  const resOff = evaluateQuotaAlerts({
+    readings,
+    config: {
+      enabled: true,
+      disabled_pools: [poolKey],
+      pool_threshold_units: { [poolKey]: "abs" },
+      pool_abs_thresholds: { [poolKey]: 100_000 },
+    },
+    state: null,
+    nowMs,
+  });
+  assert.deepEqual(resOff.notifications, [], "disabled ledger must not alert");
+});
+
+test("credits dual_pool alerts (Trae / WorkBuddy): switch between pct and abs 积分 + recovery re-arming", () => {
+  const provider = { id: "trae", name: "Trae 国内版" };
+  const acct = { id: "trae-1", label: "rycan" };
+  const poolKey = "prov:trae:trae-1";
+  const makeSnap = (remaining, total = 600) => ({
+    unifiedRecord: {
+      providerId: "trae",
+      accountId: "trae-1",
+      accountLabel: "rycan",
+      status: "ok",
+      windows: [
+        { kind: "credits_pool", label: "月度积分", remaining, total, unit: "credits", usedPercent: Math.round(((total - remaining) / total) * 1000) / 10 },
+      ],
+    },
+  });
+
+  // 90 / 600 = 15%: triggers pct <= 20%, does NOT trigger abs <= 50 积分
+  const r90 = extractProviderQuotaReadings(provider, acct, makeSnap(90, 600));
+  const pctRes = evaluateQuotaAlerts({
+    readings: r90,
+    config: { enabled: true, pool_threshold_units: { [poolKey]: "pct" }, pool_thresholds_pct: { [poolKey]: 20 } },
+    state: null,
+    nowMs: 1_000_000,
+  });
+  assert.equal(pctRes.notifications.length, 1);
+  assert.equal(pctRes.notifications[0].unit, "pct");
+
+  const absNoFire = evaluateQuotaAlerts({
+    readings: r90,
+    config: { enabled: true, pool_threshold_units: { [poolKey]: "abs" }, pool_abs_thresholds: { [poolKey]: 50 } },
+    state: null,
+    nowMs: 1_000_000,
+  });
+  assert.equal(absNoFire.notifications.length, 0, "90 积分 > 50 积分 must not fire");
+
+  // Drop to 40 积分 -> fires in abs mode
+  const r40 = extractProviderQuotaReadings(provider, acct, makeSnap(40, 600));
+  const absFire = evaluateQuotaAlerts({
+    readings: r40,
+    config: { enabled: true, pool_threshold_units: { [poolKey]: "abs" }, pool_abs_thresholds: { [poolKey]: 50 } },
+    state: absNoFire.state,
+    nowMs: 2_000_000,
+  });
+  assert.equal(absFire.notifications.length, 1);
+  assert.equal(absFire.notifications[0].unit, "abs");
+  assert.ok(absFire.notifications[0].body.includes("40 积分") && absFire.notifications[0].body.includes("50 积分"));
+
+  // Recover to 80 积分 (> 50 + 5 hysteresis) -> re-arms, then drop to 30 积分 -> fires again
+  const r80 = extractProviderQuotaReadings(provider, acct, makeSnap(80, 600));
+  const recovered = evaluateQuotaAlerts({
+    readings: r80,
+    config: { enabled: true, pool_threshold_units: { [poolKey]: "abs" }, pool_abs_thresholds: { [poolKey]: 50 } },
+    state: absFire.state,
+    nowMs: 3_000_000,
+  });
+  const r30 = extractProviderQuotaReadings(provider, acct, makeSnap(30, 600));
+  const reFired = evaluateQuotaAlerts({
+    readings: r30,
+    config: { enabled: true, pool_threshold_units: { [poolKey]: "abs" }, pool_abs_thresholds: { [poolKey]: 50 }, cooldown_ms: 0 },
+    state: recovered.state,
+    nowMs: 4_000_000,
+  });
+  assert.equal(reFired.notifications.length, 1, "re-armed abs threshold must fire again after recovery");
 });

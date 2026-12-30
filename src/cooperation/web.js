@@ -82,6 +82,7 @@ import {
   LATE_EXPIRE_WINDOW_MS,
   getOrStartQueueScheduler,
   getScheduleStatusSummary,
+  updateLiveSessionBusySnapshot,
 } from "./queue_scheduler.js";
 import { isQueueAutoForwardOn, resolveQueueForwardChannel } from "./forward_channel.js";
 import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLocalSessions } from "./gemini_store.js";
@@ -105,6 +106,7 @@ import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { handleProvidersRoutes } from "./routes/providers.js";
 import { handleHostsRoutes } from "./routes/hosts.js";
 import { handleAgentsRoutes } from "./routes/agents.js";
+import { handleMobileAdminRoutes } from "./routes/mobile.js";
 import { checkForUpdates, checkForHotUpdate, getCachedUpdateStatus, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 import {
   expandTilde,
@@ -124,7 +126,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
 const HUD_DIR = path.join(__dirname, "hud");
-const VENDOR_CACHE_DIR = path.join(homeDir(), ".gemini-cooperation", "vendor-cache");
+const VENDOR_CACHE_DIR = path.join(homeDir(), ".chouchoupaw", "vendor-cache");
 const MERMAID_CDN_URLS = [
   "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
   "https://unpkg.com/mermaid@11/dist/mermaid.min.js",
@@ -220,7 +222,7 @@ let updatesCheckCache = null;
 setNativeNotificationHandler(({ title, body, sound } = {}) => {
   if (!nativeSseClients.size) return { ok: false, reason: "no_native_client" };
   const payload = `event: desktop_notify\ndata: ${JSON.stringify({
-    title: String(title || "Gemini Cooperation"),
+    title: String(title || "ChouChouPaw"),
     body: String(body || ""),
     sound: String(sound || "Tink"),
   })}\n\n`;
@@ -347,6 +349,32 @@ export function startCooperationQueueScheduler() {
   return getOrStartQueueScheduler({
     onEventFn: (type, payload) => {
       broadcastSse("schedule_event", { type, ...payload, ts: new Date().toISOString() });
+    },
+  });
+}
+
+export function triggerQueueAutoDelivery(itemId, { manualRetry = false, deferCount = 0 } = {}) {
+  const latest = getQueueItemById(itemId);
+  if (!latest || latest.status !== "pending") return Promise.resolve({ ok: true, skipped: true });
+  const enabled = isQueueAutoForwardOn(getSetting);
+  const composedText = composeQueueItemSendText(latest);
+  return deliverQueueItemToGeminiApp(latest, {
+    composedText,
+    manualRetry,
+    autoDeliverEnabled: enabled,
+    deferCount,
+    claimFn: claimQueueItemForDispatch,
+    settleFn: (id, tok, outcome) => {
+      const settled = settleQueueItemClaim(id, tok, outcome);
+      if (settled && outcome === "sent") cleanupQueueItemAttachments(id);
+      return settled;
+    },
+    updateDeliveryStateFn: setQueueItemDeliveryState,
+    scheduleRetryFn: (retryId, nextDefer, delayMs) => {
+      const t = setTimeout(() => {
+        triggerQueueAutoDelivery(retryId, { manualRetry: false, deferCount: nextDefer }).catch(() => {});
+      }, delayMs);
+      if (typeof t.unref === "function") t.unref();
     },
   });
 }
@@ -488,8 +516,8 @@ function ensureHotUpdatePolling() {
 function renderManifest() {
   return JSON.stringify(
     {
-      name: "Gemini Cooperation",
-      short_name: "Gemini Cooperation",
+      name: "ChouChouPaw",
+      short_name: "ChouChouPaw",
       start_url: "/cooperation",
       display: "standalone",
       background_color: "#F7F5EA",
@@ -582,6 +610,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   if (await handleProvidersRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleHostsRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleAgentsRoutes(req, res, effectivePath, url, routeCtx)) return true;
+  if (await handleMobileAdminRoutes(req, res, effectivePath, url, routeCtx)) return true;
 
   pathname = effectivePath;
 
@@ -1079,7 +1108,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
   if (pathname === "/api/cooperation/export" && req.method === "GET") {
     const bundle = exportBundle();
-    const filename = `gemini-cooperation-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const filename = `chouchoupaw-backup-${new Date().toISOString().slice(0, 10)}.json`;
     sendJson(res, 200, bundle, {
       "Content-Disposition": `attachment; filename="${filename}"`,
     });
@@ -1160,6 +1189,30 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.news_extra_sources_enabled !== undefined) {
         setSetting("news_extra_sources_enabled", body.news_extra_sources_enabled ? "1" : "0");
       }
+      if (body.freebies_mix_into_hot !== undefined) {
+        setSetting("freebies_mix_into_hot", body.freebies_mix_into_hot ? "1" : "0");
+      }
+      if (body.freebies_rsshub_base !== undefined) {
+        setSetting("freebies_rsshub_base", String(body.freebies_rsshub_base || "").trim().replace(/\/+$/, ""));
+      }
+      if (Array.isArray(body.freebies_disabled_sources)) {
+        setSetting(
+          "freebies_disabled_sources",
+          JSON.stringify(body.freebies_disabled_sources.map((x) => String(x || "").trim()).filter(Boolean)),
+        );
+      }
+      if (body.freebies_custom_keywords && typeof body.freebies_custom_keywords === "object") {
+        setSetting(
+          "freebies_custom_keywords",
+          JSON.stringify({
+            include: Array.isArray(body.freebies_custom_keywords.include) ? body.freebies_custom_keywords.include : [],
+            exclude: Array.isArray(body.freebies_custom_keywords.exclude) ? body.freebies_custom_keywords.exclude : [],
+          }),
+        );
+      }
+      if (body.freebies_profile && typeof body.freebies_profile === "object") {
+        setSetting("freebies_profile", JSON.stringify(body.freebies_profile));
+      }
       if (body.hosts_enabled !== undefined) setSetting("hosts_enabled", body.hosts_enabled ? "1" : "0");
       if (body.ui_language !== undefined) {
         const nextLang = String(body.ui_language || "").toLowerCase().startsWith("en") ? "en" : "zh";
@@ -1239,7 +1292,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           sendJson(res, 400, { ok: false, error: `未知工具档位：${body.tool_profile}` });
           return true;
         }
-        // Persist to ~/.gemini-cooperation/.env (throws on failure -> 500,
+        // Persist to ~/.chouchoupaw/.env (throws on failure -> 500,
         // never silent) and apply to this process immediately: the HTTP MCP
         // endpoint builds a fresh server per request and re-reads the env,
         // so no engine restart is needed. Gemini still needs a new
@@ -1589,6 +1642,19 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         return true;
       }
 
+      if (action === "unschedule") {
+        const updated = updateQueueItem(qId, {
+          status: "pending",
+          scheduled_at: "",
+          schedule_status: "",
+          is_paused: false,
+          failure_reason: "",
+          updated_by: "User",
+        });
+        sendJson(res, 200, { ok: true, action, item: updated, schedule: getScheduleStatusSummary() });
+        return true;
+      }
+
       if (action === "cancel") {
         const updated = updateQueueItem(qId, {
           status: "done",
@@ -1608,6 +1674,19 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       }
 
       sendJson(res, 400, { ok: false, error: `Unsupported schedule action: ${action}` });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/session-busy-snapshot" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const transition = updateLiveSessionBusySnapshot(body || {});
+      if (transition.becameIdle && getSetting("scheduled_send_enabled", "0") === "1") {
+        const scheduler = startCooperationQueueScheduler();
+        if (scheduler && typeof scheduler.runTick === "function") {
+          scheduler.runTick().catch(() => {});
+        }
+      }
+      sendJson(res, 200, { ok: true, ...transition });
       return true;
     }
 
@@ -1794,6 +1873,25 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     const queueItemMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)$/);
     if (queueItemMatch && req.method === "PATCH") {
       const body = await readJsonBody(req);
+      if (Object.prototype.hasOwnProperty.call(body, "scheduled_at")) {
+        const rawSched = String(body.scheduled_at || "").trim();
+        if (rawSched) {
+          const parsedMs = Date.parse(rawSched);
+          if (!Number.isFinite(parsedMs)) {
+            sendJson(res, 400, { ok: false, error: "定时发送时间格式无效" });
+            return true;
+          }
+          body.scheduled_at = new Date(parsedMs).toISOString();
+          if (!body.schedule_status) body.schedule_status = "scheduled";
+          if (!body.status) body.status = "pending";
+          if (body.is_paused === undefined) body.is_paused = false;
+          if (body.failure_reason === undefined) body.failure_reason = "";
+        } else {
+          body.scheduled_at = "";
+          if (body.schedule_status === undefined) body.schedule_status = "";
+          if (body.failure_reason === undefined) body.failure_reason = "";
+        }
+      }
       const item = updateQueueItem(decodeURIComponent(queueItemMatch[1]), body);
       if (!item) {
         sendJson(res, 404, { ok: false, error: "Queue item not found" });

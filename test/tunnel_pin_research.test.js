@@ -39,8 +39,8 @@ const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mac-mcp-ops-test-"));
 process.env.MAC_MCP_DISABLE_NOTIFY = "1";
 process.env.MAC_MCP_PIN_STATE_PATH = path.join(tmpDir, "pin-gate.json");
 process.env.MAC_MCP_RESEARCH_DIR = path.join(tmpDir, "research-jobs");
-process.env.GEMINI_COOPERATION_GEMINI_APP_INSTALLED = "1";
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
+process.env.CHOUCHOUPAW_GEMINI_APP_INSTALLED = "1";
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation.db");
 resetWebBridgeStateForTest();
 
 try {

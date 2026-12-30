@@ -66,7 +66,7 @@ assert.equal(
   "",
   "raw commit subject must be stripped to empty so modal shows friendly fallback"
 );
-const cleanedStructured = cleanReleaseNotes(formattedMd + "\n\n### macOS 安装包（macOS 13+）\n- Gemini-Cooperation-1.5.18-arm64-standalone.dmg\n");
+const cleanedStructured = cleanReleaseNotes(formattedMd + "\n\n### macOS 安装包（macOS 13+）\n- ChouChouPaw-1.5.18-arm64-standalone.dmg\n");
 assert.ok(cleanedStructured.includes("新增功能"));
 assert.ok(cleanedStructured.includes("体验优化"));
 assert.ok(cleanedStructured.includes("问题修复"));

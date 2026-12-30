@@ -75,10 +75,10 @@ export function splitPathList(raw, platform = process.platform) {
     .filter(Boolean);
 }
 
-/** Default local data directory: ~/.gemini-cooperation (all platforms). */
+/** Default local data directory: ~/.chouchoupaw (all platforms). */
 export function cooperationDataDir(options = {}) {
   const platform = options.platform || process.platform;
-  return pathFor(platform).join(homeDir({ ...options, platform }), ".gemini-cooperation");
+  return pathFor(platform).join(homeDir({ ...options, platform }), ".chouchoupaw");
 }
 
 /** Default export directory: ~/Documents/GeminiExports (all platforms). */
@@ -163,7 +163,7 @@ export function resolvePowerShell({ env = process.env, platform = process.platfo
  * falling back to %ComSpec% (cmd.exe). Override with MAC_MCP_SHELL.
  */
 export function resolveShell({ env = process.env, platform = process.platform, existsSync = fs.existsSync } = {}) {
-  const explicit = String(env?.MAC_MCP_SHELL || env?.GEMINI_COOPERATION_SHELL || "").trim();
+  const explicit = String(env?.MAC_MCP_SHELL || env?.CHOUCHOUPAW_SHELL || "").trim();
   if (explicit) return explicit;
 
   if (platform === "win32") {
@@ -579,7 +579,7 @@ let nativeNotificationHandler = null;
 /**
  * Register a native desktop host notification handler (e.g. macOS Swift app
  * UNUserNotificationCenter via SSE bridge) so notifications display the real
- * Gemini Cooperation App icon instead of osascript's Script Editor icon.
+ * ChouChouPaw App icon instead of osascript's Script Editor icon.
  */
 export function setNativeNotificationHandler(fn) {
   nativeNotificationHandler = typeof fn === "function" ? fn : null;
@@ -597,7 +597,7 @@ export async function sendNotification(title, message, options = {}) {
   if (platform === "darwin" && nativeNotificationHandler && !options.execFile) {
     try {
       const res = await nativeNotificationHandler({
-        title: String(title || "Gemini Cooperation"),
+        title: String(title || "ChouChouPaw"),
         body: String(message || ""),
         sound: String(options.sound || "Tink"),
       });
@@ -860,7 +860,7 @@ function escapeXmlText(value) {
  * invocation without spawning anything.
  */
 export function buildNotifyCommand(title, body, { platform = process.platform } = {}) {
-  const safeTitle = String(title ?? "").trim() || "Gemini Cooperation";
+  const safeTitle = String(title ?? "").trim() || "ChouChouPaw";
   const safeBody = String(body ?? "").trim();
   if (platform === "darwin") {
     return {
@@ -880,7 +880,7 @@ export function buildNotifyCommand(title, body, { platform = process.platform } 
       `$xml = New-Object Windows.Data.Xml.Dom.XmlDocument`,
       `$xml.LoadXml('${escapePowerShellSingleQuoted(toastXml)}')`,
       "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml",
-      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Gemini Cooperation').Show($toast)",
+      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('ChouChouPaw').Show($toast)",
     ].join("; ");
     return {
       channel: "windows-toast",
@@ -912,7 +912,7 @@ export async function notify(title, body, {
   if (platform === "darwin" && nativeNotificationHandler && !execFileFn) {
     try {
       const res = await nativeNotificationHandler({
-        title: String(title ?? "").trim() || "Gemini Cooperation",
+        title: String(title ?? "").trim() || "ChouChouPaw",
         body: String(body ?? "").trim(),
       });
       if (res?.ok) return { ok: true, channel: "native-app" };

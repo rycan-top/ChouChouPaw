@@ -9,7 +9,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-queue-auto-"));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chouchoupaw-queue-auto-"));
 const repoDir = path.join(tmpRoot, "repo");
 const repo2Dir = path.join(tmpRoot, "repo2");
 for (const dir of [repoDir, repo2Dir]) {
@@ -30,13 +30,13 @@ execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
 execFileSync("git", ["-C", repo2Dir, "add", "-A"]);
 execFileSync("git", ["-C", repo2Dir, "commit", "-q", "-m", "init"]);
 
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
-process.env.GEMINI_COOPERATION_CHECKPOINT_DIR = path.join(tmpRoot, "checkpoints");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "cooperation.db");
+process.env.CHOUCHOUPAW_CHECKPOINT_DIR = path.join(tmpRoot, "checkpoints");
 process.env.MAC_MCP_SNAPSHOT_DIR = path.join(tmpRoot, "snapshots");
 process.env.MAC_MCP_CONTROL_STATE_PATH = path.join(tmpRoot, "control.json");
 process.env.MAC_MCP_AUDIT_LOG = path.join(tmpRoot, "audit.jsonl");
 process.env.MAC_MCP_WORKSPACE_STATE_PATH = path.join(tmpRoot, "workspace.json");
-process.env.GEMINI_COOPERATION_LOG_DIR = path.join(tmpRoot, "logs");
+process.env.CHOUCHOUPAW_LOG_DIR = path.join(tmpRoot, "logs");
 
 const {
   AUTO_HANDOFF_END, AUTO_HANDOFF_MAX_ENTRIES, AUTO_HANDOFF_START,
@@ -234,22 +234,13 @@ async function reqJson(method, pathname, body = undefined) {
 }
 
 try {
-  // Settings defaults: auto-write HANDOFF defaults ON; auto Verify Gate defaults OFF (opt-in)
-  // so it never silently injects auto-fix tasks into the user's queue unless explicitly enabled.
+  // Settings defaults: auto-write HANDOFF and built-in Verify Gate both default ON
+  // (in-place self-heal never injects new queue items).
   let r = await reqJson("GET", "/api/cooperation/settings");
-  assert.equal(r.data.auto_verify_gate, false, "auto Verify Gate defaults off (opt-in)");
+  assert.equal(r.data.auto_verify_gate, true, "built-in Verify Gate defaults on");
   assert.equal(r.data.auto_write_handoff, true, "auto write HANDOFF defaults on");
 
-  // Default OFF: coding task is NOT auto-bound to Verify Gate
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_0", is_new_session: true,
-    text: "帮我实现队列自动化功能",
-  });
-  assert.equal(r.status, 200);
-  assert.equal(r.data.verify, null, "default off: coding task is not auto-bound to Verify Gate");
-
-  // Opt-in ON: coding task infers Verify Gate silently while no auto chips are injected
-  await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: true });
+  // Default ON: coding task infers Verify Gate silently while no auto chips are injected
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
     session_key: "sess_auto_1", is_new_session: true,
     text: "帮我实现队列自动化功能",
@@ -266,16 +257,6 @@ try {
   });
   assert.equal(r.data.coding_task, false);
   assert.equal(r.data.verify, null, "chat is never bound to Verify Gate");
-
-  // Verify toggle off -> no verify
-  r = await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: false });
-  assert.equal(r.data.settings.auto_verify_gate, false);
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_2", is_new_session: true, text: "帮我实现新功能并修复 bug",
-  });
-  assert.deepEqual(r.data.chips, []);
-  assert.equal(r.data.verify, null, "toggle off: no auto verify");
-  await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: true });
 
   // Sent queue item carrying a gate (new-chat direct send path):
   // created already-sent, verify pending, never dispatched again.

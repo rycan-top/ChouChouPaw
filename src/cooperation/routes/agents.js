@@ -10,6 +10,7 @@ const SAFE_AGENT_LOGIN_COMMANDS = {
   grok: "grok login",
   "cursor-agent": "cursor-agent login",
   "command-code": "command-code login",
+  "trae-cli": "traecli login",
   kimi: "kimi login",
   amp: "amp login",
   droid: "droid login",
@@ -18,6 +19,7 @@ const SAFE_AGENT_LOGIN_COMMANDS = {
 };
 import {
   AGENT_DICTIONARY,
+  detectTraeCliAuthStatus,
   displayGroups,
   listAgentsView,
   setAgentEnabled,
@@ -65,8 +67,9 @@ function enrichAgentsWithAuthStatus(view) {
       ? "gemini-app"
       : (a?.provider_id || a?.providerId || DICT_PROVIDER_BY_ID.get(a.id) || AGENT_PROVIDER_FALLBACK[a.id] || "");
     const pid = String(rawPid).trim().toLowerCase();
-    // Strict subset rule: MCP only displays tools belonging to the Home Quota supported universe (plus user custom CLIs).
-    if (a.source !== "custom" && (!pid || !quotaUniverse.has(pid))) {
+    // Fact-based scanning rule: NEVER drop scanned CLIs (dictionary, custom, or unregistered).
+    // Only filter non-CLI desktop shells outside the quota universe.
+    if (a.kind !== "cli" && a.source !== "custom" && (!pid || !quotaUniverse.has(pid))) {
       continue;
     }
     const out = pid ? { ...a, provider_id: pid } : { ...a };
@@ -75,8 +78,21 @@ function enrichAgentsWithAuthStatus(view) {
       enriched.push(out);
       continue;
     }
-    const st = pid && authMap[pid] ? authMap[pid] : null;
-    enriched.push(st ? { ...out, auth_status: st } : out);
+    const discSt = pid && authMap[pid] ? authMap[pid] : null;
+    const cliSt = a.auth_status || null;
+    let finalAuth = cliSt;
+    if (discSt) {
+      // Rich discovery status (e.g. proxy host, plan name, expired) takes precedence unless
+      // a live status_cmd already proved a definitive status while discovery only saw missing.
+      const discIsDefinitive = discSt.status === "ok" || discSt.status === "proxy" || discSt.status === "expired" || discSt.status === "discontinued" || discSt.status === "changed";
+      if (discIsDefinitive || !cliSt || cliSt.status === "unknown") {
+        const loggedIn = discSt.status === "ok" || discSt.status === "proxy"
+          ? true
+          : (discSt.status === "not_logged_in" || discSt.status === "expired" || discSt.status === "missing" ? false : null);
+        finalAuth = { ...discSt, loggedIn };
+      }
+    }
+    enriched.push(finalAuth ? { ...out, auth_status: finalAuth } : out);
   }
   let modelApiItems = [];
   try {
@@ -119,7 +135,7 @@ export async function handleAgentsRoutes(req, res, pathname, url, ctx = {}) {
         ? body.ids
         : (body.id ? [String(body.id)] : null);
       const timeoutMs = Number.isFinite(Number(body.timeout_ms)) ? Number(body.timeout_ms) : 25_000;
-      const probeRes = await probeEnabledCliAgents({ ids, timeoutMs, force: true });
+      const probeRes = await probeEnabledCliAgents({ ids, timeoutMs, force: true, allowDisabled: Boolean(ids && ids.length) });
       sendJson(res, 200, probeRes);
       return true;
     }

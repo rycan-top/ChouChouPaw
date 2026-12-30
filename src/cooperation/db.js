@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile);
 export const cooperationEvents = new EventEmitter();
 cooperationEvents.setMaxListeners(50);
 
-const DEFAULT_DB_DIR = path.join(homeDir(), ".gemini-cooperation");
+const DEFAULT_DB_DIR = path.join(homeDir(), ".chouchoupaw");
 const DEFAULT_EXPORT_DIR = path.join(homeDir(), "Documents", "GeminiExports");
 
 let cachedDb = null;
@@ -35,12 +35,12 @@ export function isFts5Supported() {
 }
 
 export function getCooperationDbPath() {
-  return process.env.GEMINI_COOPERATION_DB_PATH || path.join(DEFAULT_DB_DIR, "data.db");
+  return process.env.CHOUCHOUPAW_DB_PATH || path.join(DEFAULT_DB_DIR, "data.db");
 }
 
 export function getDefaultExportDir() {
-  if (process.env.GEMINI_COOPERATION_EXPORT_DIR) {
-    return path.resolve(expandTilde(process.env.GEMINI_COOPERATION_EXPORT_DIR));
+  if (process.env.CHOUCHOUPAW_EXPORT_DIR) {
+    return path.resolve(expandTilde(process.env.CHOUCHOUPAW_EXPORT_DIR));
   }
   try {
     const custom = getSetting("export_dir", "");
@@ -312,7 +312,35 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "failure_reason")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN failure_reason TEXT NOT NULL DEFAULT '';");
   }
+  if (!queueCols.some((col) => col.name === "client_msg_id")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT '';");
+  }
   db.exec("CREATE INDEX IF NOT EXISTS idx_queue_scheduled ON queue_items(schedule_status, scheduled_at);");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_queue_client_msg_id ON queue_items(client_msg_id);");
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mobile_devices (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      user_agent TEXT NOT NULL DEFAULT '',
+      paired_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      revoked_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_mobile_devices_hash ON mobile_devices(token_hash);
+
+    CREATE TABLE IF NOT EXISTS mobile_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT NOT NULL DEFAULT '',
+      device_name TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      target_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mobile_audit_created ON mobile_audit_logs(created_at DESC);
+  `);
 
   // Safe schema migrations for folders (Folder-as-Project)
   const folderCols = db.prepare("PRAGMA table_info(folders)").all();
@@ -468,6 +496,18 @@ export function getDb() {
   }
   if (!intelCols.some((col) => col.name === "risk_note")) {
     db.exec("ALTER TABLE intel_items ADD COLUMN risk_note TEXT NOT NULL DEFAULT '';");
+  }
+  if (!intelCols.some((col) => col.name === "deal_mode")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN deal_mode TEXT NOT NULL DEFAULT 'window';");
+  }
+  if (!intelCols.some((col) => col.name === "channel")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN channel TEXT NOT NULL DEFAULT 'ai_cloud';");
+  }
+  if (!intelCols.some((col) => col.name === "dead_count")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN dead_count INTEGER NOT NULL DEFAULT 0;");
+  }
+  if (!intelCols.some((col) => col.name === "last_checked_at")) {
+    db.exec("ALTER TABLE intel_items ADD COLUMN last_checked_at TEXT;");
   }
   db.exec(
     "CREATE INDEX IF NOT EXISTS idx_intel_items_process ON intel_items(tab_group, process_status, day_key DESC, published_at DESC);",
@@ -1721,10 +1761,19 @@ function formatQueueRow(row) {
     schedule_status: row.schedule_status || "",
     attempts: Math.max(0, Number(row.attempts || 0)),
     failure_reason: row.failure_reason || "",
+    client_msg_id: row.client_msg_id || "",
     sort_order: Number(row.sort_order || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+export function findQueueItemByClientMsgId(clientMsgId) {
+  const clean = String(clientMsgId || "").trim().slice(0, 120);
+  if (!clean) return null;
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM queue_items WHERE client_msg_id = ? LIMIT 1").get(clean);
+  return formatQueueRow(row);
 }
 
 export function getQueueItemById(id) {
@@ -1803,9 +1852,17 @@ export function addQueueItem({
   schedule_status = "",
   attempts = 0,
   failure_reason = "",
+  client_msg_id = "",
   status = "pending",
 }) {
   const db = getDb();
+  const cleanClientMsgId = String(client_msg_id || "").trim().slice(0, 120);
+  if (cleanClientMsgId) {
+    const existingDup = db.prepare("SELECT * FROM queue_items WHERE client_msg_id = ? LIMIT 1").get(cleanClientMsgId);
+    if (existingDup) {
+      return formatQueueRow(existingDup);
+    }
+  }
   const clean = String(content || "").trim();
   const incomingImages = [];
   if (Array.isArray(images) && images.length > 0) {
@@ -1856,8 +1913,8 @@ export function addQueueItem({
   const initialAttempts = Math.max(0, Math.round(Number(attempts) || 0));
   const initialFailureReason = String(failure_reason || "").trim().slice(0, 400);
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, skip_mcp, target_channel, scheduled_at, schedule_status, attempts, failure_reason, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, skip_mcp, target_channel, scheduled_at, schedule_status, attempts, failure_reason, client_msg_id, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1886,6 +1943,7 @@ export function addQueueItem({
     initialScheduleStatus,
     initialAttempts,
     initialFailureReason,
+    cleanClientMsgId,
     order,
     ts,
     ts,
@@ -2853,6 +2911,88 @@ export async function exportFolderDigest({
   };
 }
 
+// ==================== MOBILE REMOTE DEVICES & AUDIT ====================
+
+export function listMobileDevicesDb({ includeRevoked = false } = {}) {
+  const db = getDb();
+  const rows = includeRevoked
+    ? db.prepare("SELECT * FROM mobile_devices ORDER BY paired_at DESC").all()
+    : db.prepare("SELECT * FROM mobile_devices WHERE revoked_at = '' ORDER BY last_seen_at DESC, paired_at DESC").all();
+  return rows.map((r) => ({ ...r }));
+}
+
+export function upsertMobileDeviceDb({ id, name, token_hash, user_agent = "" }) {
+  const db = getDb();
+  const ts = nowIso();
+  db.prepare(
+    `INSERT INTO mobile_devices (id, name, token_hash, user_agent, paired_at, last_seen_at, revoked_at)
+     VALUES (?, ?, ?, ?, ?, ?, '')`,
+  ).run(
+    String(id),
+    String(name || "移动设备").slice(0, 64),
+    String(token_hash),
+    String(user_agent || "").slice(0, 200),
+    ts,
+    ts,
+  );
+  const created = db.prepare("SELECT * FROM mobile_devices WHERE id = ?").get(String(id));
+  emitChange("mobile_devices", "paired", String(id));
+  return created ? { ...created } : null;
+}
+
+export function findMobileDeviceByHashDb(tokenHash) {
+  const clean = String(tokenHash || "").trim();
+  if (!clean) return null;
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM mobile_devices WHERE token_hash = ? LIMIT 1").get(clean);
+  return row ? { ...row } : null;
+}
+
+export function touchMobileDeviceDb(id) {
+  const db = getDb();
+  const ts = nowIso();
+  db.prepare("UPDATE mobile_devices SET last_seen_at = ? WHERE id = ?").run(ts, String(id));
+}
+
+export function revokeMobileDeviceDb(id) {
+  const db = getDb();
+  const existing = db.prepare("SELECT * FROM mobile_devices WHERE id = ?").get(String(id));
+  if (!existing) return null;
+  const ts = nowIso();
+  db.prepare("UPDATE mobile_devices SET revoked_at = ? WHERE id = ?").run(ts, String(id));
+  const updated = db.prepare("SELECT * FROM mobile_devices WHERE id = ?").get(String(id));
+  emitChange("mobile_devices", "revoked", String(id));
+  return updated ? { ...updated } : null;
+}
+
+export function appendMobileAuditLogDb({ device_id = "", device_name = "", action, target_id = "", summary = "" }) {
+  const db = getDb();
+  const ts = nowIso();
+  db.prepare(
+    `INSERT INTO mobile_audit_logs (device_id, device_name, action, target_id, summary, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    String(device_id || "").slice(0, 64),
+    String(device_name || "").slice(0, 64),
+    String(action || "").slice(0, 48),
+    String(target_id || "").slice(0, 80),
+    String(summary || "").slice(0, 240),
+    ts,
+  );
+  // Keep latest 500 mobile audit entries
+  db.prepare(
+    `DELETE FROM mobile_audit_logs WHERE id NOT IN (SELECT id FROM mobile_audit_logs ORDER BY id DESC LIMIT 500)`,
+  ).run();
+  emitChange("mobile_audit", action, String(target_id || ""));
+  return { device_id, device_name, action, target_id, summary, created_at: ts };
+}
+
+export function listMobileAuditLogsDb(limit = 50) {
+  const db = getDb();
+  const n = Math.max(1, Math.min(200, Number(limit) || 50));
+  return db.prepare("SELECT * FROM mobile_audit_logs ORDER BY id DESC LIMIT ?").all(n).map((r) => ({ ...r }));
+}
+
 // ==================== PROMPT HISTORY ====================
 
 // ==================== extracted to db_sessions.js (P1-3) ====================
@@ -2884,4 +3024,7 @@ export {
   applyIntelSummaries,
   markIntelItemsProcessStatus,
   getIntelSummaryStats,
+  listActiveFreebiesForLiveness,
+  recordFreebieLiveness,
+  updateFreebieVerification,
 } from "./db_intel.js";

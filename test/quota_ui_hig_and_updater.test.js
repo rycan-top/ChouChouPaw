@@ -113,11 +113,11 @@ assert.ok(!fullHtml.includes("data-voice-send"), "Voice bar must NOT have an up-
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-upd-sm-"));
 const hotMetaPath = path.join(tmpDir, ".hot-meta.json");
 const savedEnv = {
-  GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
-  GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
-  GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
-  GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
-  GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
+  CHOUCHOUPAW_HOT_ACTIVE: process.env.CHOUCHOUPAW_HOT_ACTIVE,
+  CHOUCHOUPAW_SHELL_VERSION: process.env.CHOUCHOUPAW_SHELL_VERSION,
+  CHOUCHOUPAW_HOT_BUILD: process.env.CHOUCHOUPAW_HOT_BUILD,
+  CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
+  CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
 };
 const origFetch = globalThis.fetch;
 
@@ -135,8 +135,8 @@ function mockUpdateEndpoints({ releaseTag, hotVersion, hotBuild, hotSha = "e".re
           published_at: "2026-12-29T00:00:00Z",
           assets: [
             {
-              name: `Gemini-Cooperation-${releaseTag}-universal-lite.dmg`,
-              browser_download_url: `https://github.com/test/repo/releases/download/v${releaseTag}/Gemini-Cooperation-${releaseTag}-universal-lite.dmg`,
+              name: `ChouChouPaw-${releaseTag}-universal-lite.dmg`,
+              browser_download_url: `https://github.com/test/repo/releases/download/v${releaseTag}/ChouChouPaw-${releaseTag}-universal-lite.dmg`,
               size: 11_400_000,
             },
           ],
@@ -167,11 +167,11 @@ try {
   const appliedBuild = "20261229160000-bc03d68";
   const appliedSha = "a".repeat(64);
   fs.writeFileSync(hotMetaPath, JSON.stringify({ version: "1.6.4", build: appliedBuild, sha256: appliedSha }));
-  process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.4";
-  process.env.GEMINI_COOPERATION_HOT_BUILD = appliedBuild;
-  process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261228100000-0000000";
-  process.env.GEMINI_COOPERATION_HOT_META_PATH = hotMetaPath;
+  process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.4";
+  process.env.CHOUCHOUPAW_HOT_BUILD = appliedBuild;
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261228100000-0000000";
+  process.env.CHOUCHOUPAW_HOT_META_PATH = hotMetaPath;
 
   mockUpdateEndpoints({ releaseTag: "1.6.4", hotVersion: "1.6.4", hotBuild: appliedBuild, hotSha: appliedSha });
   const appA = await checkForUpdates({ repo: "test/repo" });
@@ -185,7 +185,7 @@ try {
 
   // Scenario B1: Hot bundle is ALREADY v1.6.4, native shell is v1.6.3, min_shell_version = 1.5.1 (compatible!)
   // Effective version (1.6.4) == target release (1.6.4) -> NO misleading top banner or gear blue dot!
-  process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.6.3";
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.6.3";
   const rtB1 = getHotUpdateRuntimeInfo({ hotMetaPath });
   assert.equal(rtB1.shell_version, "1.6.3");
   assert.equal(rtB1.effective_version, "1.6.4");

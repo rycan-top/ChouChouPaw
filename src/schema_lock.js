@@ -84,8 +84,8 @@ export async function computeFrozenSchemaFingerprint({ fresh = false } = {}) {
 export function getSchemaStatePath(overridePath) {
   if (overridePath) return overridePath;
   return (
-    process.env.GEMINI_COOPERATION_SCHEMA_STATE_PATH?.trim() ||
-    path.join(homeDir(), ".gemini-cooperation", "mcp_schema_state.json")
+    process.env.CHOUCHOUPAW_SCHEMA_STATE_PATH?.trim() ||
+    path.join(homeDir(), ".chouchoupaw", "mcp_schema_state.json")
   );
 }
 

@@ -23,6 +23,7 @@ import {
   platformBinNames as sharedPlatformBinNames,
   findCliBinary,
   findDesktopBundle,
+  scanLocalCliExecutables,
 } from "../local_tools_scanner.js";
 import { assertPathAllowed, resolvePath, textResult } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
@@ -45,28 +46,54 @@ const execFileAsync = promisify(execFile);
 // channel: "cli" spawn a CLI subprocess | "cdp" Antigravity Desktop CDP |
 // "queue" cooperation queue (Gemini.app) | "none" detect-only, no dispatch.
 export const AGENT_DICTIONARY = [
-  // ---- Top mainstream CLI agents (18) ----
+  // ---- Top mainstream CLI agents (20) ----
   {
     id: "agy", label: "Antigravity CLI", kind: "cli", channel: "cli",
     binNames: ["agy"], providerId: "gemini", timeoutMs: 600_000,
+    loginCheck: {
+      authFiles: [
+        ".gemini/antigravity/antigravity_state.pbtxt",
+        ".gemini/antigravity/oauth_creds.json",
+        ".gemini/antigravity/credentials.json",
+        "Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
+      ],
+      loginCmd: "agy login",
+    },
     buildArgs: (prompt) => ["-p", prompt],
   },
   {
     id: "gemini", label: "Gemini CLI", kind: "cli", channel: "cli",
     binNames: ["gemini"], providerId: "gemini", timeoutMs: 180_000,
     modelConfig: { file: ".gemini/settings.json", format: "json" },
+    loginCheck: {
+      envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+      authFiles: [".gemini/oauth_creds.json"],
+      loginCmd: 'export GEMINI_API_KEY="your-api-key"',
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
   },
   {
     id: "claude", label: "Claude Code CLI", kind: "cli", channel: "cli",
     binNames: ["claude"], providerId: "anthropic", timeoutMs: 300_000,
     modelConfig: { file: ".claude/settings.json", format: "claude-json" },
+    loginCheck: {
+      envKeys: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+      authFiles: [".claude/.credentials.json", ".config/claude/.credentials.json"],
+      loginCmd: "claude login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "codex", label: "OpenAI Codex CLI", kind: "cli", channel: "cli",
     binNames: ["codex"], providerId: "openai", timeoutMs: 300_000,
     modelConfig: { file: ".codex/config.toml", format: "codex-toml" },
+    loginCheck: {
+      statusArgs: ["login", "status"],
+      envKeys: ["OPENAI_API_KEY"],
+      authFiles: [".codex/auth.json"],
+      authFilesConclusive: true,
+      loginCmd: "codex login",
+    },
     buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["-i", p]),
     buildArgs: (prompt, model, imagePaths = []) => [
       "exec",
@@ -78,6 +105,12 @@ export const AGENT_DICTIONARY = [
   {
     id: "opencode", label: "OpenCode CLI", kind: "cli", channel: "cli",
     binNames: ["opencode"], providerId: "opencode", timeoutMs: 300_000,
+    loginCheck: {
+      statusArgs: ["auth", "list"],
+      authFiles: [".local/share/opencode/auth.json", ".config/opencode/auth.json", ".opencode/auth.json"],
+      authFilesConclusive: true,
+      loginCmd: "opencode auth login",
+    },
     buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["-f", p]),
     buildArgs: (prompt, model, imagePaths = []) => [
       "run",
@@ -90,21 +123,40 @@ export const AGENT_DICTIONARY = [
     id: "command-code", label: "Command Code CLI", kind: "cli", channel: "cli",
     binNames: ["command-code", "commandCode"], unixOnlyBinNames: ["cmd"],
     providerId: "command-code", timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["COMMAND_CODE_API_KEY"],
+      authFiles: [".command-code/auth.json", ".command-code/credentials.json", ".config/command-code/auth.json"],
+      loginCmd: "command-code login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "cursor-agent", label: "Cursor CLI", kind: "cli", channel: "cli",
     binNames: ["cursor-agent"], providerId: "cursor", timeoutMs: 300_000,
+    loginCheck: {
+      statusArgs: ["status"],
+      envKeys: ["CURSOR_API_KEY"],
+      authFiles: [".cursor/auth.json"],
+      loginCmd: "cursor-agent login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "cline", label: "Cline CLI", kind: "cli", channel: "cli",
     binNames: ["cline"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      authFiles: [".cline/data/secrets.json", ".cline/auth.json"],
+      loginCmd: "cline auth",
+    },
     buildArgs: (prompt) => [prompt],
   },
   {
     id: "aider", label: "Aider CLI", kind: "cli", channel: "cli",
     binNames: ["aider"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"],
+      authFiles: [".aider.conf.yml"],
+    },
     buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["--read", p]),
     buildArgs: (prompt, model, imagePaths = []) => [
       "--message", prompt, "--no-auto-commits",
@@ -115,52 +167,109 @@ export const AGENT_DICTIONARY = [
   {
     id: "kimi", label: "Kimi Code CLI", kind: "cli", channel: "cli",
     binNames: ["kimi"], providerId: "kimi-code", timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["KIMI_API_KEY", "KIMI_CODE_API_KEY", "MOONSHOT_API_KEY"],
+      authFiles: [".kimi/credentials.json", ".kimi/auth.json", ".config/kimi/credentials.json"],
+      loginCmd: "kimi login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "qwen", label: "Qwen Code CLI", kind: "cli", channel: "cli",
     binNames: ["qwen"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["DASHSCOPE_API_KEY", "QWEN_API_KEY", "OPENAI_API_KEY"],
+      authFiles: [".qwen/oauth_creds.json", ".qwen/auth.json"],
+      loginCmd: "qwen auth login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
   },
   {
     id: "grok", label: "Grok CLI", kind: "cli", channel: "cli",
     binNames: ["grok"], providerId: "xai", timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["XAI_API_KEY", "GROK_API_KEY"],
+      authFiles: [".grok/auth.json", ".grok/credentials.json", ".xai/auth.json"],
+      loginCmd: "grok login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "copilot", label: "GitHub Copilot CLI", kind: "cli", channel: "cli",
     binNames: ["copilot"], providerId: "github-copilot", timeoutMs: 300_000,
+    loginCheck: {
+      authFiles: [".config/github-copilot/hosts.json", ".config/github-copilot/apps.json"],
+      loginCmd: "copilot login",
+    },
     buildArgs: (prompt) => ["-p", prompt],
   },
   {
     id: "goose", label: "Goose CLI", kind: "cli", channel: "cli",
     binNames: ["goose"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      authFiles: [".config/goose/config.yaml", ".config/goose/profiles.yaml"],
+      loginCmd: "goose configure",
+    },
     buildArgs: (prompt) => ["run", "-t", prompt],
   },
   {
     id: "amp", label: "Amp CLI", kind: "cli", channel: "cli",
     binNames: ["amp"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["AMP_API_KEY"],
+      authFiles: [".local/share/amp/secrets.json", ".config/amp/secrets.json"],
+      loginCmd: "amp login",
+    },
     buildArgs: (prompt) => ["-x", prompt],
   },
   {
     id: "kiro-cli", label: "Kiro CLI", kind: "cli", channel: "cli",
     binNames: ["kiro-cli"], providerId: "kiro", timeoutMs: 300_000,
+    loginCheck: {
+      statusArgs: ["whoami"],
+      authFiles: [".kiro/auth.json"],
+      loginCmd: "kiro-cli login",
+    },
     buildArgs: (prompt) => ["chat", "--no-interactive", prompt],
   },
   {
     id: "droid", label: "Factory Droid CLI", kind: "cli", channel: "cli",
     binNames: ["droid"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["FACTORY_API_KEY"],
+      authFiles: [".factory/auth.json", ".droid/auth.json"],
+      loginCmd: "droid login",
+    },
     buildArgs: (prompt) => ["exec", prompt],
   },
   {
     id: "dsh", label: "DSH Headless CLI", kind: "cli", channel: "cli",
     binNames: ["dsh"], providerId: "deepseek", timeoutMs: 300_000,
+    loginCheck: {
+      envKeys: ["DEEPSEEK_API_KEY"],
+      authFiles: [".deepseek/auth.json"],
+    },
     buildArgs: (prompt) => [prompt],
   },
   {
     id: "zcode-cli", label: "ZCode CLI", kind: "cli", channel: "cli",
     binNames: ["zcode"], providerId: "zhipu", timeoutMs: 300_000,
+    loginCheck: {
+      authFiles: [".zcode/v2/credentials.json"],
+      loginCmd: "zcode login",
+    },
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
+  },
+  {
+    id: "trae-cli", label: "Trae CLI", kind: "cli", channel: "cli",
+    binNames: ["traecli"], providerId: null, timeoutMs: 300_000,
+    loginCheck: {
+      statusArgs: ["login", "status"],
+      authFiles: [".trae/cli/secrets/traecli_auth.age", ".trae/cli/auth.json"],
+      authFilesConclusive: true,
+      loginCmd: "traecli login",
+    },
+    buildArgs: (prompt) => ["-p", prompt],
   },
   // ---- Top mainstream Desktop agents (20) ----
   {
@@ -292,11 +401,325 @@ export const AGENT_DICTIONARY = [
 // Alias kept for backwards compatibility with existing imports/tests.
 export const AGENT_PRESETS = AGENT_DICTIONARY;
 
+// Non-coding CLIs (e.g. Alibaba Bailian `bl`, `gemini-api`): scanned & recognized
+// on the quota side, NEVER entered into the coding dispatch list.
+export const NON_CODING_QUOTA_CLIS = Object.freeze([
+  {
+    id: "bl",
+    label: "阿里云百炼 CLI (bl)",
+    kind: "quota_cli",
+    category: "quota",
+    binNames: ["bl"],
+    providerId: "bailian-plan",
+    loginCheck: {
+      statusArgs: ["auth", "status"],
+      authFiles: [
+        ".bailian/auth.json",
+        ".bailian/config.json",
+        ".bl/auth.json",
+        ".bl/config.json",
+        ".config/bailian/auth.json",
+        ".config/bl/auth.json",
+      ],
+      authFilesConclusive: true,
+      loginCmd: "bl auth login --console",
+    },
+    note: "非编程 CLI，归额度页识别，不进派单名单",
+  },
+  {
+    id: "gemini-api",
+    label: "Gemini API CLI",
+    kind: "quota_cli",
+    category: "quota",
+    binNames: ["gemini-api"],
+    providerId: "gemini-api",
+    loginCheck: {
+      envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+      authFiles: [
+        ".config/gemini-api/config.yaml",
+        ".config/gemini-api/config.yml",
+        ".config/gemini-api/config.json",
+      ],
+    },
+    note: "API 调用工具，归额度页识别，不进派单名单",
+  },
+]);
+
 const DICT_BY_ID = new Map(AGENT_DICTIONARY.map((p) => [p.id, p]));
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+// Executables that are definitely NOT standalone AI coding CLIs (helpers, shells, build tools).
+const NON_AI_CLI_EXCLUDE = new Set([
+  "agent", "agent-host", "gork", "gplan", "ssh-agent", "gpg-agent", "git", "gh",
+  "node", "npm", "npx", "corepack", "yarn", "pnpm", "bun", "bunx", "deno",
+  "python", "python3", "pip", "pip3", "uv", "uvx", "poetry", "conda",
+  "ruby", "gem", "go", "cargo", "rustc", "rustup", "java", "javac", "mvn", "gradle",
+  "docker", "docker-compose", "kubectl", "helm", "terraform", "aws", "gcloud", "az",
+  "brew", "curl", "wget", "jq", "yq", "rg", "fd", "fzf", "bat", "eza", "tree", "htop",
+  "vim", "nvim", "nano", "emacs", "code", "subl", "zed", "cursor", "windsurf", "trae",
+  "redis-cli", "redis-server", "mysql", "psql", "sqlite3", "mongosh",
+  "ffmpeg", "ffprobe", "pandoc", "ngrok", "tailscale", "vue", "vite", "tsc", "eslint",
+  "prettier", "webpack", "esbuild", "tsx", "ts-node", "nodemon", "pm2", "serve",
+  "uuyc-cli", "picgo", "prlctl", "vboxmanage", "opencode2",
+]);
+
+const SUSPECTED_AI_CLI_NAME_RE = /^(?:(?:trae|qoder|codebuddy|workbuddy|lingma|marscode|comate|fitten|doubao|yuanbao|kimi|qwen|minimax|zhipu|glm|deepseek|claude|codex|gemini|opencode|cursor|windsurf|kiro|aider|cline|roo|goose|amp|droid|devin|cody|copilot|tabnine|codeium|augment|supermaven|plandex|mentat|openhands|openclaw|claw|bailian|dashscope|ollama|aichat|sgpt|kilo|kilocode|crush|forge|vibe|pi)(?:[-_]?(?:cli|code|agent|ai|chat|coder|dev))?|[a-z0-9]+[-_](?:ai|agent|coder|llm)[-_]?cli|(?:ai|agent|coder|llm)[-_][a-z0-9]+)$/i;
+
+const KNOWN_AI_CONFIG_STEMS = new Set([
+  "trae", "qoder", "codebuddy", "workbuddy", "lingma", "marscode", "comate",
+  "kimi", "qwen", "minimax", "zhipu", "glm", "deepseek", "claude", "codex",
+  "gemini", "opencode", "cursor", "windsurf", "kiro", "aider", "cline", "roo",
+  "goose", "amp", "droid", "factory", "devin", "cody", "copilot", "kilo",
+  "kilocode", "openhands", "openclaw", "bailian", "bl", "grok", "xai", "zcode",
+]);
+
+function stemCliName(binName) {
+  return String(binName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.(cmd|exe|bat|sh)$/i, "")
+    .replace(/[-_]?(?:cli|agent|code)$/i, "");
+}
+
+export function isSuspectedAiCli(binName, configDirs = new Set()) {
+  const lower = String(binName || "").trim().toLowerCase();
+  if (!lower || lower.length < 2 || lower.length > 48) return false;
+  if (NON_AI_CLI_EXCLUDE.has(lower)) return false;
+  if (/^(?:com\.|docker-|redis-|pandoc-|prl|vbox|fc-|python\d|node\d|ruby\d)/i.test(lower)) return false;
+  if (SUSPECTED_AI_CLI_NAME_RE.test(lower)) return true;
+  const stem = stemCliName(lower);
+  if (stem && KNOWN_AI_CONFIG_STEMS.has(stem) && configDirs.has(stem)) return true;
+  return false;
+}
+
+function stripAnsiSimple(s) {
+  return String(s || "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+function fileOrNonEmptyDirExists(fullPath) {
+  try {
+    const st = fs.statSync(fullPath);
+    if (st.isFile()) return st.size > 0;
+    if (st.isDirectory()) return fs.readdirSync(fullPath).length > 0;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function parseStatusCommandOutput(rawOut, exitCode) {
+  const clean = stripAnsiSimple(rawOut).trim();
+  if (!clean && exitCode !== 0) return null;
+  if (/token.?expired|session.?expired|expired\s+token|401\s+unauthorized|invalid.?token/i.test(clean)) {
+    return {
+      status: "expired",
+      loggedIn: false,
+      badge: "登录已过期",
+      method: "status_cmd",
+      note: "status 命令提示登录已过期，请重新登录",
+    };
+  }
+  if (/not\s+logged\s+in|not\s+signed\s+in|unauthenticated|no\s+authenticated|logged\s+out|please\s+(?:run\s+.*)?login|未登录|尚未登录|未授权|请先登录/i.test(clean)) {
+    return {
+      status: "not_logged_in",
+      loggedIn: false,
+      badge: "未登录",
+      method: "status_cmd",
+      note: "status 命令提示尚未登录",
+    };
+  }
+  if (exitCode === 0) {
+    // Try JSON payload if status outputs JSON
+    if (clean.startsWith("{")) {
+      try {
+        const j = JSON.parse(clean);
+        if (j.loggedIn === false || j.authenticated === false || j.logged_in === false) {
+          return { status: "not_logged_in", loggedIn: false, badge: "未登录", method: "status_cmd", note: "status 命令返回未登录" };
+        }
+        if (j.loggedIn === true || j.authenticated === true || j.logged_in === true) {
+          return { status: "ok", loggedIn: true, badge: "已登录", method: "status_cmd", note: "已通过 status 命令确认登录" };
+        }
+      } catch {}
+    }
+    if (/\b(?:logged\s+in|signed\s+in|authenticated|active\s+account)\b|已登录|登录成功|@[^\s]+\.[a-z]{2,}/i.test(clean)) {
+      return {
+        status: "ok",
+        loggedIn: true,
+        badge: "已登录",
+        method: "status_cmd",
+        note: "已通过 status 命令确认登录",
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Check login status for any scanned CLI without ever reading secret contents:
+ * 1. If `loginCheck.statusArgs` is defined -> run status command (bounded timeout).
+ * 2. Else / if inconclusive -> check `loginCheck.authFiles` existence only + `envKeys`.
+ * 3. For unregistered/custom CLIs -> check standard `~/.<stem>/(auth|credentials|token|secrets)` existence only.
+ * 4. If still indeterminate -> return `status: "unknown", loggedIn: null, badge: "登录状态未知", canProbe: true`
+ *    (NEVER default to logged in or not logged in).
+ */
+export async function checkCliAuthStatus(
+  agentOrSpec,
+  {
+    home = homeDir(),
+    env = process.env,
+    runStatusCmd = true,
+    execStatusFn = null,
+    statusTimeoutMs = 2500,
+  } = {},
+) {
+  const loginCheck = agentOrSpec?.loginCheck
+    || DICT_BY_ID.get(agentOrSpec?.id)?.loginCheck
+    || NON_CODING_QUOTA_CLIS.find((q) => q.id === agentOrSpec?.id)?.loginCheck
+    || null;
+  const binary = agentOrSpec?.binary || "";
+
+  // 1. Status command (when available and binary exists)
+  if (runStatusCmd && loginCheck?.statusArgs?.length && binary) {
+    try {
+      let stdout = "";
+      let stderr = "";
+      let exitCode = 0;
+      if (typeof execStatusFn === "function") {
+        const res = await execStatusFn(binary, loginCheck.statusArgs, { timeout: statusTimeoutMs });
+        stdout = String(res?.stdout || "");
+        stderr = String(res?.stderr || "");
+        exitCode = Number(res?.exitCode ?? 0);
+      } else {
+        const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
+        const cmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : binary;
+        const args = isWinShim ? ["/d", "/s", "/c", binary, ...loginCheck.statusArgs] : loginCheck.statusArgs;
+        try {
+          const r = await execFileAsync(cmd, args, {
+            timeout: statusTimeoutMs,
+            env: buildChildEnvForBinary(binary, env),
+            maxBuffer: 64 * 1024,
+          });
+          stdout = String(r?.stdout || "");
+          stderr = String(r?.stderr || "");
+          exitCode = 0;
+        } catch (err) {
+          stdout = String(err?.stdout || "");
+          stderr = String(err?.stderr || "");
+          exitCode = Number.isInteger(err?.code) ? err.code : 1;
+        }
+      }
+      const parsed = parseStatusCommandOutput(`${stdout}\n${stderr}`, exitCode);
+      if (parsed) return parsed;
+    } catch {}
+  }
+
+  // 2. Known auth files existence-only check (NEVER reads secret file contents!)
+  if (Array.isArray(loginCheck?.authFiles) && loginCheck.authFiles.length) {
+    for (const rel of loginCheck.authFiles) {
+      const full = path.isAbsolute(rel) ? rel : path.join(home, rel);
+      if (fileOrNonEmptyDirExists(full)) {
+        return {
+          status: "ok",
+          loggedIn: true,
+          badge: "已登录",
+          method: "auth_file",
+          note: `检测到本机登录态文件（~/${rel}）`,
+        };
+      }
+    }
+  }
+
+  // 3. Environment variable API key check (existence only, never returns value)
+  if (Array.isArray(loginCheck?.envKeys) && loginCheck.envKeys.length) {
+    for (const key of loginCheck.envKeys) {
+      if (env && String(env[key] || "").trim()) {
+        return {
+          status: "ok",
+          loggedIn: true,
+          badge: "已配置 Key",
+          method: "env_key",
+          note: `已检测到环境变量 ${key}`,
+        };
+      }
+    }
+  }
+
+  // 4. If dictionary declares authFilesConclusive and none exist -> clearly not logged in
+  if (loginCheck?.authFilesConclusive) {
+    return {
+      status: "not_logged_in",
+      loggedIn: false,
+      badge: "未登录",
+      method: "auth_file_missing",
+      note: loginCheck.loginCmd ? `请在终端运行 ${loginCheck.loginCmd} 完成登录` : "未检测到本机登录态文件",
+    };
+  }
+
+  // 5. Generic existence-only heuristic for custom / unregistered CLIs
+  const stem = stemCliName(agentOrSpec?.id || path.basename(binary || ""));
+  if (stem && stem.length >= 2) {
+    const heuristicFiles = [
+      path.join(home, `.${stem}`, "auth.json"),
+      path.join(home, `.${stem}`, "credentials.json"),
+      path.join(home, `.${stem}`, "token.json"),
+      path.join(home, `.${stem}`, "secrets"),
+      path.join(home, `.${stem}`, "cli", "secrets"),
+      path.join(home, ".config", stem, "auth.json"),
+      path.join(home, ".config", stem, "credentials.json"),
+    ];
+    for (const f of heuristicFiles) {
+      if (fileOrNonEmptyDirExists(f)) {
+        return {
+          status: "ok",
+          loggedIn: true,
+          badge: "已登录",
+          method: "auth_file_heuristic",
+          note: `检测到本机登录态文件（${f.replace(home, "~")}）`,
+        };
+      }
+    }
+  }
+
+  // 6. Indeterminate -> NEVER default to logged in or not logged in!
+  return {
+    status: "unknown",
+    loggedIn: null,
+    badge: "登录状态未知",
+    method: "unknown",
+    canProbe: true,
+    note: "无法自动判断是否已登录，可点击「探活」验证连通性",
+  };
+}
+
 export function isDispatchableChannel(channel) {
   return channel === "cli" || channel === "cdp";
+}
+
+// Existence-only check for Trae CLI auth file (never reads file contents).
+export function detectTraeCliAuthStatus({ home = homeDir() } = {}) {
+  const authPath = path.join(home, ".trae", "cli", "secrets", "traecli_auth.age");
+  let exists = false;
+  try {
+    exists = fs.existsSync(authPath);
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    return {
+      status: "ok",
+      loggedIn: true,
+      badge: "已登录",
+      plan: "",
+      note: "已检测到本机 Trae CLI 登录态",
+    };
+  }
+  return {
+    status: "not_logged_in",
+    loggedIn: false,
+    badge: "未登录",
+    plan: "",
+    note: "请在终端运行 traecli login 完成登录",
+  };
 }
 
 // Candidate binary names filtered by platform: never surface Windows
@@ -501,7 +924,7 @@ export function evaluateDispatchQuotaPrecheck(agentId, agents = [], {
 // --------------------------------------------------- config & custom CLIs
 export function agentsConfigPath() {
   return process.env.GC_LOCAL_AGENTS_CONFIG
-    || path.join(homeDir(), ".gemini-cooperation", "local-agents.json");
+    || path.join(homeDir(), ".chouchoupaw", "local-agents.json");
 }
 
 export function loadAgentsConfig() {
@@ -721,21 +1144,88 @@ function isEnabled(entry, source, cfg) {
 
 // --------------------------------------------------------------- detection
 const DETECT_TTL_MS = 5 * 60 * 1000;
-let detectCache = null; // { at, agents }
+let detectCache = null; // { at, agents, quotaOnlyClis }
 
 export function clearDetectAgentsCache() {
   detectCache = null;
 }
 
-export async function detectAgents({ force = false, home = homeDir(), platform = process.platform, envPath = process.env.PATH, systemDirs = null, appRoots = null } = {}) {
+export async function detectQuotaOnlyClis({
+  home = homeDir(),
+  platform = process.platform,
+  envPath = process.env.PATH,
+  systemDirs = null,
+  env = process.env,
+  runStatusCmd = true,
+  execStatusFn = null,
+} = {}) {
+  const scanOpts = { envPath, systemDirs, env };
+  const found = [];
+  for (const spec of NON_CODING_QUOTA_CLIS) {
+    const hit = findBinaryWithSource(spec, home, platform, scanOpts);
+    if (!hit?.binary) continue;
+    const authStatus = await checkCliAuthStatus({ ...spec, binary: hit.binary }, {
+      home,
+      env,
+      runStatusCmd,
+      execStatusFn,
+    });
+    found.push({
+      id: spec.id,
+      label: spec.label,
+      kind: spec.kind,
+      category: spec.category,
+      provider_id: spec.providerId || null,
+      installed: true,
+      binary: hit.binary,
+      source: hit.source,
+      note: spec.note,
+      auth_status: authStatus,
+    });
+  }
+  return found;
+}
+
+export async function detectAgents({
+  force = false,
+  home = homeDir(),
+  platform = process.platform,
+  envPath = process.env.PATH,
+  systemDirs = null,
+  appRoots = null,
+  env = process.env,
+  runStatusCmd = false,
+  execStatusFn = null,
+} = {}) {
   if (!force && detectCache && Date.now() - detectCache.at < DETECT_TTL_MS) {
     return detectCache.agents;
   }
-  const scanOpts = { envPath, systemDirs };
+  const scanOpts = { envPath, systemDirs, env };
   const effectiveAppRoots = appRoots || (platform === "win32" ? null : ["/Applications", path.join(home, "Applications")]);
   const cfg = loadAgentsConfig();
   const quotaByProvider = await loadQuotaByProvider();
   const discovered = [];
+  const claimedBinNames = new Set();
+  const claimedRealpaths = new Set();
+
+  const claimBinary = (binPath, names = []) => {
+    for (const n of names) {
+      if (n) claimedBinNames.add(String(n).toLowerCase());
+    }
+    if (binPath) {
+      claimedBinNames.add(path.basename(binPath).replace(/\.(cmd|exe|bat)$/i, "").toLowerCase());
+      try { claimedRealpaths.add(fs.realpathSync(binPath)); } catch { claimedRealpaths.add(binPath); }
+    }
+  };
+
+  // Claim non-coding quota CLI names/paths so they are NEVER misclassified as unregistered coding CLIs
+  for (const qSpec of NON_CODING_QUOTA_CLIS) {
+    for (const n of platformBinNames(qSpec, platform)) {
+      claimedBinNames.add(n.replace(/\.(cmd|exe|bat)$/i, "").toLowerCase());
+    }
+    const qHit = findBinaryWithSource(qSpec, home, platform, scanOpts);
+    if (qHit?.binary) claimBinary(qHit.binary, qSpec.binNames);
+  }
 
   AGENT_DICTIONARY.forEach((preset, index) => {
     let binary = null;
@@ -746,6 +1236,7 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
       if (hit) {
         binary = hit.binary;
         source = hit.source;
+        claimBinary(binary, [...(preset.binNames || []), ...(preset.unixOnlyBinNames || [])]);
       }
     } else {
       bundle = findBundle(preset, home, effectiveAppRoots, platform);
@@ -761,6 +1252,8 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
       kind: preset.kind,
       channel: preset.channel,
       dispatchable,
+      registered: true,
+      registration_status: "registered",
       channel_note: preset.channelNote || null,
       source,
       installed: true,
@@ -786,6 +1279,7 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
     } catch {
       continue;
     }
+    claimBinary(raw.binary, [id]);
     const preset = buildCustomPreset({ ...raw, id });
     discovered.push({
       id: preset.id,
@@ -793,6 +1287,8 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
       kind: "cli",
       channel: "cli",
       dispatchable: true,
+      registered: true,
+      registration_status: "custom",
       channel_note: null,
       source: "custom",
       installed: true,
@@ -808,7 +1304,53 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
     });
   }
 
-  // Primary dispatchable first -> nvm_fallback -> detect-only/queue desktop apps
+  // Fact-based directory scan: surface suspected AI CLIs outside the dictionary as "已发现·未登记"
+  const scanned = scanLocalCliExecutables({ home, platform, envPath, systemDirs, env });
+  let unregIdx = 0;
+  for (const exe of scanned.executables) {
+    const lowerName = exe.name.toLowerCase();
+    if (claimedBinNames.has(lowerName) || claimedRealpaths.has(exe.realpath)) continue;
+    if (!isSuspectedAiCli(lowerName, scanned.configDirs)) continue;
+    claimBinary(exe.binary, [lowerName]);
+    const cleanId = lowerName.replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "").slice(0, 32) || `cli-${unregIdx}`;
+    if (discovered.some((d) => d.id === cleanId)) continue;
+    const stem = stemCliName(lowerName);
+    const hasConfigTrace = Boolean(stem && scanned.configDirs.has(stem));
+    discovered.push({
+      id: cleanId,
+      label: exe.name,
+      kind: "cli",
+      channel: "unregistered",
+      dispatchable: false,
+      registered: false,
+      registration_status: "unregistered",
+      channel_note: "已发现·未登记，登记后可派单",
+      source: "discovered_unregistered",
+      installed: true,
+      binary: exe.binary,
+      bundle: null,
+      config_trace: hasConfigTrace ? `~/.${stem}` : null,
+      enabled: false,
+      model: null,
+      model_provider: null,
+      quota: null,
+      _tier: 1,
+      _order: 2000 + unregIdx++,
+    });
+  }
+
+  // Check login status for every scanned CLI (parallel, bounded timeout)
+  const cliItems = discovered.filter((a) => a.kind === "cli" && a.binary);
+  await Promise.all(cliItems.map(async (item) => {
+    item.auth_status = await checkCliAuthStatus(item, {
+      home,
+      env,
+      runStatusCmd,
+      execStatusFn,
+    });
+  }));
+
+  // Primary dispatchable first -> nvm_fallback / unregistered -> detect-only/queue desktop apps
   discovered.sort((a, b) => (a._tier - b._tier) || (a._order - b._order));
   for (const a of discovered) {
     delete a._tier;
@@ -854,6 +1396,11 @@ const CLI_INSTALL_GUIDES = Object.freeze({
     note: "建议安装 CLI，装好才能派单",
     prompt: "请帮我在本机安装并配置 Kiro CLI：\n1. 安装命令：brew install kiro-cli（或按 Kiro 官网安装）\n2. 登录步骤：运行 kiro-cli login 完成登录\n3. 验证命令：运行 kiro-cli --version 确认可用",
   },
+  trae: {
+    cliName: "Trae CLI",
+    note: "建议安装 Trae CLI（traecli），装好才能派单",
+    prompt: "请帮我在本机安装并配置 Trae CLI（traecli）：\n1. 按 Trae 官方文档安装 traecli 命令行工具\n2. 登录步骤：运行 traecli login 完成登录\n3. 验证命令：运行 which traecli && traecli --version 确认可用",
+  },
   workbuddy: {
     cliName: "",
     note: "只能看额度，暂不支持派单",
@@ -883,11 +1430,14 @@ export function buildInstallGuideForAgent(agent) {
 //   模型 API 不进派单清单；可派单通道（cli/cdp/queue）全部保留，仅对同厂商已有 CLI 的纯检测桌面壳（channel==="none"）去重。
 export function displayGroups(agents, modelApiItems = []) {
   const allInstalled = agents.filter((a) => a.installed);
-  const isCallableChannel = (x) => x.channel === "cli" || x.channel === "cdp" || x.channel === "queue";
+  const isCallableChannel = (x) => x.channel === "cli" || x.channel === "cdp" || x.channel === "queue" || x.channel === "unregistered";
   const providersWithCli = new Set(
     allInstalled
       .filter((a) => a.channel === "cli" || a.kind === "cli")
-      .map((a) => String(a.provider_id || a.providerId || a.id || ""))
+      .flatMap((a) => {
+        const k = String(a.provider_id || a.providerId || a.id || "");
+        return a.id === "trae-cli" ? [k, "trae"] : [k];
+      })
   );
   const seenNonCallableProvider = new Set();
   const installed = [];
@@ -903,8 +1453,17 @@ export function displayGroups(agents, modelApiItems = []) {
     installed.push(a);
   }
   const dispatchable = [];
+  const unregistered = [];
   const install_cli = [];
   for (const a of installed) {
+    if (a.channel === "unregistered" || a.registration_status === "unregistered") {
+      unregistered.push({
+        ...a,
+        group: "unregistered",
+        next_step: "已发现·未登记，登记后可派单",
+      });
+      continue;
+    }
     const isQueue = a.channel === "queue";
     const isDisp = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
     const loggedInExplicitFalse = a.auth_status && a.auth_status.loggedIn === false;
@@ -921,11 +1480,11 @@ export function displayGroups(agents, modelApiItems = []) {
         next_step: a.enabled ? "已开启，可直接派单" : "可直接派单",
       });
     } else if (isDisp && loggedInExplicitFalse) {
-      install_cli.push({
+      // Keep installed CLI visible in dispatchable (with login CTA) rather than hiding as "need to install CLI"
+      dispatchable.push({
         ...a,
-        group: "install_cli",
+        group: "dispatchable",
         next_step: "去原工具登录后自动可用",
-        install_prompt: "",
       });
     } else {
       const guide = buildInstallGuideForAgent(a);
@@ -943,16 +1502,21 @@ export function displayGroups(agents, modelApiItems = []) {
     folded: installed.slice(2).map((a) => a.id),
     groups: {
       dispatchable,
+      unregistered,
       install_cli,
     },
   };
 }
 
-export async function listAgentsView({ force = false } = {}) {
-  const agents = await detectAgents({ force });
+export async function listAgentsView({ force = false, runStatusCmd = true } = {}) {
+  const [agents, quotaOnlyClis] = await Promise.all([
+    detectAgents({ force, runStatusCmd }),
+    detectQuotaOnlyClis({ runStatusCmd }),
+  ]);
   return {
     ok: true,
     agents,
+    quota_only_clis: quotaOnlyClis,
     display: displayGroups(agents),
     detected_at: new Date(detectCache?.at || Date.now()).toISOString(),
     cache_ttl_ms: DETECT_TTL_MS,
@@ -962,7 +1526,7 @@ export async function listAgentsView({ force = false } = {}) {
 // ------------------------------------------------------------ async jobs
 export function agentTasksDir() {
   return process.env.GC_LOCAL_AGENT_TASKS_DIR
-    || path.join(homeDir(), ".gemini-cooperation", "agent-tasks");
+    || path.join(homeDir(), ".chouchoupaw", "agent-tasks");
 }
 
 const jobs = new Map(); // taskId -> job (in-memory; meta persisted to disk)
@@ -1282,6 +1846,7 @@ function diagnoseProbeFailure(agentId, rawText, exitCode, timedOut, timeoutMs) {
   if (/not signed in|authentication required|please run ['"`]?([^'"`\n]+login[^'"`\n]*)['"`]?|api key.*missing|missing api key|no api key/i.test(clean)) {
     const loginHint = {
       "cursor-agent": "cursor-agent login（或配置 CURSOR_API_KEY）",
+      "trae-cli": "traecli login",
       grok: "grok login",
       claude: "claude login",
       codex: "codex login",
@@ -1349,7 +1914,7 @@ function diagnoseProbeFailure(agentId, rawText, exitCode, timedOut, timeoutMs) {
 // Manual-only connectivity probe: runs a harmless read-only "Reply with only OK"
 // prompt in os.tmpdir() against enabled CLI agents. Never invoked automatically
 // in the background so it does not consume model quota unexpectedly.
-export async function probeEnabledCliAgents({ ids = null, timeoutMs = 25_000, cwd = os.tmpdir(), force = true, scanOpts = null } = {}) {
+export async function probeEnabledCliAgents({ ids = null, timeoutMs = 25_000, cwd = os.tmpdir(), force = true, scanOpts = null, allowDisabled = false } = {}) {
   const agents = await detectAgents({ force, ...(scanOpts || {}) });
   const cfg = loadAgentsConfig();
   const entries = getAllEntries(cfg);
@@ -1358,7 +1923,7 @@ export async function probeEnabledCliAgents({ ids = null, timeoutMs = 25_000, cw
     : null;
   const targets = agents.filter((a) =>
     a.channel === "cli"
-    && a.enabled
+    && (allowDisabled || a.enabled)
     && a.binary
     && (!idFilter || idFilter.has(a.id))
   );

@@ -1,4 +1,4 @@
-/* Gemini Cooperation — SSH Server Monitor Tab (服务器监控) */
+/* ChouChouPaw — SSH Server Monitor Tab (服务器监控) */
 (function () {
   const hooks = window.__COOPERATION_HOOKS__;
   if (!hooks) return;

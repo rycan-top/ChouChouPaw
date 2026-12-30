@@ -9,7 +9,7 @@
 - `npm run test:core`：双平台（macOS / Windows / Linux）必过集，共 11 个文件：
   platform、quota_health、shared_modules、hot_signing、audit、desktop、terminal、
   cooperation、cooperation_hud、news、doctor_snapshot。
-  这些测试不 spawn `bin/mac-mcp-server`（bash 脚本，Windows 不可直接执行）、不依赖 osascript/Chrome。
+  这些测试不 spawn `bin/chouchoupaw`（bash 脚本，Windows 不可直接执行）、不依赖 osascript/Chrome。
 - `npm run test:mac`：macOS / 完整集成集，共 5 个文件：
   smoke、oauth、tunnel_pin_research、coding_tools、control_profile_trace。
   其中 smoke 在非 macOS 直接打印 SKIP 并 exit 0；其余在 Linux 上也会真实运行
@@ -32,7 +32,7 @@
 命令（Node 内置覆盖率，无第三方依赖）：
 
 ```bash
-GEMINI_COOPERATION_ENV_FILE=/dev/null MAC_MCP_ALLOWED_DIRS="" npm run test:coverage
+CHOUCHOUPAW_ENV_FILE=/dev/null MAC_MCP_ALLOWED_DIRS="" npm run test:coverage
 # 等价于 node --experimental-test-coverage --test <test:core 的 11 个文件>
 ```
 

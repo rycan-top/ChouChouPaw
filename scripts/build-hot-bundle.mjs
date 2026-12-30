@@ -3,7 +3,7 @@
  * Build a lightweight hot-update bundle (`dist/hot-bundle.tar.gz` + `dist/hot-manifest.json`)
  * containing only `src/`, `package.json`, `bin/`, and `extensions/` (~300-500 KB).
  * Node runtime & `node_modules` stay in the installed `.app` bundle, so updates apply in ~1s
- * without replacing `/Applications/Gemini Cooperation.app`, triggering Gatekeeper, or losing TCC permissions.
+ * without replacing `/Applications/ChouChouPaw.app`, triggering Gatekeeper, or losing TCC permissions.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -31,7 +31,7 @@ function gitOut(args, fallback = "") {
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
 const version = String(process.env.HOT_VERSION || pkg.version || "1.5.1").replace(/^v/, "");
 const minShellVersion = String(process.env.HOT_MIN_SHELL_VERSION || "1.5.1").replace(/^v/, "");
-const repoSlug = String(process.env.COOPERATION_GITHUB_REPO || "rycan-top/gemini-cooperation").trim();
+const repoSlug = String(process.env.COOPERATION_GITHUB_REPO || "rycan-top/ChouChouPaw").trim();
 const hotTag = String(process.env.HOT_RELEASE_TAG || "hot-latest").trim();
 
 const commitFull = gitOut(["rev-parse", "HEAD"], "local");

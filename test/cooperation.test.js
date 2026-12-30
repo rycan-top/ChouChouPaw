@@ -4,10 +4,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-test-"));
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
-process.env.GEMINI_COOPERATION_EXPORT_DIR = path.join(tmpRoot, "exports");
-process.env.GEMINI_COOPERATION_SYNC_PATH = path.join(tmpRoot, "sync", "backup.json");
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chouchoupaw-test-"));
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "cooperation.db");
+process.env.CHOUCHOUPAW_EXPORT_DIR = path.join(tmpRoot, "exports");
+process.env.CHOUCHOUPAW_SYNC_PATH = path.join(tmpRoot, "sync", "backup.json");
 process.env.FLEET_SECRETS_PATH = path.join(tmpRoot, "secrets.env");
 
 const {
@@ -307,10 +307,10 @@ async function runTests() {
     assert.ok(!html.includes("btnChipHandoff2"), "Manual HANDOFF button should not clutter Queue composer");
     assert.ok(!html.includes("btnChipDiff"), "Manual context quick-bar buttons should be removed from Queue UI");
     assert.ok(!html.includes("btnWsInitGit"), "Init Git button should not clutter top workspace bar");
-    assert.ok(html.includes('<button class="tab-btn active" data-tab="quota"'), "Quota tab should be the default active launch tab");
+    assert.ok(/<button class="tab-btn[^"]*\bactive\b[^"]*" data-tab="quota"/.test(html), "Quota tab should be the default active launch tab");
     assert.ok(html.includes('<section id="view-quota" class="view active">'), "Quota view should be active by default");
     assert.ok(html.includes("quotaDashboardRoot"));
-    assert.ok(html.includes('<button class="tab-btn" data-tab="preview"'), "Preview tab should be retained in top navigation");
+    assert.ok(/<button class="tab-btn[^"]*" data-tab="preview"/.test(html), "Preview tab should be retained in top navigation");
     assert.ok(!html.includes("data-preview-conv"), "Conversation rows should not show redundant preview buttons");
     assert.ok(html.includes("btnCleanMd"));
     assert.ok(html.includes("btnCopyWordMath"));

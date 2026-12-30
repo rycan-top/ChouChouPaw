@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ENV_PATH = path.resolve(__dirname, "..", ".env");
-const USER_ENV_PATH = path.join(homeDir(), ".gemini-cooperation", ".env");
+const USER_ENV_PATH = path.join(homeDir(), ".chouchoupaw", ".env");
 
 /**
  * Load key=value pairs from a `.env` file into `process.env`
@@ -48,8 +48,8 @@ export function loadDotEnv(envPath = REPO_ENV_PATH) {
   }
 }
 
-if (process.env.GEMINI_COOPERATION_ENV_FILE) {
-  loadDotEnv(process.env.GEMINI_COOPERATION_ENV_FILE);
+if (process.env.CHOUCHOUPAW_ENV_FILE) {
+  loadDotEnv(process.env.CHOUCHOUPAW_ENV_FILE);
 } else {
   loadDotEnv(USER_ENV_PATH);
   loadDotEnv(REPO_ENV_PATH);

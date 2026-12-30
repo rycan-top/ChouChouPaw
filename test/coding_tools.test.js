@@ -60,8 +60,8 @@ const transport = new StdioClientTransport({
     MAC_MCP_WORKSPACE_STATE_PATH: path.join(tmpRoot, "workspace.json"),
     MAC_MCP_CONTROL_STATE_PATH: path.join(tmpRoot, "control.json"),
     MAC_MCP_AUDIT_LOG: path.join(tmpRoot, "audit.jsonl"),
-    GEMINI_COOPERATION_LOG_DIR: path.join(tmpRoot, "distilled-logs"),
-    GEMINI_COOPERATION_ENV_FILE: path.join(tmpRoot, ".env"),
+    CHOUCHOUPAW_LOG_DIR: path.join(tmpRoot, "distilled-logs"),
+    CHOUCHOUPAW_ENV_FILE: path.join(tmpRoot, ".env"),
   },
 });
 

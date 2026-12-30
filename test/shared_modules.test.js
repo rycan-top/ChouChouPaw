@@ -66,5 +66,5 @@ test("web_shared: tab metadata & optional module flags", () => {
   assert.equal(isLoopbackRemoteAddress("127.0.0.1"), true);
   assert.equal(isLoopbackRemoteAddress("::1"), true);
   assert.equal(isLoopbackRemoteAddress("8.8.8.8"), false);
-  assert.ok(resolveCooperationDbPath({ GEMINI_COOPERATION_DB_PATH: "/tmp/test.db" }).endsWith("/tmp/test.db"));
+  assert.ok(resolveCooperationDbPath({ CHOUCHOUPAW_DB_PATH: "/tmp/test.db" }).endsWith("/tmp/test.db"));
 });

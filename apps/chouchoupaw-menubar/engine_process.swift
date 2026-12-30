@@ -102,7 +102,7 @@ extension AppDelegate {
     }
 
     func userDataDirectoryURL() -> URL {
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini-cooperation", isDirectory: true)
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".chouchoupaw", isDirectory: true)
     }
 
     func appServerLogURL() -> URL {
@@ -113,7 +113,7 @@ extension AppDelegate {
         return userDataDirectoryURL().appendingPathComponent("system-ca.pem")
     }
 
-    /// Export macOS System + login Keychain certificates to ~/.gemini-cooperation/system-ca.pem
+    /// Export macOS System + login Keychain certificates to ~/.chouchoupaw/system-ca.pem
     /// (called off the main thread) so Node.js trusts corporate/proxy root CAs via NODE_EXTRA_CA_CERTS.
     func prepareSystemCABundleIfNeeded(force: Bool = false) {
         let fm = FileManager.default
@@ -180,7 +180,7 @@ extension AppDelegate {
         return """
         <!doctype html>
         <html lang="zh-CN">
-        <head><meta charset="utf-8"><title>Gemini Cooperation</title></head>
+        <head><meta charset="utf-8"><title>ChouChouPaw</title></head>
         <body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:\(bg);color:\(fg);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;-webkit-user-select:none;">
           <div style="width:10px;height:10px;border-radius:50%;background:\(accent);margin-bottom:14px;box-shadow:0 0 12px \(accent);"></div>
           <div style="font-size:15px;font-weight:500;letter-spacing:0.5px;">Gemini 协作</div>
@@ -253,11 +253,12 @@ extension AppDelegate {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 let raw = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !raw.isEmpty else { continue }
-                let isBundledOrHot = raw.contains("Gemini Cooperation.app/Contents/Resources/server/src/index.js")
-                    || raw.contains("/.gemini-cooperation/hot-server/src/index.js")
+                let isBundledOrHot = raw.contains("ChouChouPaw.app/Contents/Resources/server/src/index.js")
+                    || raw.contains("ChouChouPaw.app/Contents/Resources/server/src/index.js")
+                    || raw.contains("/.chouchoupaw/hot-server/src/index.js")
                 guard isBundledOrHot else { continue }
 
-                // Only clean up if orphaned (ppid == 1) or parent is no longer a live GeminiCooperation instance
+                // Only clean up if orphaned (ppid == 1) or parent is no longer a live ChouChouPaw instance
                 let parts = raw.split(maxSplits: 1, whereSeparator: \.isWhitespace)
                 let ppid = parts.first.flatMap { Int32($0) } ?? 1
                 var ownedByOtherLiveShell = false
@@ -272,7 +273,7 @@ extension AppDelegate {
                         pps.waitUntilExit()
                         let pdata = ppipe.fileHandleForReading.readDataToEndOfFile()
                         let pcomm = (String(data: pdata, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if pcomm.hasSuffix("GeminiCooperation") {
+                        if pcomm.hasSuffix("ChouChouPaw") || pcomm.hasSuffix("ChouChouPaw") {
                             ownedByOtherLiveShell = true
                         }
                     }
@@ -397,15 +398,15 @@ extension AppDelegate {
         env["LANG"] = "en_US.UTF-8"
         env["LC_ALL"] = "en_US.UTF-8"
         env["LC_CTYPE"] = "UTF-8"
-        env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
-        env["GEMINI_COOPERATION_SHELL_VERSION"] = appShortVersion()
-        env["GEMINI_COOPERATION_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        env["CHOUCHOUPAW_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
+        env["CHOUCHOUPAW_SHELL_VERSION"] = appShortVersion()
+        env["CHOUCHOUPAW_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         if let bundledBuild = Bundle.main.infoDictionary?["GCBundledBuild"] as? String, !bundledBuild.isEmpty {
-            env["GEMINI_COOPERATION_BUNDLED_BUILD"] = bundledBuild
+            env["CHOUCHOUPAW_BUNDLED_BUILD"] = bundledBuild
         }
-        env["GEMINI_COOPERATION_HOT_ACTIVE"] = resolved.isHot ? "1" : "0"
+        env["CHOUCHOUPAW_HOT_ACTIVE"] = resolved.isHot ? "1" : "0"
         if !resolved.hotBuild.isEmpty {
-            env["GEMINI_COOPERATION_HOT_BUILD"] = resolved.hotBuild
+            env["CHOUCHOUPAW_HOT_BUILD"] = resolved.hotBuild
         }
         // Forward macOS System HTTP/HTTPS Proxy (e.g. Clash/Surge without TUN) to Node 22's native fetch()
         // so AI Studio probes, update checks, and news fetchers work cleanly without TUN mode.

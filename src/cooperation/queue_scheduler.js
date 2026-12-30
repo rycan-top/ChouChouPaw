@@ -14,12 +14,14 @@ import {
   getAllSettings,
   getQueueItemById,
   getSetting,
+  listQueueItems,
   listScheduledQueueItems,
   markScheduledItemDue,
   markScheduledItemExpired,
   markScheduledItemFailed,
   recoverStuckSendingScheduledItems,
   settleScheduledQueueItem,
+  updateQueueItem,
 } from "./db.js";
 import { deliverQueueItemToGeminiApp, hasTargetedExistingSession } from "./gemini_auto_deliver.js";
 import { pasteToGeminiApp } from "./launcher.js";
@@ -36,6 +38,158 @@ export const LATE_SEND_THRESHOLD_MS = 60_000; // > 60s past scheduled_at counts 
 export const LATE_EXPIRE_WINDOW_MS = 2 * 60 * 60 * 1000; // > 2 hours late -> expired, no auto-send
 export const SERIAL_DISPATCH_GAP_MS = 4_000; // gap between serially dispatched due tasks
 export const DEFAULT_DAILY_SCHEDULE_LIMIT = 10;
+export const LIVE_BUSY_SNAPSHOT_TTL_MS = 45_000;
+
+const liveBusySnapshot = {
+  updatedAtMs: 0,
+  busy: false,
+  composerHasText: false,
+  activeSessionKey: "",
+  sessions: new Map(), // sessionKey -> { busy: boolean, awaiting_approval: boolean, composer_has_text: boolean }
+};
+
+export function getScheduledSessionTargetKey(item) {
+  if (!item || typeof item !== "object") return "";
+  const rawKey = String(item.session_key || "").trim();
+  const convId = String(item.gemini_conv_id || "").trim();
+  const isWeb =
+    item.target_channel === "web" ||
+    rawKey.startsWith("web:") ||
+    rawKey === "sess_gemini_web" ||
+    rawKey === "web_new";
+  if (isWeb) {
+    if (convId) return `web:${convId}`;
+    if (rawKey.startsWith("web:") && rawKey.length > 4) return rawKey;
+    return "";
+  }
+  if (!rawKey || rawKey === "sess_default" || rawKey === "sess_new" || rawKey.startsWith("sess_new_")) {
+    return convId ? `conv:${convId}` : "";
+  }
+  return rawKey;
+}
+
+export function updateLiveSessionBusySnapshot(payload = {}, nowMs = Date.now()) {
+  const prevBusyKeys = new Set();
+  for (const [k, v] of liveBusySnapshot.sessions.entries()) {
+    if (v?.busy || v?.awaiting_approval || v?.composer_has_text) prevBusyKeys.add(k);
+  }
+  const prevGlobalBlocked = liveBusySnapshot.busy || liveBusySnapshot.composerHasText;
+
+  const nextSessions = new Map();
+  const list = Array.isArray(payload.sessions) ? payload.sessions : [];
+  for (const s of list) {
+    const k = String(s?.session_key || s?.key || "").trim();
+    if (!k) continue;
+    nextSessions.set(k, {
+      busy: Boolean(s.busy),
+      awaiting_approval: Boolean(s.awaiting_approval),
+      composer_has_text: Boolean(s.composer_has_text),
+    });
+  }
+  const activeKey = String(payload.active_session_key || payload.session_key || "").trim();
+  if (activeKey && !nextSessions.has(activeKey)) {
+    nextSessions.set(activeKey, {
+      busy: Boolean(payload.busy),
+      awaiting_approval: Boolean(payload.awaiting_approval),
+      composer_has_text: Boolean(payload.composer_has_text),
+    });
+  }
+
+  liveBusySnapshot.updatedAtMs = Number(nowMs) || Date.now();
+  liveBusySnapshot.busy = Boolean(payload.busy);
+  liveBusySnapshot.composerHasText = Boolean(payload.composer_has_text);
+  liveBusySnapshot.activeSessionKey = activeKey;
+  liveBusySnapshot.sessions = nextSessions;
+
+  const becameIdleKeys = [];
+  for (const k of prevBusyKeys) {
+    const cur = nextSessions.get(k);
+    if (!cur || (!cur.busy && !cur.awaiting_approval && !cur.composer_has_text)) {
+      becameIdleKeys.push(k);
+    }
+  }
+  const curGlobalBlocked = liveBusySnapshot.busy || liveBusySnapshot.composerHasText;
+  const becameIdle = becameIdleKeys.length > 0 || (prevGlobalBlocked && !curGlobalBlocked);
+  return { becameIdle, becameIdleKeys };
+}
+
+export function getLiveSessionBusySnapshot(nowMs = Date.now()) {
+  const ageMs = nowMs - liveBusySnapshot.updatedAtMs;
+  if (!liveBusySnapshot.updatedAtMs || ageMs > LIVE_BUSY_SNAPSHOT_TTL_MS) {
+    return null;
+  }
+  return {
+    updatedAtMs: liveBusySnapshot.updatedAtMs,
+    busy: liveBusySnapshot.busy,
+    composerHasText: liveBusySnapshot.composerHasText,
+    activeSessionKey: liveBusySnapshot.activeSessionKey,
+    sessions: liveBusySnapshot.sessions,
+  };
+}
+
+export function resetLiveSessionBusySnapshot() {
+  liveBusySnapshot.updatedAtMs = 0;
+  liveBusySnapshot.busy = false;
+  liveBusySnapshot.composerHasText = false;
+  liveBusySnapshot.activeSessionKey = "";
+  liveBusySnapshot.sessions = new Map();
+}
+
+export function defaultCheckSessionBusy(item, nowMs = Date.now()) {
+  const targetKey = getScheduledSessionTargetKey(item);
+  if (targetKey) {
+    try {
+      const inProgress = listQueueItems("in_progress");
+      const conflict = inProgress.find(
+        (x) => x && x.id !== item.id && getScheduledSessionTargetKey(x) === targetKey,
+      );
+      if (conflict) {
+        return { busy: true, reason: "当前会话有正在发送中的任务，完成后自动顺延发送" };
+      }
+    } catch {}
+  }
+
+  const rawKey = String(item?.session_key || "").trim();
+  const isWeb =
+    item?.target_channel === "web" ||
+    rawKey.startsWith("web:") ||
+    rawKey === "sess_gemini_web" ||
+    rawKey === "web_new";
+
+  if (isWeb) {
+    const wb = getWebBridgeStatus();
+    if (wb?.online && wb?.busy) {
+      return { busy: true, reason: "Gemini 网页版正在回复上一条消息，完成后自动顺延发送" };
+    }
+    return { busy: false, reason: "" };
+  }
+
+  const snap = getLiveSessionBusySnapshot(nowMs);
+  if (!snap) return { busy: false, reason: "" };
+
+  if (targetKey && snap.sessions.has(targetKey)) {
+    const st = snap.sessions.get(targetKey);
+    if (st?.busy || st?.awaiting_approval || st?.composer_has_text) {
+      return {
+        busy: true,
+        reason: st.composer_has_text
+          ? "Gemini 输入框已有未发送内容，清空或发出后自动顺延发送"
+          : st.awaiting_approval
+            ? "当前会话正在等待确认，完成后自动顺延发送"
+            : "当前会话正在回复上一条消息，完成后自动顺延发送",
+      };
+    }
+    return { busy: false, reason: "" };
+  }
+
+  if (snap.composerHasText && (!targetKey || !snap.activeSessionKey || snap.activeSessionKey === targetKey)) {
+    return { busy: true, reason: "Gemini 输入框已有未发送内容，清空或发出后自动顺延发送" };
+  }
+  if (snap.busy && (!targetKey || !snap.activeSessionKey || snap.activeSessionKey === targetKey)) {
+    return { busy: true, reason: "当前会话正在回复上一条消息，完成后自动顺延发送" };
+  }
+  return { busy: false, reason: "" };
+}
 
 export const VALID_SCHEDULE_STATUSES = new Set([
   "",
@@ -193,6 +347,7 @@ export function createQueueScheduler({
   sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
   isEnabledFn = () => getSetting("scheduled_send_enabled", "0") === "1",
   dispatchFn = defaultDispatchScheduledItem,
+  checkSessionBusyFn = defaultCheckSessionBusy,
   notifyFn = (title, body) => {
     try {
       return sendNotification(title, body);
@@ -274,6 +429,7 @@ export function createQueueScheduler({
       late_sent: 0,
       expired: 0,
       failed: 0,
+      deferred: 0,
       skipped: 0,
     };
     try {
@@ -311,6 +467,8 @@ export function createQueueScheduler({
       }
 
       // Serial dispatch with gap between multiple simultaneously due tasks
+      const dispatchedSessionsInTick = new Set();
+      let dispatchedAnyInTick = false;
       for (let i = 0; i < dueQueue.length; i += 1) {
         if (!isEnabledFn()) break; // stop immediately if user toggled off mid-batch
         const entry = dueQueue[i];
@@ -324,15 +482,46 @@ export function createQueueScheduler({
           summary.skipped += 1;
           continue;
         }
+
+        const targetSessKey = getScheduledSessionTargetKey(freshItem);
+        let busyCheck = null;
+        if (targetSessKey && dispatchedSessionsInTick.has(targetSessKey)) {
+          busyCheck = {
+            busy: true,
+            reason: "同会话上一条定时任务刚发出，等待回复完成后自动顺延",
+          };
+        } else if (typeof checkSessionBusyFn === "function") {
+          try {
+            busyCheck = await checkSessionBusyFn(freshItem, nowFn());
+          } catch {
+            busyCheck = null;
+          }
+        }
+        if (busyCheck?.busy) {
+          const deferReason = String(busyCheck.reason || "当前会话正在回复中，完成后自动顺延发送").slice(0, 240);
+          const deferredItem = updateQueueItem(freshItem.id, {
+            schedule_status: "due",
+            failure_reason: deferReason,
+            updated_by: "Scheduler",
+          });
+          summary.deferred += 1;
+          emitEvt("deferred", { id: freshItem.id, reason: deferReason, item: deferredItem || freshItem });
+          continue;
+        }
+
+        if (dispatchedAnyInTick && serialGapMs > 0) {
+          await sleepFn(serialGapMs);
+        }
         const out = await dispatchSingleItem(freshItem, { isLate: reEval.isLate });
         if (!out.skipped) {
+          dispatchedAnyInTick = true;
           summary.dispatched += 1;
           if (out.status === "sent") summary.sent += 1;
           else if (out.status === "late_sent") summary.late_sent += 1;
           else if (out.status === "failed") summary.failed += 1;
-        }
-        if (i < dueQueue.length - 1 && serialGapMs > 0) {
-          await sleepFn(serialGapMs);
+          if (out.ok && targetSessKey) {
+            dispatchedSessionsInTick.add(targetSessKey);
+          }
         }
       }
 

@@ -217,7 +217,7 @@ try {
   assert.equal(intlPanelSnap.windows[1].pool, "reward");
   assert.equal(intlPanelSnap.windows[1].remaining, 275);
 
-  const swiftQuotaPath = new URL("../apps/gemini-cooperation-menubar/gemini_quota.swift", import.meta.url);
+  const swiftQuotaPath = new URL("../apps/chouchoupaw-menubar/gemini_quota.swift", import.meta.url);
   const swiftSrc = fs.readFileSync(swiftQuotaPath, "utf8");
   assert.ok(swiftSrc.includes('"com.workbuddy.workbuddy-ai"'), "Swift must include Intl bundle ID com.workbuddy.workbuddy-ai");
   assert.ok(swiftSrc.includes("AXUIElementCopyElementAtPosition"), "Swift must penetrate OOPIF via AXUIElementCopyElementAtPosition");

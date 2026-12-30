@@ -181,8 +181,8 @@ assert.ok(badRes.output.includes("Error: nope"));
 // verify_cmd long output is distilled with the full log persisted
 {
   const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-logs-"));
-  const prevLogDir = process.env.GEMINI_COOPERATION_LOG_DIR;
-  process.env.GEMINI_COOPERATION_LOG_DIR = logDir;
+  const prevLogDir = process.env.CHOUCHOUPAW_LOG_DIR;
+  process.env.CHOUCHOUPAW_LOG_DIR = logDir;
   try {
     const script = "for (let i = 0; i < 300; i++) console.log(i === 150 ? 'Error: verify boom' : 'vline ' + i); process.exit(1)";
     const res = await runVerifyCommand(`node -e "${script}"`, { cwd: process.cwd() });
@@ -193,8 +193,8 @@ assert.ok(badRes.output.includes("Error: nope"));
     assert.ok(res.logPath && fs.existsSync(res.logPath), "verify full log persisted");
     assert.ok(fs.readFileSync(res.logPath, "utf8").includes("vline 100"), "full log has omitted middle");
   } finally {
-    if (prevLogDir === undefined) delete process.env.GEMINI_COOPERATION_LOG_DIR;
-    else process.env.GEMINI_COOPERATION_LOG_DIR = prevLogDir;
+    if (prevLogDir === undefined) delete process.env.CHOUCHOUPAW_LOG_DIR;
+    else process.env.CHOUCHOUPAW_LOG_DIR = prevLogDir;
     try { fs.rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 }

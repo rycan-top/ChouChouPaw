@@ -149,7 +149,7 @@ export function buildNetworkingInstallPrompt(
   switch (optionId) {
     case "tailscale_serve":
       return [
-        "请帮我配置 Gemini Cooperation 的「Tailscale 私有组网」远程连接（适合 Muse 或我自己的设备）。",
+        "请帮我配置 ChouChouPaw 的「Tailscale 私有组网」远程连接（适合 Muse 或我自己的设备）。",
         `目标：把本机 127.0.0.1:${safePort} 通过私有加密网络暴露为固定 ${safeUrl || (safeDomain ? `https://${safeDomain}/mcp` : "https://<机器名>.<网络名>.ts.net/mcp")}，仅限我的设备和加入同一 tailnet 的 AI 访问。`,
         statusLine ? `当前状态：${statusLine}` : "",
         "注意：纯私网地址无法供 Gemini 网页版等云端 AI 完成 OAuth 换令牌，如需云端 AI 访问请改用 Funnel / Cloudflare / ngrok。",
@@ -168,7 +168,7 @@ export function buildNetworkingInstallPrompt(
 
     case "ngrok":
       return [
-        "请帮我配置 Gemini Cooperation 的「ngrok 固定地址」远程连接。",
+        "请帮我配置 ChouChouPaw 的「ngrok 固定地址」远程连接。",
         `目标：把本机 127.0.0.1:${safePort} 映射到我的 ngrok 固定域名（${safeUrl || (safeDomain ? `https://${safeDomain}/mcp` : "https://<domain>.ngrok-free.dev/mcp")}）。`,
         statusLine ? `当前状态：${statusLine}` : "",
         "注意：公网可见、靠登录授权把关；免费版每月 2 万次请求 + 1GB 流量，用完会断到下月 1 日。",
@@ -186,7 +186,7 @@ export function buildNetworkingInstallPrompt(
 
     case "cloudflare_named":
       return [
-        "请帮我配置 Gemini Cooperation 的「Cloudflare 自有域名隧道」远程连接。",
+        "请帮我配置 ChouChouPaw 的「Cloudflare 自有域名隧道」远程连接。",
         `目标：把本机 127.0.0.1:${safePort} 绑定到我的 Cloudflare 自有域名（${safeUrl || (safeDomain ? `https://${safeDomain}/mcp` : "https://<子域名>/mcp")}）。`,
         statusLine ? `当前状态：${statusLine}` : "",
         "注意：免费、无月请求上限；单次回复超过 2 分钟会中断；不要在 Cloudflare 后台给该域名加登录拦截页，否则 AI 连不进来。",
@@ -204,7 +204,7 @@ export function buildNetworkingInstallPrompt(
 
     case "tailscale_funnel":
       return [
-        "请帮我配置 Gemini Cooperation 的「Tailscale 公网直连 (Funnel)」远程连接（适合 Gemini 网页版等云端 AI）。",
+        "请帮我配置 ChouChouPaw 的「Tailscale 公网直连 (Funnel)」远程连接（适合 Gemini 网页版等云端 AI）。",
         `目标：把本机 127.0.0.1:${safePort} 通过 Tailscale Funnel 暴露为固定公网地址 ${safeUrl || (safeDomain ? `https://${safeDomain}/mcp` : "https://<机器名>.<网络名>.ts.net/mcp")}。`,
         statusLine ? `当前状态：${statusLine}` : "",
         "注意：公网入口任何人拿到地址都能尝试连接，靠登录授权把关；必须使用开源命令行版 Tailscale（macOS 图形版无法跑 Funnel）。",
@@ -225,7 +225,7 @@ export function buildNetworkingInstallPrompt(
     case "cloudflare_quick":
     default:
       return [
-        "请帮我开启 Gemini Cooperation 的「Cloudflare 临时连接」用于快速试用或临时救急。",
+        "请帮我开启 ChouChouPaw 的「Cloudflare 临时连接」用于快速试用或临时救急。",
         `目标：把本机 127.0.0.1:${safePort} 临时映射到 *.trycloudflare.com/mcp。`,
         statusLine ? `当前状态：${statusLine}` : "",
         "注意：地址每次重启都会变化，需要到 AI 侧重新粘贴并授权；长任务可能中断，仅适合临时救急。",

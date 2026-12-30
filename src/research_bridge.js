@@ -11,7 +11,7 @@ import { isGeminiAppInstalled } from "./cooperation/forward_channel.js";
 import { getEffectiveWorkspaceDir } from "./tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "./utils.js";
 
-const DEFAULT_RESEARCH_DIR = path.join(homeDir(), ".gemini-cooperation", "research-jobs");
+const DEFAULT_RESEARCH_DIR = path.join(homeDir(), ".chouchoupaw", "research-jobs");
 const ALLOWED_ATTACHMENT_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"]);
 const MIME_BY_EXT = {
   ".png": "image/png",

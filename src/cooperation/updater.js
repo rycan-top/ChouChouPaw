@@ -7,12 +7,12 @@ import { isCommitStyleLine } from "./release_notes.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_PATH = path.resolve(__dirname, "..", "..", "package.json");
 
-const DEFAULT_REPO = "rycan-top/gemini-cooperation";
+const DEFAULT_REPO = "rycan-top/ChouChouPaw";
 const DEFAULT_APPCAST_URL = `https://github.com/${DEFAULT_REPO}/releases/latest/download/appcast.xml`;
 
 /** @returns {string} current app version without leading v */
 export function getCurrentAppVersion() {
-  const fromEnv = String(process.env.GEMINI_COOPERATION_APP_VERSION || "").trim().replace(/^v/, "");
+  const fromEnv = String(process.env.CHOUCHOUPAW_APP_VERSION || "").trim().replace(/^v/, "");
   if (fromEnv) return fromEnv;
   try {
     const pkg = JSON.parse(fs.readFileSync(PKG_PATH, "utf8"));
@@ -127,7 +127,7 @@ export function cleanReleaseNotes(raw) {
     if (/^#{1,4}\s+/.test(line)) {
       skipSection = false;
       const heading = line.replace(/^#{1,4}\s+/, "").trim();
-      if (heading && !/^(v?\d+\.\d+\.\d+|gemini cooperation|what's changed|full changelog)/i.test(heading)) {
+      if (heading && !/^(v?\d+\.\d+\.\d+|chouchoupaw|gemini cooperation|what's changed|full changelog)/i.test(heading)) {
         kept.push(heading);
       }
       continue;
@@ -159,7 +159,7 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
       ...opts,
       signal: ctrl.signal,
       headers: {
-        "User-Agent": "Gemini-Cooperation-Updater",
+        "User-Agent": "ChouChouPaw-Updater",
         ...(opts.headers || {}),
       },
     });
@@ -184,7 +184,7 @@ export function clearCachedUpdateStatus() {
 /**
  * When running inside a macOS .app bundle (`.../Contents/MacOS/node`), read live
  * `CFBundleShortVersionString` and `GCBundledBuild` from `Contents/Info.plist`.
- * This handles the case where `/Applications/Gemini Cooperation.app` is replaced
+ * This handles the case where `/Applications/ChouChouPaw.app` is replaced
  * in-place on disk while the embedded Node process has not yet restarted.
  * Never reads arbitrary system paths when running under system/Homebrew Node (e.g. unit tests).
  * @param {string} [plistPathOverride]
@@ -195,7 +195,7 @@ export function readRunningBundleInfo(plistPathOverride) {
   if (!plistPath) {
     // Only auto-probe the enclosing .app's Info.plist when actually running as the app's
     // embedded server (src/index.js) and not inside a test harness overriding hot-meta path.
-    if (process.env.GEMINI_COOPERATION_HOT_META_PATH !== undefined) return null;
+    if (process.env.CHOUCHOUPAW_HOT_META_PATH !== undefined) return null;
     const entry = String(process.argv[1] || "");
     if (!entry.endsWith("/src/index.js") && !entry.endsWith("\\src\\index.js")) return null;
     const execPath = String(process.execPath || "");
@@ -436,7 +436,7 @@ export async function checkForUpdates({
   }
 
   const runtime = getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath });
-  const hasEnvShell = Boolean(String(process.env.GEMINI_COOPERATION_SHELL_VERSION || "").trim());
+  const hasEnvShell = Boolean(String(process.env.CHOUCHOUPAW_SHELL_VERSION || "").trim());
   const shellVersion = (!hasEnvShell && explicitCurrentVersion)
     ? explicitCurrentVersion
     : (runtime.shell_version || fallbackCurrentVersion);
@@ -509,8 +509,8 @@ export async function checkForUpdates({
 const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
 
 /**
- * Read on-disk ~/.gemini-cooperation/hot-server/.hot-meta.json (unless .boot-failed
- * exists or GEMINI_COOPERATION_HOT_META_PATH is explicitly set to "").
+ * Read on-disk ~/.chouchoupaw/hot-server/.hot-meta.json (unless .boot-failed
+ * exists or CHOUCHOUPAW_HOT_META_PATH is explicitly set to "").
  * Prevents duplicate hot-update triggers when a hot bundle was already applied on disk
  * (e.g., before restart or when an external Node process is serving :3848).
  */
@@ -518,9 +518,9 @@ export function readDiskHotMeta(hotMetaPathOverride) {
   const rawPath =
     hotMetaPathOverride !== undefined
       ? hotMetaPathOverride
-      : process.env.GEMINI_COOPERATION_HOT_META_PATH !== undefined
-        ? process.env.GEMINI_COOPERATION_HOT_META_PATH
-        : path.join(os.homedir(), ".gemini-cooperation", "hot-server", ".hot-meta.json");
+      : process.env.CHOUCHOUPAW_HOT_META_PATH !== undefined
+        ? process.env.CHOUCHOUPAW_HOT_META_PATH
+        : path.join(os.homedir(), ".chouchoupaw", "hot-server", ".hot-meta.json");
   if (!rawPath) return null;
   try {
     const dir = path.dirname(rawPath);
@@ -541,11 +541,11 @@ export function readDiskHotMeta(hotMetaPathOverride) {
  * @returns {{ current_version: string, shell_version: string, effective_version: string, hot_version: string, hot_active: boolean, hot_build: string, hot_sha256: string, bundled_build: string, effective_build: string }}
  */
 export function getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath } = {}) {
-  const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
-  const envHotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
-  let bundledBuild = String(process.env.GEMINI_COOPERATION_BUNDLED_BUILD || "").trim();
+  const hotActive = process.env.CHOUCHOUPAW_HOT_ACTIVE === "1";
+  const envHotBuild = String(process.env.CHOUCHOUPAW_HOT_BUILD || "").trim();
+  let bundledBuild = String(process.env.CHOUCHOUPAW_BUNDLED_BUILD || "").trim();
   const baseVersion = getCurrentAppVersion();
-  let shellVersion = String(process.env.GEMINI_COOPERATION_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
+  let shellVersion = String(process.env.CHOUCHOUPAW_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
   const liveBundle = readRunningBundleInfo(bundleInfoPlistPath);
   if (liveBundle) {
     if (liveBundle.shellVersion && compareSemver(liveBundle.shellVersion, shellVersion) > 0) {

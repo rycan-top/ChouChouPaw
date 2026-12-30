@@ -43,7 +43,7 @@ jobs:
 
       - name: Run core automated tests
         env:
-          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          CHOUCHOUPAW_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
           node test/cooperation.test.js

@@ -24,9 +24,9 @@ import { handleCooperationRequest } from "../src/cooperation/web.js";
 
 const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "gc-b2-unified-"));
 const prevProvidersDir = process.env.GC_PROVIDERS_DIR;
-const prevDbPath = process.env.GEMINI_COOPERATION_DB_PATH;
+const prevDbPath = process.env.CHOUCHOUPAW_DB_PATH;
 process.env.GC_PROVIDERS_DIR = tmpDir;
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation.db");
 defaultQuotaEngine.clearCache();
 
 try {
@@ -329,7 +329,7 @@ try {
   defaultQuotaEngine.clearCache();
   if (prevProvidersDir === undefined) delete process.env.GC_PROVIDERS_DIR;
   else process.env.GC_PROVIDERS_DIR = prevProvidersDir;
-  if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
-  else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
+  if (prevDbPath === undefined) delete process.env.CHOUCHOUPAW_DB_PATH;
+  else process.env.CHOUCHOUPAW_DB_PATH = prevDbPath;
   await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 }

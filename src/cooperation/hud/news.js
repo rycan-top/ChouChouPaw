@@ -1,4 +1,4 @@
-/* Gemini Cooperation 5-Tab Daily AI Intel Hub (AI 热点 / 官网 / GitHub / 论坛 / 已保留) */
+/* ChouChouPaw 5-Tab Daily AI Intel Hub (AI 热点 / 官网 / GitHub / 论坛 / 已保留) */
 (function () {
   const hooks = window.__COOPERATION_HOOKS__;
   if (!hooks) return;
@@ -7,9 +7,14 @@
 
   let feedData = null;
   let resetsData = null;
-  let activeTab = "hot";       // "hot" | "official" | "github" | "forum" | "kept"
+  let activeTab = "hot";       // "hot" | "official" | "freebies" | "github" | "forum" | "kept"
   let subFilter = "all";       // tab-specific sub_group filter
   let langFilter = "all";      // GitHub language micro-filter
+  let freebieMode = "window";  // "window" | "evergreen" | "identity"
+  let freebieChannel = "all";  // "all" | "ai_cloud" | "software_game" | "life_deals" | "global_deals"
+  let showFreebieManualForm = false;
+  let showFreebieConfigPanel = false;
+  let checkingLiveness = false;
   let onlyUnread = false;
   let searchQuery = "";
   let loadingNews = false;
@@ -27,17 +32,34 @@
   let currentItemById = new Map();
   let currentDaysList = [];
 
-  function feedCacheKey(tab = activeTab, sub = subFilter, lang = langFilter, unread = onlyUnread, q = searchQuery) {
-    return [tab, sub || "all", lang || "all", unread ? "1" : "0", String(q || "").trim()].join("|");
+  function feedCacheKey(
+    tab = activeTab,
+    sub = subFilter,
+    lang = langFilter,
+    unread = onlyUnread,
+    q = searchQuery,
+    fMode = freebieMode,
+    fChan = freebieChannel,
+  ) {
+    return [tab, sub || "all", lang || "all", unread ? "1" : "0", String(q || "").trim(), tab === "freebies" ? fMode : "", tab === "freebies" ? fChan : ""].join("|");
   }
   function invalidateFeedViewCache() {
     feedViewCache.clear();
   }
-  function switchNewsViewInstant({ nextTab = activeTab, nextSub = subFilter, nextLang = langFilter, nextUnread = onlyUnread } = {}) {
+  function switchNewsViewInstant({
+    nextTab = activeTab,
+    nextSub = subFilter,
+    nextLang = langFilter,
+    nextUnread = onlyUnread,
+    nextFreebieMode = freebieMode,
+    nextFreebieChannel = freebieChannel,
+  } = {}) {
     activeTab = nextTab;
     subFilter = nextSub;
     langFilter = nextLang;
     onlyUnread = nextUnread;
+    freebieMode = nextFreebieMode;
+    freebieChannel = nextFreebieChannel;
     const key = feedCacheKey();
     const cached = feedViewCache.get(key);
     if (cached && Date.now() - cached.at < FEED_CACHE_TTL_MS && cached.data) {
@@ -712,6 +734,21 @@
       } else if (item.quality_tier === "unverified") {
         chips.push('<span class="news-metric-chip">未验证</span>');
       }
+      if (m.identity_matched) {
+        chips.push('<span class="news-metric-chip ok">符合资格</span>');
+      }
+      if (m.renewal_cycle) {
+        chips.push('<span class="news-metric-chip">' + esc(m.renewal_cycle) + "</span>");
+      }
+      if (m.is_historical_low) {
+        chips.push('<span class="news-metric-chip ok">史低</span>');
+      }
+      if (m.fake_discount_warn) {
+        chips.push('<span class="news-metric-chip bad">注意比价</span>');
+      }
+      if (m.price_history_url) {
+        chips.push('<a class="news-metric-chip link-inline" href="' + esc(m.price_history_url) + '" target="_blank" rel="noopener">查历史价 ↗</a>');
+      }
     }
     if (item.version) {
       chips.push('<span class="news-metric-chip accent">' + esc(item.version) + "</span>");
@@ -806,6 +843,13 @@
       ? '<span class="tag-quiet">' + esc({ hot: "AI 热点", official: "官网", freebies: "羊毛精选", github: "GitHub", forum: "论坛" }[item.tab_group] || item.tab_group) + "</span>"
       : "";
 
+    const verifyBtnHtml = item.tab_group === "freebies" && item.quality_tier !== "official" && item.quality_tier !== "verified"
+      ? '<button class="btn xs" type="button" data-freebie-verify="' + item.id + '" title="标注为已实测可用">✓ 实测</button>'
+      : "";
+    const deadBtnHtml = item.tab_group === "freebies" && item.deal_mode === "window"
+      ? '<button class="btn xs" type="button" data-freebie-dead="' + item.id + '" title="标记链接已失效并自动下架">失效</button>'
+      : "";
+
     return (
       '<article class="news-card' + (isUnread ? " is-unread" : "") + (isKept ? " is-kept" : "") + '" data-item-id="' + item.id + '">' +
         '<div class="news-card-top">' +
@@ -835,6 +879,8 @@
             '<button class="btn xs news-ask-btn" type="button" data-intel-ask="' + item.id + '"' + (isAsking ? " disabled" : "") + ' title="一键填入队列让 Gemini 解读（GitHub 自动附带 README）">' +
               (isAsking ? "提取中…" : "问 Gemini") +
             "</button>" +
+            verifyBtnHtml +
+            deadBtnHtml +
             cloneBtnHtml +
             secondaryLinkHtml +
             '<button class="btn xs news-act-keep' + (isKept ? " active" : "") + '" type="button" data-intel-keep="' + item.id + '" title="' + (isKept ? "取消保留" : "保留该条讯息（永久归档）") + '">' +
@@ -860,7 +906,114 @@
   const INTL_KEYS_SET = new Set(INTL_SUB_FILTERS.map((x) => x[0]));
   const CN_KEYS_SET = new Set(CN_SUB_FILTERS.map((x) => x[0]));
 
+  const FREEBIE_MODE_VIEWS = [
+    ["window", "all", "窗口精选"],
+    ["window", "ai_cloud", "AI / 云"],
+    ["window", "software_game", "软件 / 游戏限免"],
+    ["window", "life_deals", "生活实惠"],
+    ["window", "global_deals", "海外数字"],
+    ["evergreen", "all", "常驻清单"],
+    ["identity", "all", "身份资格"],
+  ];
+
+  function renderFreebiesExtraPanels() {
+    if (activeTab !== "freebies") return "";
+    let out = "";
+    if (showFreebieManualForm) {
+      out +=
+        '<form id="formFreebieManual" class="news-freebie-panel">' +
+          '<div class="news-freebie-panel-head"><strong>手动录入精选羊毛 / 群聊线报</strong><button type="button" id="btnCloseFreebieManual" class="btn xs">收起</button></div>' +
+          '<div class="news-freebie-form-grid">' +
+            '<input name="title" type="text" required placeholder="标题（建议含截止时间与具体收益）" />' +
+            '<input name="url" type="url" required placeholder="直达/原文链接 https://..." />' +
+            '<input name="quota_text" type="text" placeholder="收益（如 2核4G 30天 / 送 100万 Token）" />' +
+            '<input name="gate_text" type="text" placeholder="门槛（如 免绑卡 / 需实名 / 新号专属）" />' +
+            '<select name="channel">' +
+              '<option value="ai_cloud">AI / 云</option>' +
+              '<option value="software_game">软件 / 游戏限免</option>' +
+              '<option value="life_deals">生活实惠</option>' +
+              '<option value="global_deals">海外数字</option>' +
+            '</select>' +
+            '<select name="sub_group">' +
+              '<option value="api_quota">AI / API 额度</option>' +
+              '<option value="vps_cloud">VPS / 云主机</option>' +
+              '<option value="ai_tool">AI 工具 / IDE</option>' +
+              '<option value="official_promo">官方活动</option>' +
+              '<option value="game_free">游戏限免</option>' +
+              '<option value="software_free">软件限免</option>' +
+              '<option value="life_daily">生活实惠</option>' +
+            '</select>' +
+            '<input name="expires_at" type="datetime-local" title="截止时间（可选）" />' +
+            '<input name="source_label" type="text" placeholder="来源标注（默认：人工精选）" />' +
+          '</div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">' +
+            '<button type="submit" class="btn xs primary">录入并入库</button>' +
+          '</div>' +
+        '</form>';
+    }
+    if (showFreebieConfigPanel) {
+      const cfg = feedData?.freebies_config || {};
+      const prof = cfg.profile || {};
+      const disabledSet = new Set(cfg.disabled_sources || []);
+      const userIds = new Set(prof.identities || []);
+      const ownedSet = new Set(prof.owned_assets || []);
+      const sourcesList = Array.isArray(feedData?.freebies_sources) ? feedData.freebies_sources : [];
+      const incStr = (cfg.custom_keywords?.include || []).join(", ");
+      const excStr = (cfg.custom_keywords?.exclude || []).join(", ");
+      out +=
+        '<form id="formFreebieConfig" class="news-freebie-panel">' +
+          '<div class="news-freebie-panel-head"><strong>羊毛筛选规则、频道源与个人资格档案</strong><button type="button" id="btnCloseFreebieConfig" class="btn xs">收起</button></div>' +
+          '<div class="news-freebie-cfg-row">' +
+            '<label><input type="checkbox" name="mix_into_hot"' + (cfg.mix_into_hot ? " checked" : "") + ' /> 将窗口期羊毛混入「今日精华」主信息流</label>' +
+            '<label>本地城市 <input type="text" name="city" value="' + esc(prof.city || "上海") + '" style="width:76px;" /></label>' +
+          '</div>' +
+          '<div class="news-freebie-cfg-row">' +
+            '<span class="card-meta">身份资格：</span>' +
+            '<label><input type="checkbox" name="id_student"' + (userIds.has("student") ? " checked" : "") + ' /> 学生</label>' +
+            '<label><input type="checkbox" name="id_startup"' + (userIds.has("startup") ? " checked" : "") + ' /> 创业团队</label>' +
+            '<label><input type="checkbox" name="id_oss"' + (userIds.has("oss") ? " checked" : "") + ' /> 开源维护者</label>' +
+            '<span class="card-meta" style="margin-left:10px;">已有资产（同类降权）：</span>' +
+            '<label><input type="checkbox" name="own_free_vps"' + (ownedSet.has("free_vps") ? " checked" : "") + ' /> 已有免费机</label>' +
+            '<label><input type="checkbox" name="own_free_api"' + (ownedSet.has("free_api") ? " checked" : "") + ' /> 已有免费 API</label>' +
+            '<label><input type="checkbox" name="own_ai_ide"' + (ownedSet.has("ai_ide") ? " checked" : "") + ' /> 已有 AI IDE</label>' +
+          '</div>' +
+          '<div class="news-freebie-form-grid" style="margin-top:6px;">' +
+            '<input name="kw_include" type="text" value="' + esc(incStr) + '" placeholder="自定义加权关键词（逗号分隔，如 Claude, 阿里云）" />' +
+            '<input name="kw_exclude" type="text" value="' + esc(excStr) + '" placeholder="自定义屏蔽词（逗号分隔，如 抽奖, 返利）" />' +
+            '<input name="rsshub_base" type="url" value="' + esc(cfg.rsshub_base || "") + '" placeholder="可选：自建 RSSHub 地址（解锁 HostLoc / 转发路由）" />' +
+          '</div>' +
+          '<div class="news-freebie-src-grid">' +
+            sourcesList.map((s) => (
+              '<label class="card-meta"><input type="checkbox" name="src_' + esc(s.key) + '"' + (!disabledSet.has(s.key) ? " checked" : "") + ' /> ' + esc(s.label) + (s.requiresRssHub ? " (需RSSHub)" : "") + "</label>"
+            )).join("") +
+          '</div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">' +
+            '<button type="submit" class="btn xs primary">保存规则并刷新</button>' +
+          '</div>' +
+        '</form>';
+    }
+    return out;
+  }
+
   function renderSubFilters() {
+    if (activeTab === "freebies") {
+      let html =
+        '<div class="pills news-filter-pills">' +
+          FREEBIE_MODE_VIEWS.map(([m, c, label]) => {
+            const isAct = freebieMode === m && freebieChannel === c;
+            return '<button type="button" class="pill news-brand-pill ' + (isAct ? "active" : "") + '" data-freebie-view="' + m + ":" + c + '"><span>' + esc(label) + "</span></button>";
+          }).join("") +
+        "</div>";
+      if (freebieMode === "window" && (freebieChannel === "all" || freebieChannel === "ai_cloud")) {
+        html +=
+          '<div class="pills news-filter-pills news-cn-subpills">' +
+            (SUB_FILTERS.freebies || []).map(([key, label]) => (
+              '<button type="button" class="pill news-brand-pill is-sub ' + (subFilter === key ? "active" : "") + '" data-sub-filter="' + key + '"><span>' + esc(label) + "</span></button>"
+            )).join("") +
+          "</div>";
+      }
+      return html + renderFreebiesExtraPanels();
+    }
     const list = SUB_FILTERS[activeTab];
     let html = "";
     const isIntlSelected = activeTab === "official" && INTL_KEYS_SET.has(subFilter);
@@ -1001,7 +1154,7 @@
     }).join("");
 
     const sumInfo = feedData?.summarizer || null;
-    const isEnglishTab = activeTab === "official" || activeTab === "github" || activeTab === "forum";
+    const isEnglishTab = activeTab === "official" || activeTab === "freebies" || activeTab === "github" || activeTab === "forum";
     let flashTopPill = "";
     if (sumInfo) {
       if (sumInfo.running || summarizingNow) {
@@ -1023,12 +1176,19 @@
       ? '<button id="btnNewsDigestBrief" class="btn xs" type="button" title="按需把今日核心要点填入队列，让 Gemini 生成 3 分钟精华简报（不自动消耗额度）">✨ 提炼简报</button>'
       : "";
 
+    const freebieToolsHtml = activeTab === "freebies"
+      ? '<button id="btnToggleFreebieManual" class="btn xs" type="button" title="手动录入精选羊毛或封闭群线报">+ 录入</button>' +
+        '<button id="btnCheckFreebieLiveness" class="btn xs" type="button"' + (checkingLiveness ? " disabled" : "") + ' title="轻探活当前有效羊毛链接，连续失效3次自动下架">' + (checkingLiveness ? "巡检中…" : "链接巡检") + "</button>" +
+        '<button id="btnToggleFreebieConfig" class="btn xs" type="button" title="配置羊毛数据源、关键词过滤、RSSHub 与身份资格档案">⚙ 规则</button>'
+      : "";
+
     const toolbarHtml =
       '<div class="news-top-bar">' +
         '<div class="news-seg-tabs" role="tablist" aria-label="每日资讯分类">' +
           tabsHtml +
         "</div>" +
         '<div class="news-top-right">' +
+          freebieToolsHtml +
           digestBtnHtml +
           flashTopPill +
           buildSourceHealthBadge(feedData?.source_status) +
@@ -1126,6 +1286,92 @@
         if (lbl) lbl.textContent = dailyBriefOpen ? "收起" : "展开";
       });
     }
+
+    const manualForm = document.getElementById("formFreebieManual");
+    if (manualForm) {
+      manualForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(manualForm);
+        const payload = {
+          title: String(fd.get("title") || "").trim(),
+          url: String(fd.get("url") || "").trim(),
+          quota_text: String(fd.get("quota_text") || "").trim(),
+          gate_text: String(fd.get("gate_text") || "").trim(),
+          channel: String(fd.get("channel") || "ai_cloud").trim(),
+          sub_group: String(fd.get("sub_group") || "api_quota").trim(),
+          expires_at: String(fd.get("expires_at") || "").trim(),
+          source_label: String(fd.get("source_label") || "人工精选").trim(),
+          quality_tier: "verified",
+        };
+        try {
+          const res = await api("/api/cooperation/news/freebies/manual", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          if (res?.ok) {
+            showFreebieManualForm = false;
+            invalidateFeedViewCache();
+            toast("✓ 已录入精选羊毛");
+            await fetchFeed({ force: false, silent: true });
+          } else {
+            toast("录入失败：" + (res?.error || "请检查输入"));
+          }
+        } catch (err) {
+          toast("录入失败：" + (err?.message || err));
+        }
+      };
+    }
+
+    const cfgForm = document.getElementById("formFreebieConfig");
+    if (cfgForm) {
+      cfgForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(cfgForm);
+        const sourcesList = Array.isArray(feedData?.freebies_sources) ? feedData.freebies_sources : [];
+        const disabledSources = sourcesList
+          .filter((s) => !fd.get("src_" + s.key))
+          .map((s) => s.key);
+        const splitKw = (v) =>
+          String(v || "")
+            .split(/[,，\n]/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+        const identities = ["individual"];
+        if (fd.get("id_student")) identities.push("student");
+        if (fd.get("id_startup")) identities.push("startup");
+        if (fd.get("id_oss")) identities.push("oss");
+        const ownedAssets = [];
+        if (fd.get("own_free_vps")) ownedAssets.push("free_vps");
+        if (fd.get("own_free_api")) ownedAssets.push("free_api");
+        if (fd.get("own_ai_ide")) ownedAssets.push("ai_ide");
+        try {
+          await api("/api/cooperation/settings", {
+            method: "POST",
+            body: JSON.stringify({
+              freebies_mix_into_hot: Boolean(fd.get("mix_into_hot")),
+              freebies_rsshub_base: String(fd.get("rsshub_base") || "").trim(),
+              freebies_disabled_sources: disabledSources,
+              freebies_custom_keywords: {
+                include: splitKw(fd.get("kw_include")),
+                exclude: splitKw(fd.get("kw_exclude")),
+              },
+              freebies_profile: {
+                city: String(fd.get("city") || "上海").trim() || "上海",
+                identities,
+                owned_assets: ownedAssets,
+                channels: ["ai_cloud", "software_game", "life_deals", "global_deals"],
+              },
+            }),
+          });
+          showFreebieConfigPanel = false;
+          invalidateFeedViewCache();
+          toast("✓ 羊毛规则与资格档案已保存，正在刷新…");
+          await fetchFeed({ force: true, silent: true });
+        } catch (err) {
+          toast("保存失败：" + (err?.message || err));
+        }
+      };
+    }
   }
 
   function bindDelegatedNewsRoot(root) {
@@ -1140,6 +1386,93 @@
         const nextTab = tabBtn.dataset.newsSub || "hot";
         if (nextTab === activeTab) return;
         switchNewsViewInstant({ nextTab, nextSub: "all", nextLang: "all" });
+        return;
+      }
+
+      const freebieViewBtn = target.closest("[data-freebie-view]");
+      if (freebieViewBtn) {
+        const parts = String(freebieViewBtn.dataset.freebieView || "window:all").split(":");
+        const nextMode = parts[0] || "window";
+        const nextChan = parts[1] || "all";
+        if (nextMode === freebieMode && nextChan === freebieChannel && subFilter === "all") return;
+        switchNewsViewInstant({ nextFreebieMode: nextMode, nextFreebieChannel: nextChan, nextSub: "all" });
+        return;
+      }
+
+      if (target.closest("#btnToggleFreebieManual") || target.closest("#btnCloseFreebieManual")) {
+        showFreebieManualForm = !showFreebieManualForm;
+        if (showFreebieManualForm) showFreebieConfigPanel = false;
+        renderNewsHub();
+        return;
+      }
+
+      if (target.closest("#btnToggleFreebieConfig") || target.closest("#btnCloseFreebieConfig")) {
+        showFreebieConfigPanel = !showFreebieConfigPanel;
+        if (showFreebieConfigPanel) showFreebieManualForm = false;
+        renderNewsHub();
+        return;
+      }
+
+      if (target.closest("#btnCheckFreebieLiveness")) {
+        if (checkingLiveness) return;
+        checkingLiveness = true;
+        renderNewsHub();
+        try {
+          const res = await api("/api/cooperation/news/freebies/check-liveness", {
+            method: "POST",
+            body: JSON.stringify({ limit: 15 }),
+          });
+          toast("巡检完成：检测 " + (res?.checked || 0) + " 条，正常 " + (res?.alive || 0) + "，异常 " + (res?.failed || 0) + (res?.auto_hidden ? "，自动下架 " + res.auto_hidden : ""));
+          if (res?.auto_hidden > 0) {
+            invalidateFeedViewCache();
+            await fetchFeed({ force: false, silent: true });
+          }
+        } catch (err) {
+          toast("链接巡检失败：" + (err?.message || err));
+        } finally {
+          checkingLiveness = false;
+          renderNewsHub();
+        }
+        return;
+      }
+
+      const verifyBtn = target.closest("[data-freebie-verify]");
+      if (verifyBtn) {
+        const id = Number(verifyBtn.dataset.freebieVerify || 0);
+        if (!id) return;
+        try {
+          const res = await api("/api/cooperation/news/items/" + id + "/verify", {
+            method: "POST",
+            body: JSON.stringify({ quality_tier: "verified" }),
+          });
+          if (res?.ok) {
+            invalidateFeedViewCache();
+            toast("✓ 已标注为「已实测」");
+            await fetchFeed({ force: false, silent: true });
+          }
+        } catch (err) {
+          toast("标注失败：" + (err?.message || err));
+        }
+        return;
+      }
+
+      const deadBtn = target.closest("[data-freebie-dead]");
+      if (deadBtn) {
+        const id = Number(deadBtn.dataset.freebieDead || 0);
+        if (!id) return;
+        try {
+          const res = await api("/api/cooperation/news/items/" + id + "/verify", {
+            method: "POST",
+            body: JSON.stringify({ mark_dead: true }),
+          });
+          if (res?.ok) {
+            invalidateFeedViewCache();
+            toast("✓ 已标记失效并下架");
+            await fetchFeed({ force: false, silent: true });
+          }
+        } catch (err) {
+          toast("操作失败：" + (err?.message || err));
+        }
         return;
       }
 
@@ -1330,6 +1663,10 @@
       if (onlyUnread) params.set("onlyUnread", "1");
       if (subFilter && subFilter !== "all") params.set("subGroup", subFilter);
       if (langFilter && langFilter !== "all") params.set("language", langFilter);
+      if (requestedTab === "freebies") {
+        params.set("dealMode", freebieMode || "window");
+        if (freebieChannel && freebieChannel !== "all") params.set("channel", freebieChannel);
+      }
       if (searchQuery.trim()) params.set("q", searchQuery.trim());
       if (force) params.set("force", "1");
 
@@ -1371,7 +1708,7 @@
     summarizingNow = true;
     renderNewsHub();
     try {
-      const targetTab = (activeTab === "official" || activeTab === "github" || activeTab === "forum") ? activeTab : "";
+      const targetTab = (activeTab === "official" || activeTab === "freebies" || activeTab === "github" || activeTab === "forum") ? activeTab : "";
       const res = await api("/api/cooperation/news/summarize", {
         method: "POST",
         body: JSON.stringify({ tab: targetTab, limit: 48, includeFallback: Boolean(includeFallback) }),

@@ -23,9 +23,13 @@ import {
   getSummarizerStatus,
   triggerBackgroundSummarize,
 } from "./intel_summarizer.js";
-import { fetchFreebiesSection } from "./freebies.js";
+import {
+  FREEBIE_SOURCES,
+  fetchFreebiesSection,
+  getFreebiesConfig,
+} from "./freebies.js";
 
-const DEFAULT_CACHE_PATH = path.join(homeDir(), ".gemini-cooperation", "news-cache.json");
+const DEFAULT_CACHE_PATH = path.join(homeDir(), ".chouchoupaw", "news-cache.json");
 
 const SECTION_TTL_MS = {
   aihot: 5 * 60_000,      // 5 min (AIHOT s-maxage >= 60s)
@@ -37,7 +41,7 @@ const SECTION_TTL_MS = {
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const README_CACHE_TTL_MS = 24 * 3600_000;
-const DEFAULT_UA = "GeminiCooperation/1.6 (+https://github.com/local/mac-mcp-server)";
+const DEFAULT_UA = "ChouChouPaw/1.6 (+https://github.com/local/mac-mcp-server)";
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -2008,6 +2012,9 @@ export async function getIntelFeedView({
   subGroup = "",
   language = "",
   query = "",
+  channel = "",
+  dealMode = "",
+  mixFreebiesInHot = false,
   force = false,
   fetchFn = fetch,
   onSummarized = null,
@@ -2044,7 +2051,7 @@ export async function getIntelFeedView({
     });
   }
 
-  if (autoSummarize && ["official", "github", "forum"].includes(tab)) {
+  if (autoSummarize && ["official", "freebies", "github", "forum"].includes(tab)) {
     triggerBackgroundSummarize({
       tab,
       maxItems: 30,
@@ -2066,6 +2073,9 @@ export async function getIntelFeedView({
     subGroup,
     language,
     query,
+    channel,
+    dealMode,
+    mixFreebiesInHot: Boolean(mixFreebiesInHot),
   });
 
   if (!includeExtraSources && feed?.tab_counts) {
@@ -2087,6 +2097,13 @@ export async function getIntelFeedView({
     antigravity_surfaces: raw?.releases?.antigravity?.surfaces || [],
     resets: raw?.resets || { platforms: [], recent_events: [] },
     source_status: raw?.source_status || {},
+    freebies_config: getFreebiesConfig(),
+    freebies_sources: FREEBIE_SOURCES.map((s) => ({
+      key: s.key,
+      label: s.label,
+      channel: s.channel,
+      requiresRssHub: Boolean(s.requiresRssHub),
+    })),
     meta: raw?.meta || {},
   };
 }

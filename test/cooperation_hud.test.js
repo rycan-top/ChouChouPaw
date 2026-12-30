@@ -8,7 +8,7 @@ import path from "node:path";
 process.env.MAC_MCP_DISABLE_NOTIFY = "1";
 process.env.GC_DISABLE_QUOTA_NOTIFY = "1";
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-hud-test-"));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chouchoupaw-hud-test-"));
 const repoDir = path.join(tmpRoot, "sample-repo");
 fs.mkdirSync(repoDir, { recursive: true });
 fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
@@ -41,8 +41,8 @@ execFileSync("git", ["-C", repoDir, "config", "user.name", "Test User"]);
 execFileSync("git", ["-C", repoDir, "add", "-A"]);
 execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "initial"]);
 
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
-process.env.GEMINI_COOPERATION_EXPORT_DIR = path.join(tmpRoot, "exports");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "cooperation.db");
+process.env.CHOUCHOUPAW_EXPORT_DIR = path.join(tmpRoot, "exports");
 process.env.MAC_MCP_SNAPSHOT_DIR = path.join(tmpRoot, "snapshots");
 process.env.MAC_MCP_CONTROL_STATE_PATH = path.join(tmpRoot, "control.json");
 process.env.MAC_MCP_AUDIT_LOG = path.join(tmpRoot, "audit.jsonl");

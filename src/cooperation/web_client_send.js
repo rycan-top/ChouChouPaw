@@ -1420,9 +1420,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   window.__openUnifiedHandoffPicker = openUnifiedHandoffPicker;
   window.__runGeminiSelfHandoffFlow = () => openUnifiedHandoffPicker();
 
-  document.getElementById("btnQueueHandoff")?.addEventListener("click", () => {
-    openUnifiedHandoffPicker();
-  });
   document.getElementById("btnCloseHandoffPicker")?.addEventListener("click", () => {
     closeHandoffPickerDialog();
   });
@@ -1868,6 +1865,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       skipMcp: Boolean(skipMcpEl?.checked),
       channel: queueSendChannel === "web" ? "web" : "app",
       timingMode: queueSendTimingMode === "scheduled" ? "scheduled" : "now",
+      scheduledAt: queueSendTimingMode === "scheduled"
+        ? (typeof syncSchedulePickerHiddenValue === "function" ? syncSchedulePickerHiddenValue("queueSchedule") : "")
+        : "",
     };
   }
 
@@ -1897,6 +1897,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (queueSendChannel !== nextCh) {
       queueSendChannel = nextCh;
       try { applyQueueChannelUi(); } catch {}
+    }
+    const nextTiming = snap.timingMode === "scheduled" ? "scheduled" : "now";
+    queueSendTimingMode = nextTiming;
+    if (nextTiming === "scheduled" && snap.scheduledAt && typeof setSchedulePickerFromDate === "function") {
+      setSchedulePickerFromDate("queueSchedule", new Date(snap.scheduledAt));
+    } else if (nextTiming === "scheduled" && typeof resetSchedulePicker === "function") {
+      resetSchedulePicker("queueSchedule");
+    }
+    if (typeof updateQueueScheduleBarUi === "function") {
+      try { updateQueueScheduleBarUi(); } catch {}
     }
     renderQueueTargetSelect(true);
     updateSendButtonLabel();
@@ -1988,6 +1998,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       skip_mcp: Boolean(payload.skipMcp),
       target_channel: payload.channel === "web" ? "web" : "app",
     };
+    if (payload.timingMode === "scheduled") {
+      const rawDt = String(syncSchedulePickerHiddenValue("queueSchedule") || payload.scheduledAt || "").trim();
+      const targetDate = new Date(rawDt);
+      if (!rawDt || !Number.isFinite(targetDate.getTime())) {
+        toast("请先输入或选择完整的日期和时间（YYYY-MM-DD HH:mm:ss）");
+        return;
+      }
+      if (targetDate.getTime() <= Date.now() + 1000) {
+        toast("定时发送时间需晚于当前时间");
+        return;
+      }
+      const okEnabled = await enableScheduledSendWithWarningIfNeeded();
+      if (!okEnabled) return;
+      body.scheduled_at = targetDate.toISOString();
+      body.schedule_status = "scheduled";
+      body.status = "pending";
+      body.is_paused = false;
+      body.failure_reason = "";
+    } else if (origItem?.scheduled_at) {
+      body.scheduled_at = "";
+      body.schedule_status = "";
+      body.failure_reason = "";
+    }
     let sessionChanged = false;
     if (payload.target) {
       let nextSessKey = origItem?.session_key || "sess_default";
@@ -2548,7 +2581,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   function callNativeOpenGeminiAccountSwitcher() {
     if (!window.webkit?.messageHandlers?.openGeminiAccountSwitcher) {
-      return Promise.resolve({ ok: false, no_native_bridge: true, hint: "请在原生 Gemini Cooperation 浮窗中点击，或在 Gemini.app 左下角头像菜单切换账号" });
+      return Promise.resolve({ ok: false, no_native_bridge: true, hint: "请在原生 ChouChouPaw 浮窗中点击，或在 Gemini.app 左下角头像菜单切换账号" });
     }
     return new Promise((resolve) => {
       const reqId = "asw_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
@@ -2566,7 +2599,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   function callNativeSyncGeminiAppQuota({ silentOnly = true } = {}) {
     if (!window.webkit?.messageHandlers?.syncGeminiAppQuota) {
-      return Promise.resolve({ ok: false, no_native_bridge: true, hint: "请在原生 Gemini Cooperation 浮窗中使用通道 B，或在 Chrome 加载扩展使用通道 A" });
+      return Promise.resolve({ ok: false, no_native_bridge: true, hint: "请在原生 ChouChouPaw 浮窗中使用通道 B，或在 Chrome 加载扩展使用通道 A" });
     }
     return new Promise((resolve) => {
       const reqId = "gquota_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
@@ -2801,6 +2834,40 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       (x) => x.status === "in_progress" && (!sessionKey || !x.session_key || x.session_key === sessionKey),
     );
     const geminiBusy = Boolean(nativeRes && nativeRes.busy);
+    const geminiComposerHasText = Boolean(nativeRes && nativeRes.composer_has_text);
+    if (nativeRes && nativeRes.reason !== "no_native_bridge" && nativeRes.reason !== "timeout") {
+      const snapSig = JSON.stringify({
+        b: geminiBusy,
+        c: geminiComposerHasText,
+        k: sessionKey || "",
+        s: [...nextOpen.values()].map((v) => [
+          v.session_key || "",
+          Boolean(v.busy),
+          Boolean(v.awaiting_approval),
+          Boolean(v.composer_has_text),
+        ]),
+      });
+      const nowSnapMs = Date.now();
+      if (snapSig !== window.__gcLastBusySnapSig || nowSnapMs - (window.__gcLastBusySnapAt || 0) > 10000) {
+        window.__gcLastBusySnapSig = snapSig;
+        window.__gcLastBusySnapAt = nowSnapMs;
+        api("/api/cooperation/session-busy-snapshot", {
+          method: "POST",
+          body: JSON.stringify({
+            busy: geminiBusy,
+            composer_has_text: geminiComposerHasText,
+            active_session_key: sessionKey || "",
+            awaiting_approval: Boolean(nativeRes?.awaiting_approval),
+            sessions: [...nextOpen.values()].map((v) => ({
+              session_key: v.session_key || "",
+              busy: Boolean(v.busy),
+              awaiting_approval: Boolean(v.awaiting_approval),
+              composer_has_text: Boolean(v.composer_has_text),
+            })),
+          }),
+        }).catch(() => {});
+      }
+    }
     return {
       busy: localRunning || geminiBusy,
       localRunning,
@@ -2929,21 +2996,393 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const pad = (n) => String(n).padStart(2, "0");
     return (
       d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
-      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes())
+      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
     );
   }
 
-  function computeQuickScheduleDate(preset) {
-    const now = new Date();
-    if (preset === "1h") {
-      return new Date(now.getTime() + 60 * 60 * 1000);
-    }
-    if (preset === "tomorrow_8am") {
-      const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 0, 0, 0);
-      return tom;
-    }
-    return new Date(now.getTime() + 60 * 60 * 1000);
+  const schedulePickerValues = {
+    queueSchedule: { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, viewYear: 0, viewMonth: 0, hasValue: false },
+    reschedule: { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, viewYear: 0, viewMonth: 0, hasValue: false },
+  };
+
+  function pad2Num(n) {
+    return String(Number(n) || 0).padStart(2, "0");
   }
+
+  function formatPickerDisplay(st) {
+    if (!st || !st.hasValue) return "";
+    return (
+      String(st.year).padStart(4, "0") + "-" + pad2Num(st.month) + "-" + pad2Num(st.day) +
+      " " + pad2Num(st.hour) + ":" + pad2Num(st.minute) + ":" + pad2Num(st.second)
+    );
+  }
+
+  function formatPickerIsoLocal(st) {
+    if (!st || !st.hasValue) return "";
+    return (
+      String(st.year).padStart(4, "0") + "-" + pad2Num(st.month) + "-" + pad2Num(st.day) +
+      "T" + pad2Num(st.hour) + ":" + pad2Num(st.minute) + ":" + pad2Num(st.second)
+    );
+  }
+
+  function parseFlexibleDateTimeText(raw, fallbackSt = null) {
+    const s = String(raw || "").trim().replace(/[年./]/g, "-").replace(/月/g, "-").replace(/日/g, " ").replace(/T/i, " ").replace(/\\s+/g, " ");
+    if (!s) return null;
+    const now = new Date();
+    let y = fallbackSt?.hasValue ? fallbackSt.year : now.getFullYear();
+    let mo = fallbackSt?.hasValue ? fallbackSt.month : (now.getMonth() + 1);
+    let d = fallbackSt?.hasValue ? fallbackSt.day : now.getDate();
+    let hh = fallbackSt?.hasValue ? fallbackSt.hour : now.getHours();
+    let mm = fallbackSt?.hasValue ? fallbackSt.minute : now.getMinutes();
+    let ss = 0;
+
+    let m = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:\\s+(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?)?$/);
+    if (m) {
+      y = Number(m[1]); mo = Number(m[2]); d = Number(m[3]);
+      if (m[4] !== undefined) {
+        hh = Number(m[4]); mm = Number(m[5]); ss = m[6] !== undefined ? Number(m[6]) : 0;
+      }
+    } else if ((m = s.match(/^(\\d{1,2})-(\\d{1,2})(?:\\s+(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?)?$/))) {
+      mo = Number(m[1]); d = Number(m[2]);
+      if (m[3] !== undefined) {
+        hh = Number(m[3]); mm = Number(m[4]); ss = m[5] !== undefined ? Number(m[5]) : 0;
+      }
+    } else if ((m = s.match(/^(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?$/))) {
+      hh = Number(m[1]); mm = Number(m[2]); ss = m[3] !== undefined ? Number(m[3]) : 0;
+    } else {
+      return null;
+    }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+    const dt = new Date(y, mo - 1, d, hh, mm, ss);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+    return { year: y, month: mo, day: d, hour: hh, minute: mm, second: ss };
+  }
+
+  function closeAllScheduleTimeMenus(exceptPop = null) {
+    document.querySelectorAll(".gc-dt-popover").forEach((pop) => {
+      if (pop === exceptPop) return;
+      pop.hidden = true;
+      const wrap = pop.closest(".gc-dt-picker");
+      wrap?.classList.remove("is-open");
+      const btn = wrap?.querySelector(".gc-dt-trigger");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  function applySchedulePickerToInputs(prefix, { syncText = true } = {}) {
+    const st = schedulePickerValues[prefix];
+    const hiddenId = prefix === "reschedule" ? "rescheduleDatetimeInput" : "queueScheduleInput";
+    const hiddenEl = document.getElementById(hiddenId);
+    const textEl = document.getElementById(prefix + "Text");
+    if (!st) return "";
+    const isoLocal = formatPickerIsoLocal(st);
+    if (hiddenEl) hiddenEl.value = isoLocal;
+    if (syncText && textEl) textEl.value = formatPickerDisplay(st);
+    return isoLocal;
+  }
+
+  function syncSchedulePickerHiddenValue(prefix) {
+    const st = schedulePickerValues[prefix];
+    if (!st) return "";
+    const textEl = document.getElementById(prefix + "Text");
+    if (textEl) {
+      const raw = String(textEl.value || "").trim();
+      if (!raw) {
+        st.hasValue = false;
+        return applySchedulePickerToInputs(prefix, { syncText: false });
+      }
+      const parsed = parseFlexibleDateTimeText(raw, st);
+      if (parsed) {
+        st.year = parsed.year;
+        st.month = parsed.month;
+        st.day = parsed.day;
+        st.hour = parsed.hour;
+        st.minute = parsed.minute;
+        st.second = parsed.second;
+        st.viewYear = parsed.year;
+        st.viewMonth = parsed.month;
+        st.hasValue = true;
+        return applySchedulePickerToInputs(prefix, { syncText: false });
+      }
+      const hiddenId = prefix === "reschedule" ? "rescheduleDatetimeInput" : "queueScheduleInput";
+      const hiddenEl = document.getElementById(hiddenId);
+      if (hiddenEl) hiddenEl.value = "";
+      return "";
+    }
+    return applySchedulePickerToInputs(prefix, { syncText: false });
+  }
+
+  function setSchedulePickerFromDate(prefix, dateObj) {
+    const st = schedulePickerValues[prefix];
+    if (!st) return;
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    if (!Number.isFinite(d.getTime())) {
+      resetSchedulePicker(prefix);
+      return;
+    }
+    st.year = d.getFullYear();
+    st.month = d.getMonth() + 1;
+    st.day = d.getDate();
+    st.hour = d.getHours();
+    st.minute = d.getMinutes();
+    st.second = d.getSeconds();
+    st.viewYear = st.year;
+    st.viewMonth = st.month;
+    st.hasValue = true;
+    applySchedulePickerToInputs(prefix, { syncText: true });
+    renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+  }
+
+  function resetSchedulePicker(prefix, defaultDate = null) {
+    const d = defaultDate instanceof Date && Number.isFinite(defaultDate.getTime())
+      ? defaultDate
+      : (() => {
+          const next = new Date(Date.now() + 5 * 60 * 1000);
+          next.setSeconds(0, 0);
+          return next;
+        })();
+    setSchedulePickerFromDate(prefix, d);
+    closeAllScheduleTimeMenus();
+  }
+
+  function renderScheduleDateTimePopover(prefix, { scrollSelected = false } = {}) {
+    const pop = document.getElementById(prefix + "Popover");
+    const st = schedulePickerValues[prefix];
+    if (!pop || !st) return;
+    const now = new Date();
+    const vy = st.viewYear || st.year || now.getFullYear();
+    const vm = st.viewMonth || st.month || (now.getMonth() + 1);
+    st.viewYear = vy;
+    st.viewMonth = vm;
+
+    const firstDay = new Date(vy, vm - 1, 1);
+    const startWeekday = firstDay.getDay();
+    const daysInMonth = new Date(vy, vm, 0).getDate();
+    const prevMonthDays = new Date(vy, vm - 1, 0).getDate();
+    const todayY = now.getFullYear();
+    const todayM = now.getMonth() + 1;
+    const todayD = now.getDate();
+
+    let dayCells = "";
+    for (let i = 0; i < 42; i += 1) {
+      let cy = vy;
+      let cm = vm;
+      let cd = i - startWeekday + 1;
+      let other = false;
+      if (cd <= 0) {
+        other = true;
+        cm = vm - 1;
+        if (cm < 1) { cm = 12; cy -= 1; }
+        cd = prevMonthDays + cd;
+      } else if (cd > daysInMonth) {
+        other = true;
+        cm = vm + 1;
+        if (cm > 12) { cm = 1; cy += 1; }
+        cd = cd - daysInMonth;
+      }
+      const isToday = cy === todayY && cm === todayM && cd === todayD;
+      const isSel = st.hasValue && cy === st.year && cm === st.month && cd === st.day;
+      const cls = "gc-dt-day" + (other ? " is-other-month" : "") + (isToday ? " is-today" : "") + (isSel ? " is-selected" : "");
+      dayCells += '<button type="button" class="' + cls + '" data-dt-day="' + cy + '-' + cm + '-' + cd + '">' + cd + '</button>';
+    }
+
+    const buildTimeCol = (unit, max, curVal) => {
+      let opts = "";
+      for (let i = 0; i <= max; i += 1) {
+        const sel = st.hasValue && curVal === i ? " is-selected" : "";
+        opts += '<button type="button" class="gc-dt-time-opt' + sel + '" data-dt-unit="' + unit + '" data-dt-val="' + i + '">' + pad2Num(i) + '</button>';
+      }
+      return '<div class="gc-dt-time-col" data-dt-col="' + unit + '">' + opts + '</div>';
+    };
+
+    pop.innerHTML =
+      '<div class="gc-dt-cal">' +
+        '<div class="gc-dt-cal-head">' +
+          '<span class="gc-dt-cal-title">' + vy + '年' + pad2Num(vm) + '月</span>' +
+          '<div class="gc-dt-cal-nav">' +
+            '<button type="button" class="gc-dt-nav-btn" data-dt-nav="prev" aria-label="上个月">‹</button>' +
+            '<button type="button" class="gc-dt-nav-btn" data-dt-nav="today">今天</button>' +
+            '<button type="button" class="gc-dt-nav-btn" data-dt-nav="next" aria-label="下个月">›</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="gc-dt-cal-weekdays"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>' +
+        '<div class="gc-dt-cal-grid">' + dayCells + '</div>' +
+      '</div>' +
+      '<div class="gc-dt-time-pane">' +
+        '<div class="gc-dt-time-head"><span>时</span><span>分</span><span>秒</span></div>' +
+        '<div class="gc-dt-time-cols">' +
+          buildTimeCol("hour", 23, st.hour) +
+          buildTimeCol("minute", 59, st.minute) +
+          buildTimeCol("second", 59, st.second) +
+        '</div>' +
+      '</div>';
+
+    if (scrollSelected) {
+      pop.querySelectorAll(".gc-dt-time-col").forEach((col) => {
+        const sel = col.querySelector(".gc-dt-time-opt.is-selected");
+        if (sel) sel.scrollIntoView({ block: "center" });
+      });
+    }
+  }
+
+  function openScheduleDateTimePopover(prefix) {
+    const pop = document.getElementById(prefix + "Popover");
+    const btn = document.getElementById(prefix + "ToggleBtn");
+    const wrap = pop?.closest(".gc-dt-picker");
+    if (!pop || !wrap) return;
+    syncSchedulePickerHiddenValue(prefix);
+    closeAllScheduleTimeMenus(pop);
+    pop.classList.remove("align-right");
+    renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+    pop.hidden = false;
+    wrap.classList.add("is-open");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    const rect = pop.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 10) {
+      pop.classList.add("align-right");
+    }
+    pop.querySelectorAll(".gc-dt-time-col").forEach((col) => {
+      const sel = col.querySelector(".gc-dt-time-opt.is-selected");
+      if (sel) sel.scrollIntoView({ block: "center" });
+    });
+  }
+
+  function initScheduleTimePicker(prefix) {
+    const textEl = document.getElementById(prefix + "Text");
+    const btnEl = document.getElementById(prefix + "ToggleBtn");
+    const popEl = document.getElementById(prefix + "Popover");
+    if (!textEl || !btnEl || !popEl || textEl.dataset.gcBound) return;
+    textEl.dataset.gcBound = "1";
+
+    textEl.addEventListener("input", () => {
+      const st = schedulePickerValues[prefix];
+      const parsed = parseFlexibleDateTimeText(textEl.value, st);
+      if (parsed) {
+        st.year = parsed.year; st.month = parsed.month; st.day = parsed.day;
+        st.hour = parsed.hour; st.minute = parsed.minute; st.second = parsed.second;
+        st.viewYear = parsed.year; st.viewMonth = parsed.month; st.hasValue = true;
+        applySchedulePickerToInputs(prefix, { syncText: false });
+        if (!popEl.hidden) renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+      }
+    });
+
+    const commitTextEl = () => {
+      const st = schedulePickerValues[prefix];
+      const raw = String(textEl.value || "").trim();
+      if (!raw) {
+        st.hasValue = false;
+        applySchedulePickerToInputs(prefix, { syncText: true });
+        return;
+      }
+      const parsed = parseFlexibleDateTimeText(raw, st);
+      if (parsed) {
+        st.year = parsed.year; st.month = parsed.month; st.day = parsed.day;
+        st.hour = parsed.hour; st.minute = parsed.minute; st.second = parsed.second;
+        st.viewYear = parsed.year; st.viewMonth = parsed.month; st.hasValue = true;
+        applySchedulePickerToInputs(prefix, { syncText: true });
+        if (!popEl.hidden) renderScheduleDateTimePopover(prefix, { scrollSelected: true });
+      } else if (st.hasValue) {
+        textEl.value = formatPickerDisplay(st);
+      }
+    };
+
+    textEl.addEventListener("blur", commitTextEl);
+    textEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        commitTextEl();
+        closeAllScheduleTimeMenus();
+      } else if (e.key === "ArrowDown" && popEl.hidden) {
+        e.preventDefault();
+        openScheduleDateTimePopover(prefix);
+      }
+    });
+
+    btnEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (popEl.hidden) {
+        openScheduleDateTimePopover(prefix);
+      } else {
+        closeAllScheduleTimeMenus();
+      }
+    });
+
+    popEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const st = schedulePickerValues[prefix];
+      const navBtn = e.target.closest?.("[data-dt-nav]");
+      if (navBtn) {
+        const nav = navBtn.dataset.dtNav;
+        if (nav === "prev") {
+          st.viewMonth -= 1;
+          if (st.viewMonth < 1) { st.viewMonth = 12; st.viewYear -= 1; }
+          renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+        } else if (nav === "next") {
+          st.viewMonth += 1;
+          if (st.viewMonth > 12) { st.viewMonth = 1; st.viewYear += 1; }
+          renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+        } else if (nav === "today") {
+          const now = new Date();
+          st.year = now.getFullYear();
+          st.month = now.getMonth() + 1;
+          st.day = now.getDate();
+          st.viewYear = st.year;
+          st.viewMonth = st.month;
+          st.hasValue = true;
+          applySchedulePickerToInputs(prefix, { syncText: true });
+          renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+        }
+        return;
+      }
+      const dayBtn = e.target.closest?.("[data-dt-day]");
+      if (dayBtn) {
+        const parts = String(dayBtn.dataset.dtDay || "").split("-").map(Number);
+        if (parts.length === 3 && parts.every(Number.isFinite)) {
+          st.year = parts[0];
+          st.month = parts[1];
+          st.day = parts[2];
+          st.viewYear = parts[0];
+          st.viewMonth = parts[1];
+          st.hasValue = true;
+          applySchedulePickerToInputs(prefix, { syncText: true });
+          renderScheduleDateTimePopover(prefix, { scrollSelected: false });
+        }
+        return;
+      }
+      const timeBtn = e.target.closest?.("[data-dt-unit]");
+      if (timeBtn) {
+        const unit = timeBtn.dataset.dtUnit;
+        const val = Number(timeBtn.dataset.dtVal);
+        if (Number.isFinite(val) && (unit === "hour" || unit === "minute" || unit === "second")) {
+          if (!st.hasValue) {
+            const now = new Date();
+            st.year = now.getFullYear();
+            st.month = now.getMonth() + 1;
+            st.day = now.getDate();
+            st.viewYear = st.year;
+            st.viewMonth = st.month;
+            st.hasValue = true;
+          }
+          st[unit] = val;
+          applySchedulePickerToInputs(prefix, { syncText: true });
+          const col = timeBtn.closest(".gc-dt-time-col");
+          col?.querySelectorAll(".gc-dt-time-opt").forEach((el) => {
+            el.classList.toggle("is-selected", el === timeBtn);
+          });
+        }
+      }
+    });
+  }
+
+  initScheduleTimePicker("queueSchedule");
+  initScheduleTimePicker("reschedule");
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest?.(".gc-dt-picker")) {
+      closeAllScheduleTimeMenus();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeAllScheduleTimeMenus();
+  });
 
   function formatScheduledLocalDisplay(isoStr) {
     const ms = Date.parse(String(isoStr || ""));
@@ -2951,14 +3390,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const d = new Date(ms);
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
-    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    const hms = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
     const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    if (sameDay) return "今天 " + hm;
+    if (sameDay) return "今天 " + hms;
     const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     if (d.getFullYear() === tom.getFullYear() && d.getMonth() === tom.getMonth() && d.getDate() === tom.getDate()) {
-      return "明天 " + hm;
+      return "明天 " + hms;
     }
-    return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+    return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hms;
   }
 
   function formatCountdownDisplay(isoStr, nowMs = Date.now()) {
@@ -3028,7 +3467,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const limitHint = document.getElementById("queueScheduleLimitHint");
     const btnNow = document.getElementById("btnScheduleModeNow");
     const btnLater = document.getElementById("btnScheduleModeLater");
-    const input = document.getElementById("queueScheduleInput");
+    const pickerWrap = document.getElementById("queueSchedulePickerWrap");
     const isSched = queueSendTimingMode === "scheduled";
     if (btnNow) {
       btnNow.classList.toggle("active", !isSched);
@@ -3038,10 +3477,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       btnLater.classList.toggle("active", isSched);
       btnLater.setAttribute("aria-checked", isSched ? "true" : "false");
     }
-    if (input) {
-      input.style.display = isSched ? "inline-flex" : "none";
-      if (isSched && !input.value) {
-        input.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+    if (pickerWrap) {
+      pickerWrap.style.display = isSched ? "inline-flex" : "none";
+      if (!isSched) {
+        closeAllScheduleTimeMenus();
       }
     }
     if (limitHint) {
@@ -3090,14 +3529,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   function openRescheduleDialog(item) {
     const dlg = document.getElementById("scheduleRescheduleDialog");
     const idEl = document.getElementById("rescheduleItemId");
-    const dtEl = document.getElementById("rescheduleDatetimeInput");
-    if (!dlg || !idEl || !dtEl || !item) return;
+    const titleEl = document.getElementById("scheduleRescheduleTitle");
+    if (!dlg || !idEl || !item) return;
     idEl.value = item.id;
-    const baseMs = Date.parse(String(item.scheduled_at || ""));
-    const defaultDate = Number.isFinite(baseMs) && baseMs > Date.now()
-      ? new Date(baseMs)
-      : computeQuickScheduleDate("1h");
-    dtEl.value = toLocalDatetimeInputValue(defaultDate);
+    const isAlreadyScheduled = Boolean(item.scheduled_at && item.schedule_status);
+    if (titleEl) {
+      titleEl.textContent = isAlreadyScheduled ? "修改定时发送时间" : "转为定时发送";
+    }
+    const existingMs = Date.parse(String(item.scheduled_at || ""));
+    if (Number.isFinite(existingMs) && existingMs > Date.now() + 5000) {
+      setSchedulePickerFromDate("reschedule", new Date(existingMs));
+    } else {
+      resetSchedulePicker("reschedule");
+    }
     if (!dlg.open) dlg.showModal();
   }
 
@@ -3113,41 +3557,42 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return;
     }
     queueSendTimingMode = "scheduled";
+    resetSchedulePicker("queueSchedule");
     await refreshScheduleStatusSummary();
     updateQueueScheduleBarUi();
   });
-  document.getElementById("btnReschedQuick1h")?.addEventListener("click", () => {
-    const inp = document.getElementById("rescheduleDatetimeInput");
-    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
-  });
-  document.getElementById("btnReschedQuickTom8")?.addEventListener("click", () => {
-    const inp = document.getElementById("rescheduleDatetimeInput");
-    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("tomorrow_8am"));
-  });
   document.getElementById("btnRescheduleCancel")?.addEventListener("click", () => {
+    closeAllScheduleTimeMenus();
     const dlg = document.getElementById("scheduleRescheduleDialog");
     if (dlg?.open) dlg.close();
   });
   document.getElementById("btnRescheduleSave")?.addEventListener("click", async () => {
     const dlg = document.getElementById("scheduleRescheduleDialog");
     const qId = document.getElementById("rescheduleItemId")?.value || "";
-    const rawVal = document.getElementById("rescheduleDatetimeInput")?.value || "";
+    const rawVal = syncSchedulePickerHiddenValue("reschedule") || document.getElementById("rescheduleDatetimeInput")?.value || "";
     const d = new Date(rawVal);
     if (!qId || !rawVal || !Number.isFinite(d.getTime())) {
-      toast("请选择有效的日期和时间");
+      toast("请选择完整的日期和时间（时:分:秒）");
       return;
     }
+    if (d.getTime() <= Date.now() + 1000) {
+      toast("定时发送时间需晚于当前时间");
+      return;
+    }
+    const okEnabled = await enableScheduledSendWithWarningIfNeeded();
+    if (!okEnabled) return;
     try {
       await api("/api/cooperation/queue/" + encodeURIComponent(qId) + "/schedule-action", {
         method: "POST",
         body: JSON.stringify({ action: "reschedule", scheduled_at: d.toISOString() }),
       });
+      closeAllScheduleTimeMenus();
       if (dlg?.open) dlg.close();
-      toast("✓ 已改期至 " + formatScheduledLocalDisplay(d.toISOString()));
+      toast("✓ 已设为定时发送：" + formatScheduledLocalDisplay(d.toISOString()));
       await loadState();
       refreshScheduleStatusSummary();
     } catch (err) {
-      toast("改期失败：" + (err?.message || err));
+      toast("设置定时失败：" + (err?.message || err));
     }
   });
 
@@ -3734,7 +4179,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const schedStripHtml = isScheduledItem
           ? '<div class="q-sched-strip">' +
               '<span class="q-sched-badge ' + esc(schedMeta.cls) + '">' + esc(isPausedSelf && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? "待定时 · 已暂停" : schedMeta.label) + '</span>' +
-              '<span class="q-sched-time">定时：' + esc(formatScheduledLocalDisplay(item.scheduled_at)) + '</span>' +
+              ((item.schedule_status === "scheduled" || item.schedule_status === "due")
+                ? '<span class="q-sched-time is-clickable" data-q-sched-resched="' + esc(item.id) + '" title="点击修改定时发送时间">定时：' + esc(formatScheduledLocalDisplay(item.scheduled_at)) + '</span>'
+                : '<span class="q-sched-time">定时：' + esc(formatScheduledLocalDisplay(item.scheduled_at)) + '</span>') +
               ((item.schedule_status === "scheduled" || item.schedule_status === "due") && !isPausedSelf
                 ? '<span class="q-sched-countdown" data-sched-countdown="' + esc(item.scheduled_at) + '">' + esc(formatCountdownDisplay(item.scheduled_at)) + '</span>'
                 : '') +
@@ -3744,9 +4191,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             '</div>'
           : '';
         return \`
-          <div class="queue-item \${esc(st)}\${pauseCls}\${isScheduledItem ? ' is-scheduled-card' : ''}\${isEditing ? ' is-being-edited' : ''}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击在主输入框编辑"' : ''}>
+          <div class="queue-item \${esc(st)}\${pauseCls}\${isScheduledItem ? ' is-scheduled-card' : ''}\${isEditing ? ' is-being-edited' : ''}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '"' : ''}>
             <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isScheduledItem ? "⏰" : (isPausedSelf ? "⏸" : badgeNum)}</span>
-            <div class="queue-body">
+            <div class="queue-body"\${isEditable ? ' title="双击在主输入框编辑"' : ''}>
               \${editingBadgeHtml}
               \${schedStripHtml}
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
@@ -3754,6 +4201,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a, idx) => '<span class="queue-file-chip' + (a.cleaned ? '' : ' is-clickable') + '" data-q-preview-file-item="' + esc(item.id) + '" data-q-preview-file-idx="' + (Number.isInteger(a.index) ? a.index : idx) + '" data-q-preview-file-cleaned="' + (a.cleaned ? '1' : '0') + '" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（点击查看文件内容）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
               \${isScheduledItem && item.schedule_status === "sending" ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 定时任务正在发送到 Gemini…</div>' : ''}
+              \${isScheduledItem && item.schedule_status === "due" && item.failure_reason ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(item.failure_reason) + '</div>' : ''}
               \${isScheduledItem && (item.schedule_status === "failed" || item.schedule_status === "expired") && item.failure_reason ? '<div class="card-meta" style="color:var(--danger,#c53030);margin-top:3px;">⚠ ' + esc(item.failure_reason) + '</div>' : ''}
               \${isActivelySending && !isScheduledItem ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
               \${isStuckInProgress && !isScheduledItem ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
@@ -3768,29 +4216,31 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             </div>
             <div class="queue-row-actions">
               \${itemChPill}
-              \${isPending && pendingInGroup > 1 ? '<button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="up" aria-label="上移" title="上移"' + (pendingIdx <= 1 ? ' disabled' : '') + '>' + Q_ARROW_UP_SVG + '</button><button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="down" aria-label="下移" title="下移"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>' + Q_ARROW_DOWN_SVG + '</button>' : ''}
-              <button class="btn xs q-icon-btn" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" aria-label="复制" title="\${imgList.length ? '一键全部复制（文字与图片）' : '一键复制'}">\${Q_COPY_SVG}</button>
+              \${isPending && pendingInGroup > 1 ? '<button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="up" aria-label="上移" data-tip="上移顺序" title="上移顺序"' + (pendingIdx <= 1 ? ' disabled' : '') + '>' + Q_ARROW_UP_SVG + '</button><button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="down" aria-label="下移" data-tip="下移顺序" title="下移顺序"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>' + Q_ARROW_DOWN_SVG + '</button>' : ''}
+              <button class="btn xs q-icon-btn" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" aria-label="复制" data-tip="\${imgList.length ? '复制文字与图片' : '复制内容'}" title="\${imgList.length ? '一键全部复制（文字与图片）' : '一键复制'}">\${Q_COPY_SVG}</button>
               \${isScheduledItem && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? (
-                '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="改期" title="修改定时发送时间">' + Q_CLOCK_SVG + '</button>' +
+                '<button class="btn xs q-icon-btn is-sched-active" type="button" data-q-sched-unsched="' + esc(item.id) + '" aria-label="取消定时" data-tip="取消定时（转回普通排队）" title="再次点击取消定时，转回普通排队">' + Q_CLOCK_SVG + '</button>' +
                 (isPausedSelf
-                  ? '<button class="btn xs q-icon-btn primary" type="button" data-q-sched-resume="' + esc(item.id) + '" aria-label="取消暂停" title="取消暂停，恢复定时发送">' + Q_PLAY_SVG + '</button>'
-                  : '<button class="btn xs q-icon-btn" type="button" data-q-sched-pause="' + esc(item.id) + '" aria-label="暂停" title="暂停此定时任务">' + Q_PAUSE_SVG + '</button>') +
-                '<button class="btn xs q-icon-btn danger" type="button" data-q-sched-cancel="' + esc(item.id) + '" aria-label="取消定时" title="取消此定时任务">' + Q_CANCEL_SVG + '</button>'
+                  ? '<button class="btn xs q-icon-btn primary" type="button" data-q-sched-resume="' + esc(item.id) + '" aria-label="取消暂停" data-tip="取消暂停，恢复定时发送" title="取消暂停，恢复定时发送">' + Q_PLAY_SVG + '</button>'
+                  : '<button class="btn xs q-icon-btn" type="button" data-q-sched-pause="' + esc(item.id) + '" aria-label="暂停定时" data-tip="暂停此定时任务" title="暂停此定时任务">' + Q_PAUSE_SVG + '</button>')
               ) : ''}
               \${isScheduledItem && (item.schedule_status === "failed" || item.schedule_status === "expired") ? (
                 '<button class="btn xs primary" type="button" data-q-sched-retry="' + esc(item.id) + '" title="手动单次重试发送">手动重试</button>' +
-                '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="改期" title="重新选择定时时间">' + Q_CLOCK_SVG + '</button>'
+                '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="改期" data-tip="重新选择定时时间" title="重新选择定时时间">' + Q_CLOCK_SVG + '</button>'
               ) : ''}
               \${!isScheduledItem && isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
+              \${!isScheduledItem && isPending ? '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="转为定时发送" data-tip="转为定时发送" title="转为定时发送">' + Q_CLOCK_SVG + '</button>' : ''}
               \${!isScheduledItem && isPending ? (isPausedSelf
-                ? '<button class="btn xs q-icon-btn primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" aria-label="取消暂停" title="取消暂停，恢复本条及后续消息发送">' + Q_PLAY_SVG + '</button>'
-                : '<button class="btn xs q-icon-btn" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" aria-label="暂停" title="暂停此条及后续消息发送">' + Q_PAUSE_SVG + '</button>' + (!isBlockedByPause ? '<button class="btn xs q-icon-btn primary" type="button" data-q-send-now="' + esc(item.id) + '" aria-label="立即发" title="立即发送此条消息到目标会话">' + Q_SEND_SVG + '</button>' : '')
+                ? '<button class="btn xs q-icon-btn primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" aria-label="取消暂停" data-tip="取消暂停，恢复本条及后续发送" title="取消暂停，恢复本条及后续消息发送">' + Q_PLAY_SVG + '</button>'
+                : '<button class="btn xs q-icon-btn" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" aria-label="暂停" data-tip="暂停此条及后续发送" title="暂停此条及后续消息发送">' + Q_PAUSE_SVG + '</button><button class="btn xs q-icon-btn primary" type="button" data-q-send-now="' + esc(item.id) + '" aria-label="立即发送" data-tip="' + (isBlockedByPause ? '立即发送（跳过前方暂停项）' : '立即发送到目标会话') + '" title="' + (isBlockedByPause ? '立即发送此条消息（跳过前方暂停项）' : '立即发送此条消息到目标会话') + '">' + Q_SEND_SVG + '</button>'
               ) : ''}
               \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="核对报错后继续发送本会话后面的队列">继续发送</button>' : ''}
               \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并继续发本会话后面的消息">已发出，继续</button>' : ''}
               <details class="more-menu" style="position:relative;">
-                <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
+                <summary class="more-btn" aria-label="更多操作" data-tip="更多操作">\${MORE_SVG}</summary>
                 <div class="more-popover" style="right:0;min-width:130px;">
+                  \${isScheduledItem && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? '<button class="more-item" type="button" data-q-sched-resched="' + esc(item.id) + '">修改定时时间</button><button class="more-item" type="button" data-q-sched-unsched="' + esc(item.id) + '">取消定时（转普通队列）</button><div class="more-sep"></div>' : ''}
+                  \${!isScheduledItem && isPending ? '<button class="more-item" type="button" data-q-sched-resched="' + esc(item.id) + '">转为定时发送</button><div class="more-sep"></div>' : ''}
                   \${(parsed.displayText || (item.attachments || []).length) ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="text">复制文字</button>' : ''}
                   \${imgList.length ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="images">复制图片' + (imgList.length > 1 ? ' (' + imgList.length + ')' : '') + '</button>' : ''}
                   \${(parsed.displayText || (item.attachments || []).length || imgList.length) ? '<div class="more-sep"></div>' : ''}
@@ -4541,11 +4991,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const item = items.find((x) => x.id === qId);
         if (!item) return;
         const sKey = item.session_key || "sess_default";
-        const sessionPending = items.filter((x) => x.status === "pending" && (x.session_key || "sess_default") === sKey);
-        const idxInSession = sessionPending.findIndex((x) => x.id === item.id);
-        const blockedByEarlierPause = idxInSession >= 0 && sessionPending.slice(0, idxInSession + 1).some((x) => x.is_paused);
-        if (item.is_paused || blockedByEarlierPause) {
-          toast(item.is_paused ? "该消息已暂停，请先取消暂停后再发送" : "前面有已暂停的消息，请先取消前面的暂停后再发送");
+        if (item.is_paused) {
+          toast("该消息已暂停，请先取消暂停后再发送");
           return;
         }
         btn.disabled = true;
@@ -4630,6 +5077,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           const patchBody = {
             status: "pending",
             is_paused: false,
+            scheduled_at: "",
+            schedule_status: "",
+            failure_reason: "",
             updated_by: "User",
           };
           // Preserve original queue order when resuming a stuck in_progress item; append cleanly to tail when requeuing from 已完成.
@@ -4659,8 +5109,30 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     container.querySelectorAll("[data-q-sched-resched]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        const details = btn.closest("details.more-menu");
+        if (details) details.open = false;
         const item = items.find((x) => x.id === btn.dataset.qSchedResched);
         if (item) openRescheduleDialog(item);
+      };
+    });
+    container.querySelectorAll("[data-q-sched-unsched]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const details = btn.closest("details.more-menu");
+        if (details) details.open = false;
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qSchedUnsched) + "/schedule-action", {
+            method: "POST",
+            body: JSON.stringify({ action: "unschedule" }),
+          });
+          toast("已取消定时，已转回普通排队");
+          await loadState();
+          refreshScheduleStatusSummary();
+        } catch (err) {
+          toast("取消定时失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
       };
     });
     container.querySelectorAll("[data-q-sched-pause]").forEach((btn) => {
@@ -4786,16 +5258,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     autoDrainTurboMode = false;
     try {
       const pendingItems = (state.queue || []).filter((x) => x.status === "pending" && !x.scheduled_at);
-      const autoVerifyOn = window.__QUEUE_AUTOMATION_SETTINGS__?.auto_verify_gate === true;
+      const autoVerifyOn = window.__QUEUE_AUTOMATION_SETTINGS__?.auto_enabled !== false;
       const verifyPendingItems = autoVerifyOn
         ? (state.queue || []).filter((x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending")
         : [];
-      // Circuit-break: a session with a blocked Verify Gate item stays
-      // paused until the user clears finished items (清理已完).
-      const blockedSessions = new Set(
-        (state.queue || []).filter((x) => x.verify_status === "blocked")
-          .map((x) => x.session_key || "sess_default"),
-      );
       if (!pendingItems.length && !verifyPendingItems.length) {
         autoDrainEnabled = false;
         if (autoDrainTimer) { clearTimeout(autoDrainTimer); autoDrainTimer = null; }
@@ -4869,7 +5335,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           .sort((a, b) => ((Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)) || ((Date.parse(a?.created_at || "") || 0) - (Date.parse(b?.created_at || "") || 0)));
         const matchingVerify = verifyPendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
         if (!matching.length && !matchingVerify.length) continue;
-        if (blockedSessions.has(sKey) && !matchingVerify.length) continue;
         if (matching.length && matching[0].is_paused) continue;
         if (__gcComposerState.shouldBlockSessionDispatchForEdit(queueEditState, sKey, matching)) continue;
 
@@ -4993,11 +5458,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
         // Verify Gate self-healing: generation for a sent item has ended
         // (session idle here) -> run its verify_cmd locally before sending
-        // anything else to this session. Failure inserts a fix prompt at
-        // the queue head server-side; it then dispatches through the same
-        // atomic-claim silent path. Require having seen busy, or a long
-        // idle age (HUD reopened after generation), to avoid verifying
-        // before Gemini even starts.
+        // anything else to this session. Failure does NOT enqueue a new item;
+        // instead, we silently send retry_prompt in-place to the same session
+        // and re-arm verify_status="pending" for the next idle check.
         if (matchingVerify.length && !st.verifying) {
           const vItem = matchingVerify[0];
           const sentAgeMs = Date.now() - (Date.parse(vItem.updated_at || "") || 0);
@@ -5011,8 +5474,31 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               method: "POST",
               body: JSON.stringify({ session_key: sKey, queue_item_id: vItem.id, auto: true }),
             });
-            if (vRes.action === "retry") toast("自动校验未通过，已安排第 " + vRes.retry_count + "/" + vRes.max_retries + " 次修复");
-            else if (!vRes.passed) toast("自动修复已达上限，队列已暂停，请查看报错");
+            if (vRes.action === "retry" && vRes.retry_prompt) {
+              const vMeta = findConversationMetaForSession(sKey, vItem.session_title);
+              const sendRes = await sendPayloadToGemini({
+                text: vRes.retry_prompt,
+                auto_send: true,
+                targetSessionKey: sKey === "sess_default" ? "" : sKey,
+                targetSessionTitle: vItem.session_title || vMeta?.title || "",
+                targetConvId: vItem.gemini_conv_id || vMeta?.gemini_conv_id || "",
+                checkBusyAfterSwitch: true,
+                silentBackground: true,
+              });
+              if (sendRes && sendRes.pasted) {
+                await api("/api/cooperation/queue/" + encodeURIComponent(vItem.id), {
+                  method: "PATCH",
+                  body: JSON.stringify({ verify_status: "pending" }),
+                }).catch(() => {});
+                lastDispatchedSessionKey = sKey;
+                st.lastSentAt = Date.now();
+                toast("自动校验未通过，已在当前会话发起第 " + vRes.retry_count + "/" + vRes.max_retries + " 次自动修复");
+              } else {
+                toast("自动校验未通过，自动续发修复未成功，请查看报错");
+              }
+            } else if (!vRes.passed) {
+              toast("自动修复已达上限，请查看报错");
+            }
           } catch (err) {
             toast("后台自动校验失败：" + err.message);
           } finally {
@@ -5497,15 +5983,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
     // Stage 2: One-shot scheduled send path (does NOT dispatch immediately)
     if (queueSendTimingMode === "scheduled") {
-      const schedInputEl = document.getElementById("queueScheduleInput");
-      const rawDt = String(schedInputEl?.value || "").trim();
+      const rawDt = String(syncSchedulePickerHiddenValue("queueSchedule") || document.getElementById("queueScheduleInput")?.value || "").trim();
       const targetDate = new Date(rawDt);
       if (!rawDt || !Number.isFinite(targetDate.getTime())) {
         restoreComposer();
-        toast("请先选择有效的单次定时发送时间");
+        toast("请先选择完整的日期和时间（时:分:秒）");
         return;
       }
-      if (targetDate.getTime() <= Date.now() + 5000) {
+      if (targetDate.getTime() <= Date.now() + 1000) {
         restoreComposer();
         toast("定时发送时间需晚于当前时间");
         return;
@@ -5547,6 +6032,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
         window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, schedTarget.session_key || "sess_default").catch?.(() => {});
         if (data.schedule) latestScheduleSummary = data.schedule;
+        resetSchedulePicker("queueSchedule");
         queueSendTimingMode = "now";
         updateQueueScheduleBarUi();
         toast("✓ 已安排单次定时发送（" + formatScheduledLocalDisplay(targetDate.toISOString()) + "）");
@@ -6557,7 +7043,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     window.__COOPERATION_HUD__?.enhancePreview?.();
   }
 
-  const OUTLINE_STAR_KEY = "gemini_cooperation_outline_stars_v1";
+  const OUTLINE_STAR_KEY = "chouchoupaw_outline_stars_v1";
   let outlineStarredOnly = false;
   let lastDeepResearchData = null;
 
@@ -7345,12 +7831,39 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       });
     }
 
+    let lastKnownCaret = null; // { start, end, valLen }
+    let lastVoiceAppliedCaret = null;
+
+    function rememberInputCaret() {
+      if (isApplyingVoiceText) return;
+      if (typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number") {
+        lastKnownCaret = {
+          start: inputEl.selectionStart,
+          end: inputEl.selectionEnd,
+          valLen: String(inputEl.value || "").length,
+        };
+      }
+    }
+
     function beginVoiceInsertSession() {
       const val = String(inputEl.value || "");
       const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
       const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
-      const start = (hasSel && isQueueVisible) ? inputEl.selectionStart : val.length;
-      const end = (hasSel && isQueueVisible) ? inputEl.selectionEnd : val.length;
+      let start = val.length;
+      let end = val.length;
+      if (isQueueVisible && hasSel) {
+        if (document.activeElement === inputEl) {
+          start = inputEl.selectionStart;
+          end = inputEl.selectionEnd;
+        } else if (lastKnownCaret && lastKnownCaret.valLen === val.length) {
+          start = Math.max(0, Math.min(val.length, lastKnownCaret.start));
+          end = Math.max(start, Math.min(val.length, lastKnownCaret.end));
+        } else {
+          start = inputEl.selectionStart;
+          end = inputEl.selectionEnd;
+        }
+      }
+      lastVoiceAppliedCaret = start;
       return voiceCtrl.beginSession({
         currentValue: val,
         selectionStart: start,
@@ -7367,6 +7880,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       try {
         inputEl.value = combined;
         saveQueueDraft(combined);
+        lastVoiceAppliedCaret = caret;
+        lastKnownCaret = { start: caret, end: caret, valLen: combined.length };
         if (isQueueVisible) {
           try {
             inputEl.focus();
@@ -7386,6 +7901,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
       const start = hasSel ? inputEl.selectionStart : val.length;
       const end = hasSel ? inputEl.selectionEnd : val.length;
+      lastVoiceAppliedCaret = start;
+      lastKnownCaret = { start, end, valLen: val.length };
       const res = voiceCtrl.reanchorSession({
         currentValue: val,
         selectionStart: start,
@@ -7399,6 +7916,33 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         });
       }
     }
+
+    function maybeReanchorOnCaretMove() {
+      rememberInputCaret();
+      if (isApplyingVoiceText || !voiceListening || isInputComposing) return;
+      if (typeof inputEl.selectionStart !== "number" || typeof inputEl.selectionEnd !== "number") return;
+      const s = inputEl.selectionStart;
+      const e = inputEl.selectionEnd;
+      if (lastVoiceAppliedCaret === null || s !== lastVoiceAppliedCaret || e !== lastVoiceAppliedCaret) {
+        performVoiceReanchor();
+      }
+    }
+
+    inputEl.addEventListener("mouseup", () => {
+      setTimeout(maybeReanchorOnCaretMove, 0);
+    });
+    inputEl.addEventListener("click", () => {
+      setTimeout(maybeReanchorOnCaretMove, 0);
+    });
+    inputEl.addEventListener("keyup", (e) => {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+        maybeReanchorOnCaretMove();
+      } else {
+        rememberInputCaret();
+      }
+    });
+    inputEl.addEventListener("select", rememberInputCaret);
+    inputEl.addEventListener("focus", rememberInputCaret);
 
     function scheduleVoiceReanchor() {
       clearVoiceReanchorTimer();
@@ -7465,7 +8009,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (mode === "none") {
           showVoiceErrorBanner({
             message: isMacPlatform
-              ? "当前在浏览器中运行，本地语音识别需在 Gemini Cooperation 桌面 App 内使用。"
+              ? "当前在浏览器中运行，本地语音识别需在 ChouChouPaw 桌面 App 内使用。"
               : "当前环境未启用本地语音识别桥，可直接使用系统听写快捷键。",
             settingsPath: isMacPlatform ? "系统设置 → 键盘 → 听写" : (isWinPlatform ? "设置 → 时间和语言 → 语音" : ""),
             canOpenSettings: false,
@@ -7601,6 +8145,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     };
 
+    micBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
     micBtn.addEventListener("click", () => {
       if (voiceListening) stopVoiceInput();
       else startVoiceInput();

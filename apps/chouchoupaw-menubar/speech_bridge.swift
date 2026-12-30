@@ -525,7 +525,7 @@ final class SpeechBridgeManager {
     private func emitMicDenied() {
         emitError(
             code: "mic_denied",
-            message: "麦克风权限未开启。请前往「系统设置 → 隐私与安全性 → 麦克风」允许 Gemini Cooperation 后重试。",
+            message: "麦克风权限未开启。请前往「系统设置 → 隐私与安全性 → 麦克风」允许 ChouChouPaw 后重试。",
             settingsPath: "系统设置 → 隐私与安全性 → 麦克风",
             target: "microphone",
             canOpenSettings: true
@@ -535,7 +535,7 @@ final class SpeechBridgeManager {
     private func emitSpeechDenied() {
         emitError(
             code: "speech_denied",
-            message: "语音识别权限未开启。请前往「系统设置 → 隐私与安全性 → 语音识别」允许 Gemini Cooperation 后重试。",
+            message: "语音识别权限未开启。请前往「系统设置 → 隐私与安全性 → 语音识别」允许 ChouChouPaw 后重试。",
             settingsPath: "系统设置 → 隐私与安全性 → 语音识别",
             target: "speech",
             canOpenSettings: true

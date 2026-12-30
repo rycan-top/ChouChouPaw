@@ -118,7 +118,7 @@ try {
   assert.ok(ps1.includes("--app="), "start-windows.ps1 should support Edge/Chrome standalone App Window");
   assert.ok(ps1.includes("--oauth"), "start-windows.ps1 should support MCP OAuth mode");
   const installPs1 = await fsp.readFile("scripts/install-windows.ps1", "utf8");
-  assert.ok(installPs1.includes("Gemini Cooperation.lnk"), "install-windows.ps1 should create Desktop shortcut");
+  assert.ok(installPs1.includes("ChouChouPaw.lnk"), "install-windows.ps1 should create Desktop shortcut");
 
   console.log("PASS: windows_compat.test.js (SSH, agy_probe, providers scan, local_agents, launchers)");
 } finally {

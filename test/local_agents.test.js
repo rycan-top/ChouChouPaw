@@ -14,6 +14,7 @@ const {
   platformBinNames,
   parseModelConfig,
   detectAgents,
+  detectTraeCliAuthStatus,
   displayGroups,
   setAgentEnabled,
   upsertCustomAgent,
@@ -28,15 +29,17 @@ const {
   _setDesktopRunnerForTest,
 } = await import("../src/tools/local_agents.js");
 
-// 1. Recognition dictionary: Top-19 CLI + Top-21 Desktop mainstream agents (40 total, including ZCode CLI + Desktop, no VS Code), channels assigned, no auto-approve flags
+// 1. Recognition dictionary: Top-20 CLI + Top-21 Desktop mainstream agents (41 total, including ZCode CLI + Trae CLI + Desktop, no VS Code), channels assigned, no auto-approve flags
 assert.equal(AGENT_DICTIONARY, AGENT_PRESETS);
-assert.equal(AGENT_DICTIONARY.length, 40);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 19);
+assert.equal(AGENT_DICTIONARY.length, 41);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 20);
 assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 21);
 const byId = Object.fromEntries(AGENT_DICTIONARY.map((p) => [p.id, p]));
 assert.equal(byId["zcode"].providerId, "zhipu");
 assert.equal(byId["zcode-cli"].providerId, "zhipu");
 assert.equal(byId["zcode-cli"].channel, "cli");
+assert.equal(byId["trae-cli"].channel, "cli");
+assert.deepEqual(byId["trae-cli"].binNames, ["traecli"]);
 assert.equal(byId["antigravity-desktop"].channel, "cdp");
 assert.equal(byId["gemini-app"].channel, "queue");
 assert.equal(byId["claude-desktop"].channel, "none");
@@ -326,6 +329,27 @@ assert.equal(agyImgRun.images_attached_via, "prompt_path_fallback");
 assert.equal(agyImgRun.images_count, 1);
 assert.equal(agyImgRun.has_user_verbatim, true);
 await waitAgentTask(agyImgRun.task_id, 15_000);
+
+// 11. Trae CLI (`traecli`) preset, install detection, existence-only login check, and desktop dedup
+const traeBinName = isWin ? "traecli.cmd" : "traecli";
+const traeBinPath = path.join(binDir, traeBinName);
+fs.writeFileSync(traeBinPath, isWin ? "@echo off\r\necho traecli\r\n" : "#!/bin/sh\necho traecli\n", { mode: 0o755 });
+const traeDetect = await detectAgents({ force: true, ...isoScan });
+const traeCliEntry = traeDetect.find((a) => a.id === "trae-cli");
+assert.ok(traeCliEntry, "traecli binary must be detected as trae-cli");
+assert.equal(traeCliEntry.dispatchable, true);
+assert.equal(traeCliEntry.channel, "cli");
+assert.equal(detectTraeCliAuthStatus({ home }).loggedIn, false, "traecli must report not logged in before auth.age exists");
+const traeSecretsDir = path.join(home, ".trae", "cli", "secrets");
+fs.mkdirSync(traeSecretsDir, { recursive: true });
+fs.writeFileSync(path.join(traeSecretsDir, "traecli_auth.age"), "opaque-ciphertext-never-read");
+assert.equal(detectTraeCliAuthStatus({ home }).loggedIn, true, "traecli must report logged in when traecli_auth.age exists");
+const dedupGroups = displayGroups([
+  { id: "trae-cli", label: "Trae CLI", kind: "cli", channel: "cli", installed: true, dispatchable: true, enabled: true, auth_status: { loggedIn: true } },
+  { id: "trae", label: "Trae", kind: "desktop", channel: "none", installed: true, dispatchable: false },
+]);
+assert.equal(dedupGroups.groups.dispatchable.some((a) => a.id === "trae-cli"), true);
+assert.equal(dedupGroups.groups.install_cli.some((a) => a.id === "trae"), false, "Trae desktop shell must be deduplicated when trae-cli is installed");
 
 _setDesktopRunnerForTest(null);
 _setQuotaLoaderForTest(null);

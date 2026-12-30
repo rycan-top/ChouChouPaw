@@ -197,7 +197,7 @@ extension AppDelegate {
         }
     }
 
-    /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and build >= bundled build (decoupled from semver).
+    /// Resolve active server root: prefer `~/.chouchoupaw/hot-server` when valid, healthy, and build >= bundled build (decoupled from semver).
     func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotVersion: String, hotBuild: String) {
         let fm = FileManager.default
         let hotRoot = hotServerRootURL()
@@ -298,7 +298,7 @@ extension AppDelegate {
                 self.notifyShellUpdateProgress(stage: "downloading", message: "正在下载热更新…", percent: 0, mode: "hot")
             }
             var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
-            req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+            req.setValue("ChouChouPaw-Updater", forHTTPHeaderField: "User-Agent")
             var progressObs: NSKeyValueObservation?
             var lastReportedPct = -1
             let task = hotSession.dataTask(with: req) { [weak self] data, response, error in
@@ -676,7 +676,7 @@ extension AppDelegate {
                 self.showNativeUpdateAlert(
                     reqId: "",
                     title: isErr ? "检查更新失败" : "您使用的就是最新版！",
-                    message: isErr ? msg : "Gemini Cooperation \(curVer) 是当前的最新版本。",
+                    message: isErr ? msg : "ChouChouPaw \(curVer) 是当前的最新版本。",
                     primaryButton: "好",
                     secondaryButton: "",
                     actionUrl: "",
@@ -774,8 +774,8 @@ extension AppDelegate {
         #else
         let hostArch = "x86_64"
         #endif
-        let liteName = cleanVer.isEmpty ? "" : "Gemini-Cooperation-\(cleanVer)-universal-lite.dmg"
-        let standaloneName = cleanVer.isEmpty ? "" : "Gemini-Cooperation-\(cleanVer)-\(hostArch)-standalone.dmg"
+        let liteName = cleanVer.isEmpty ? "" : "ChouChouPaw-\(cleanVer)-universal-lite.dmg"
+        let standaloneName = cleanVer.isEmpty ? "" : "ChouChouPaw-\(cleanVer)-\(hostArch)-standalone.dmg"
         let preferredName = canUseLite ? liteName : standaloneName
         let fallbackName = canUseLite ? standaloneName : liteName
 
@@ -800,10 +800,10 @@ extension AppDelegate {
             }
         }
         if !preferredName.isEmpty {
-            addUnique(URL(string: "https://github.com/rycan-top/gemini-cooperation/releases/download/v\(cleanVer)/\(preferredName)"))
+            addUnique(URL(string: "https://github.com/rycan-top/ChouChouPaw/releases/download/v\(cleanVer)/\(preferredName)"))
         }
         if !fallbackName.isEmpty {
-            addUnique(URL(string: "https://github.com/rycan-top/gemini-cooperation/releases/download/v\(cleanVer)/\(fallbackName)"))
+            addUnique(URL(string: "https://github.com/rycan-top/ChouChouPaw/releases/download/v\(cleanVer)/\(fallbackName)"))
         }
         return urls
     }
@@ -815,8 +815,8 @@ extension AppDelegate {
         let cleanVer = version.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
         let defaultBrowserURL = cleanVer.isEmpty
-            ? "https://github.com/rycan-top/gemini-cooperation/releases/latest"
-            : "https://github.com/rycan-top/gemini-cooperation/releases/tag/v\(cleanVer)"
+            ? "https://github.com/rycan-top/ChouChouPaw/releases/latest"
+            : "https://github.com/rycan-top/ChouChouPaw/releases/tag/v\(cleanVer)"
 
         let reply: ([String: Any]) -> Void = { [weak self] payload in
             guard let self else { return }
@@ -889,7 +889,7 @@ extension AppDelegate {
             func fetchExpectedSha256(for canonicalDmgURL: URL, completion: @escaping (String?) -> Void) {
                 let sumsURL = canonicalDmgURL.deletingLastPathComponent().appendingPathComponent("SHA256SUMS.txt")
                 var req = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10.0)
-                req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+                req.setValue("ChouChouPaw-Updater", forHTTPHeaderField: "User-Agent")
                 metaSession.dataTask(with: req) { data, resp, _ in
                     guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                           let data, let text = String(data: data, encoding: .utf8) else {
@@ -969,20 +969,20 @@ extension AppDelegate {
                     }
                     mounted = true
 
-                    // Locate Gemini Cooperation.app inside mounted DMG
-                    let preferredApp = mntDir.appendingPathComponent("Gemini Cooperation.app")
+                    // Locate ChouChouPaw.app inside mounted DMG
+                    let preferredApp = mntDir.appendingPathComponent("ChouChouPaw.app")
                     let srcAppURL: URL
                     if fm.fileExists(atPath: preferredApp.path) {
                         srcAppURL = preferredApp
                     } else if let found = (try? fm.contentsOfDirectory(at: mntDir, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension.lowercased() == "app" }) {
                         srcAppURL = found
                     } else {
-                        finishFail("安装包内未找到 Gemini Cooperation.app", sourceURL.absoluteString)
+                        finishFail("安装包内未找到 ChouChouPaw.app", sourceURL.absoluteString)
                         return
                     }
 
                     // Verify bundle identifier matches
-                    let expectedBundleId = Bundle.main.bundleIdentifier ?? "local.macmcp.gemini-cooperation-menubar"
+                    let expectedBundleId = Bundle.main.bundleIdentifier ?? "local.macmcp.chouchoupaw-menubar"
                     let srcPlistURL = srcAppURL.appendingPathComponent("Contents/Info.plist")
                     if let plistData = try? Data(contentsOf: srcPlistURL),
                        let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
@@ -1058,7 +1058,7 @@ extension AppDelegate {
                       i=$((i + 1))
                     done
                     find_embedded_nodes() {
-                      /usr/bin/pgrep -f "Gemini Cooperation\\.app/Contents/Resources/server/src/index\\.js|\\.gemini-cooperation/hot-server/src/index\\.js" 2>/dev/null || true
+                      /usr/bin/pgrep -f "(ChouChouPaw|ChouChouPaw)\\.app/Contents/Resources/server/src/index\\.js|\\.chouchoupaw/hot-server/src/index\\.js" 2>/dev/null || true
                     }
                     NODE_PIDS="$(find_embedded_nodes)"
                     if [ -n "$NODE_PIDS" ]; then
@@ -1210,7 +1210,7 @@ extension AppDelegate {
                 let session = URLSession(configuration: dlCfg, delegate: delegate, delegateQueue: nil)
                 attemptSession = session
                 var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
-                req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+                req.setValue("ChouChouPaw-Updater", forHTTPHeaderField: "User-Agent")
                 let task = session.downloadTask(with: req)
                 task.resume()
             }

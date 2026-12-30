@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         # test:core is the cross-platform must-pass set (macOS / Windows / Linux).
-        # It excludes tests that spawn bin/mac-mcp-server (a bash script) or need
+        # It excludes tests that spawn bin/chouchoupaw (a bash script) or need
         # osascript/Chrome; those live in test:mac and run on macos-15 below.
         os: [ubuntu-latest, macos-15, windows-latest]
     steps:
@@ -58,14 +58,14 @@ jobs:
         env:
           # /dev/null does not exist on Windows; env.js treats a missing file as
           # "load nothing", which is exactly the isolation CI wants.
-          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          CHOUCHOUPAW_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: npm run test:core
 
       - name: Coverage summary (Node built-in)
         if: runner.os == 'Linux'
         env:
-          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          CHOUCHOUPAW_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
           set -o pipefail
@@ -83,14 +83,14 @@ jobs:
       - name: Run macOS / integration tests (test:mac)
         if: runner.os == 'macOS'
         env:
-          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          CHOUCHOUPAW_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: npm run test:mac
 
       - name: Swift typecheck (macOS shell)
         if: always() && runner.os == 'macOS'
         run: |
-          APP_SRC="apps/gemini-cooperation-menubar"
+          APP_SRC="apps/chouchoupaw-menubar"
           # Same framework set as build.sh; -typecheck only, no linking/signing.
           FLAGS=(
             -typecheck

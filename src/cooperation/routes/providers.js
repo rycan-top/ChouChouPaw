@@ -8,6 +8,7 @@ import {
   setAccountSecret, hasAccountSecret, fetchQuota, getCachedProviderSnapshot, parseResetLabelToIso, scanInstalledProviders,
   scanUnregisteredAgentApps, detectRegionForBrandKey,
   getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot, wakeupProvider5hWindow,
+  probeBailianCliStatus,
   PRESET_PROVIDERS, EXTRA_DETECTABLE_PROVIDERS,
 } from "../providers.js";
 import {
@@ -84,6 +85,24 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       ok: true,
       items: discoverImportableKeyConfigs(),
     });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/bailian-cli-status" && req.method === "GET") {
+    const status = await probeBailianCliStatus().catch((err) => ({
+      ok: false,
+      error: String(err?.message || err || "检测失败"),
+      installed: false,
+      loggedIn: false,
+      expired: false,
+      installCmd: "npm i -g bailian-cli",
+      loginCmd: "bl auth login --oauth",
+      accountLabel: "",
+      plans: {
+        codingPlan: { subscribed: false, plan: "", windows: [] },
+        tokenPlan: { subscribed: false, plan: "", windows: [] },
+      },
+    }));
+    sendJson(res, 200, status);
     return true;
   }
   if (pathname === "/api/cooperation/providers/history" && req.method === "GET") {

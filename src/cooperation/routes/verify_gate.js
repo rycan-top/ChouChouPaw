@@ -254,7 +254,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         const body = await readJsonBody(req);
         if (
           body.auto === true &&
-          (getSetting("auto_verify_gate", "0") !== "1" || getSetting("queue_automation_enabled", "1") === "0")
+          getSetting("queue_automation_enabled", "1") === "0"
         ) {
           sendJson(res, 200, {
             ok: true,
@@ -336,12 +336,12 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
               updateQueueItem(queueItem.id, {
                 status: "failed",
                 verify_status: "blocked",
-                result_summary: "Verify Gate 提前熔断：自修后零文件改动，队列已暂停",
+                result_summary: "Verify Gate 提前熔断：自修后零文件改动，请人工介入",
                 updated_by: "VerifyGate",
               });
               const run = upsertQueueRun(sKey, { gate_status: "blocked", last_output: "自修后零文件改动，提前熔断" });
               ctx.broadcastSse("verify_gate", run);
-              sendMacNotification("Gemini 协作 · Verify Gate 已暂停", "自修后零文件改动，已提前熔断，请人工介入。", "Basso");
+              sendMacNotification("Gemini 协作 · Verify Gate 已停止自动修复", "自修后零文件改动，已提前熔断，请人工介入。", "Basso");
               sendJson(res, 200, { ok: true, passed: false, action: "blocked", early_break: "zero_change", run });
               return true;
             }
@@ -488,36 +488,18 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             last_output: tail80.slice(-4000),
           });
           ctx.broadcastSse("verify_gate", run);
-          // Item-scoped gate: insert the fix prompt at the head of the same
-          // session queue. It goes through the normal atomic-claim dispatch
-          // (silent background send), so it cannot duplicate or steal focus.
-          let retryItem = null;
+          // Item-scoped gate: update the original item in-place (never inject a
+          // new queue item). Mark verify_status="retrying" to guard against
+          // duplicate verify triggers while the client silently sends retry_prompt
+          // in the current session, after which the client resets it to "pending".
           if (itemScoped) {
-            const pendingSame = listQueueItems("pending")
-              .filter((x) => (x.session_key || "sess_default") === sKey);
-            const headOrder = pendingSame.length
-              ? Math.min(...pendingSame.map((x) => Number(x.sort_order || 0))) - 10
-              : undefined;
-            retryItem = addQueueItem({
-              content: retryPrompt,
-              session_key: queueItem.session_key || sKey,
-              session_title: queueItem.session_title || "",
-              gemini_conv_id: queueItem.gemini_conv_id || "",
-              folder_id: queueItem.folder_id || "",
-              verify_cmd: verifyCmd,
-              verify_cwd: verifyCwd,
-              max_retries: maxRetries,
+            updateQueueItem(queueItem.id, {
+              status: "sent",
+              verify_status: "retrying",
               retry_count: nextRetry,
               verify_snapshot: await computeGitSnapshot(verifyCwd),
               verify_fingerprint: fingerprint,
-              updated_by: "VerifyGate",
-              ...(headOrder !== undefined ? { sort_order: headOrder } : {}),
-            });
-            updateQueueItem(queueItem.id, {
-              status: "failed",
-              verify_status: "retrying",
-              retry_count: nextRetry,
-              result_summary: `Verify Gate 失败，已插入第 ${nextRetry}/${maxRetries} 次自动修复任务`,
+              result_summary: `Verify Gate 未通过，正在第 ${nextRetry}/${maxRetries} 次原地自动修复`,
               updated_by: "VerifyGate",
             });
           }
@@ -531,21 +513,21 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             max_retries: maxRetries,
             output_tail: tail80,
             retry_prompt: retryPrompt,
-            retry_item: retryItem,
+            retry_item: null,
             run,
           });
           return true;
         }
 
-        // Retries exhausted -> circuit-break: pause this session's queue
-        // (gate_status=blocked; auto-drain skips blocked sessions) + notify.
+        // Retries exhausted -> circuit-break: mark this item failed/blocked + notify
+        // (without blocking subsequent unrelated queue items).
         if (itemScoped) {
           updateQueueItem(queueItem.id, {
             status: "failed",
             verify_status: "blocked",
             result_summary: sameFingerprint
-              ? "Verify Gate 提前熔断：连续两次报错指纹相同，队列已暂停"
-              : `Verify Gate 熔断：已达最大自动修复次数 (${maxRetries})，队列已暂停`,
+              ? "Verify Gate 提前熔断：连续两次报错指纹相同，请人工介入"
+              : `Verify Gate 熔断：已达最大自动修复次数 (${maxRetries})，请人工介入`,
             updated_by: "VerifyGate",
           });
         }
@@ -555,7 +537,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         });
         ctx.broadcastSse("verify_gate", run);
         sendMacNotification(
-          "Gemini 协作 · Verify Gate 已暂停",
+          "Gemini 协作 · Verify Gate 已停止自动修复",
           `验证命令「${verifyCmd}」已达最大自动修复次数 (${maxRetries})，请人工介入查看报错。`,
           "Basso",
         );

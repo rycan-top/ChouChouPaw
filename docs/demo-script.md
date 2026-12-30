@@ -1,4 +1,4 @@
-# gemini-cooperation — README 首屏 30 秒演示分镜脚本
+# chouchoupaw — README 首屏 30 秒演示分镜脚本
 
 > 目的：让第一次打开仓库的人，在 30 秒内看懂这是什么、值不值得下载。
 > 核心叙事只讲一条线：**打开 → 看额度 → 队列发送 → Verify Gate 通过**。
@@ -17,7 +17,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 画面 | 干净的 macOS 桌面（默认壁纸、无个人文件图标）→ 鼠标移到菜单栏 gemini-cooperation 图标 → 点击 → 主窗口/面板弹出，停留 1 秒让观众看清整体布局 |
+| 画面 | 干净的 macOS 桌面（默认壁纸、无个人文件图标）→ 鼠标移到菜单栏 chouchoupaw 图标 → 点击 → 主窗口/面板弹出，停留 1 秒让观众看清整体布局 |
 | 旁白/字幕 | 「菜单栏里，随手打开」 |
 | 录制要点 | 开头 0.5 秒静止再动鼠标，给循环播放留呼吸感；点击动作放慢到日常速度的 0.8 倍；窗口出现后不要立刻滑动，先让观众建立空间感 |
 
@@ -132,7 +132,7 @@ ffmpeg -i demo-source.mp4 -i palette.png \
 
 ```markdown
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="gemini-cooperation 演示：打开菜单栏 app、查看额度、队列发送、Verify Gate 校验通过" width="800">
+  <img src="docs/assets/demo.gif" alt="chouchoupaw 演示：打开菜单栏 app、查看额度、队列发送、Verify Gate 校验通过" width="800">
 </p>
 
 <p align="center"><sub>打开 → 看额度 → 队列发送 → Verify Gate 通过，30 秒看完核心流程</sub></p>

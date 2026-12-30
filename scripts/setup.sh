@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# Gemini Cooperation 一键安装与配置向导（macOS）
+# ChouChouPaw 一键安装与配置向导（macOS）
 # 支持交互模式，也支持无交互参数：
 #   bash scripts/setup.sh --cooperation-only --build-app --launchagent --yes
 #   bash scripts/setup.sh --with-mcp --build-app --launchagent --yes
@@ -33,7 +33,7 @@ done
 
 echo ""
 echo "=================================================="
-echo "  Gemini 协作（Gemini Cooperation）一键安装向导"
+echo "  ChouChouPaw 一键安装向导"
 echo "=================================================="
 echo ""
 
@@ -87,8 +87,8 @@ echo "→ 正在安装依赖..."
 echo "✓ 依赖安装完成"
 
 # 3. 初始化本地数据目录与 .env
-mkdir -p "${HOME}/.gemini-cooperation"
-chmod 700 "${HOME}/.gemini-cooperation" 2>/dev/null || true
+mkdir -p "${HOME}/.chouchoupaw"
+chmod 700 "${HOME}/.chouchoupaw" 2>/dev/null || true
 if [[ ! -f "${ROOT_DIR}/.env" && -f "${ROOT_DIR}/.env.example" ]]; then
   cp "${ROOT_DIR}/.env.example" "${ROOT_DIR}/.env"
   echo "✓ 已生成默认配置文件 ${ROOT_DIR}/.env（按需填写即可，不改也能直接用）"
@@ -118,18 +118,18 @@ if [[ -z "${BUILD_APP}" ]]; then
     BUILD_APP="$(command -v swiftc >/dev/null 2>&1 && echo yes || echo no)"
   else
     echo ""
-    read -r -p "是否编译并安装 macOS 菜单栏浮窗 App（Gemini Cooperation.app）到 /Applications？[Y/n]: " ans
+    read -r -p "是否编译并安装 macOS 菜单栏浮窗 App（ChouChouPaw.app）到 /Applications？[Y/n]: " ans
     [[ "${ans}" =~ ^[Nn]$ ]] && BUILD_APP="no" || BUILD_APP="yes"
   fi
 fi
 
 if [[ "${BUILD_APP}" == "yes" ]]; then
   if command -v swiftc >/dev/null 2>&1; then
-    echo "→ 正在编译 Gemini Cooperation.app（约 10 秒）..."
-    bash "${ROOT_DIR}/apps/gemini-cooperation-menubar/build.sh"
-    rm -rf "/Applications/Gemini Cooperation.app"
-    cp -R "${ROOT_DIR}/apps/gemini-cooperation-menubar/.build.noindex/Gemini Cooperation.app" "/Applications/Gemini Cooperation.app"
-    echo "✓ 已安装 /Applications/Gemini Cooperation.app"
+    echo "→ 正在编译 ChouChouPaw.app（约 10 秒）..."
+    bash "${ROOT_DIR}/apps/chouchoupaw-menubar/build.sh"
+    rm -rf "/Applications/ChouChouPaw.app"
+    cp -R "${ROOT_DIR}/apps/chouchoupaw-menubar/.build.noindex/ChouChouPaw.app" "/Applications/ChouChouPaw.app"
+    echo "✓ 已安装 /Applications/ChouChouPaw.app"
   else
     echo "⚠️  未检测到 swiftc（Xcode Command Line Tools），跳过原生浮窗编译。"
     echo "   你依然可以直接在浏览器打开 http://127.0.0.1:3848/cooperation 使用完整功能；"
@@ -149,9 +149,9 @@ if [[ -z "${INSTALL_AGENT}" ]]; then
 fi
 
 if [[ "${INSTALL_AGENT}" == "yes" ]]; then
-  LABEL="local.gemini-cooperation.server"
+  LABEL="local.chouchoupaw.server"
   PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
-  LOG_DIR="${HOME}/.gemini-cooperation/logs"
+  LOG_DIR="${HOME}/.chouchoupaw/logs"
   mkdir -p "${HOME}/Library/LaunchAgents" "${LOG_DIR}"
 
   if [[ "${MODE}" == "mcp" ]]; then
@@ -213,7 +213,7 @@ if [[ "${INSTALL_AGENT}" != "yes" ]]; then
   fi
 fi
 echo "打开协作面板：http://127.0.0.1:3848/cooperation"
-if [[ -d "/Applications/Gemini Cooperation.app" ]]; then
-  echo "启动原生浮窗：open -a 'Gemini Cooperation'（全局快捷键 ⌘⇧G）"
+if [[ -d "/Applications/ChouChouPaw.app" ]]; then
+  echo "启动原生浮窗：open -a 'ChouChouPaw'（全局快捷键 ⌘⇧G）"
 fi
 echo ""

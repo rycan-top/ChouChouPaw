@@ -10,7 +10,7 @@ Sparkle 自动更新/覆盖安装后不用重新授权。
 ## 一次性设置
 
 1. 钥匙串访问 → 证书助理 → 创建证书：
-   - 名称：`Gemini Cooperation Local Signer`（与 build.sh 默认值一致）
+   - 名称：`ChouChouPaw Local Signer`（与 build.sh 默认值一致）
    - 身份类型：自签名根证书；证书类型：代码签名
 2. 双击该证书 → 信任 → 代码签名：始终信任。
 3. 验证：`security find-identity -v -p codesigning` 能看到该证书。
@@ -18,15 +18,15 @@ Sparkle 自动更新/覆盖安装后不用重新授权。
 5. 转 base64 并填 GitHub Secrets（仓库 Settings → Secrets → Actions）：
    - `MACOS_CERTIFICATE_P12_BASE64`：`base64 -i cert.p12 | pbcopy` 后粘贴
    - `MACOS_CERTIFICATE_PASSWORD`：p12 密码
-   - `MACOS_SIGN_IDENTITY`：`Gemini Cooperation Local Signer`
+   - `MACOS_SIGN_IDENTITY`：`ChouChouPaw Local Signer`
    p12 文件和密码不要提交到仓库、不要发给任何人。
 6. 覆盖 release.yml（CI 导入证书并设置信任）。
 
 ## 切换后最后一次授权
 
 ```bash
-tccutil reset Accessibility local.macmcp.gemini-cooperation-menubar
-xattr -dr com.apple.quarantine "/Applications/Gemini Cooperation.app"
+tccutil reset Accessibility local.macmcp.chouchoupaw-menubar
+xattr -dr com.apple.quarantine "/Applications/ChouChouPaw.app"
 ```
 
 装新版 → 系统设置 → 隐私与安全性 → 辅助功能勾选一次。之后更新不再掉。
@@ -34,6 +34,6 @@ xattr -dr com.apple.quarantine "/Applications/Gemini Cooperation.app"
 ## 验证签名身份
 
 ```bash
-codesign -dr - "/Applications/Gemini Cooperation.app"
-# 应含 certificate leaf[subject.CN] = "Gemini Cooperation Local Signer"，不应只有 cdhash
+codesign -dr - "/Applications/ChouChouPaw.app"
+# 应含 certificate leaf[subject.CN] = "ChouChouPaw Local Signer"，不应只有 cdhash
 ```

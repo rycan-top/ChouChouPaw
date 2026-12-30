@@ -1,0 +1,318 @@
+// Desktop HUD corner "手机连接" popover (WorkBuddy-style card):
+//   - Top: pairing QR code (5-min single-use, auto-refreshes when expired, regenerated on open)
+//   - Middle: "允许移动设备远程连接" switch (default OFF)
+//   - Channel readiness guide when switch is ON but remote tunnel is not ready
+//   - Bottom: paired devices list with per-device "停止授权" + expandable audit records
+
+(() => {
+  const btn = document.getElementById("btnMobileRemote");
+  const popover = document.getElementById("mobileConnectPopover");
+  if (!btn || !popover) return;
+
+  let isOpen = false;
+  let state = null;
+  let countdownTimer = null;
+  let showAudit = false;
+
+  function tokenHeader() {
+    return {
+      "Content-Type": "application/json",
+      "X-Cooperation-Token": window.__COOPERATION_TOKEN__ || "",
+    };
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function updateCornerDot() {
+    const dot = document.getElementById("mobileRemoteDot");
+    if (!dot) return;
+    if (state && state.enabled) {
+      dot.style.display = "inline-block";
+      dot.className = "mobile-corner-dot " + (state.device_count > 0 ? "active" : "ready");
+    } else {
+      dot.style.display = "none";
+    }
+  }
+
+  async function fetchStatus({ withQr = false } = {}) {
+    const resp = await fetch(`/api/cooperation/mobile/status${withQr ? "?qr=1" : ""}`);
+    const data = await resp.json().catch(() => ({}));
+    if (data && data.ok) {
+      state = data;
+      updateCornerDot();
+      if (isOpen) render();
+    }
+  }
+
+  function stopCountdown() {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
+
+  function startCountdownIfNeeded() {
+    stopCountdown();
+    if (!isOpen || !state?.enabled || !state?.pairing?.expires_at) return;
+    const tick = () => {
+      const el = document.getElementById("mobQrCountdown");
+      if (!el || !state?.pairing?.expires_at) return;
+      const leftMs = Date.parse(state.pairing.expires_at) - Date.now();
+      if (leftMs <= 0) {
+        stopCountdown();
+        refreshQrOnly();
+        return;
+      }
+      const sec = Math.ceil(leftMs / 1000);
+      const mm = Math.floor(sec / 60);
+      const ss = String(sec % 60).padStart(2, "0");
+      el.textContent = `有效期 ${mm}:${ss}（单次有效，过期自动刷新）`;
+    };
+    tick();
+    countdownTimer = setInterval(tick, 1000);
+  }
+
+  async function refreshQrOnly() {
+    try {
+      const resp = await fetch("/api/cooperation/mobile/pairing/refresh", {
+        method: "POST",
+        headers: tokenHeader(),
+        body: "{}",
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok && data.pairing) {
+        state.pairing = data.pairing;
+        state.channel = data.channel || state.channel;
+        render();
+      }
+    } catch {}
+  }
+
+  async function toggleMaster(enabled) {
+    try {
+      const resp = await fetch("/api/cooperation/mobile/toggle", {
+        method: "POST",
+        headers: tokenHeader(),
+        body: JSON.stringify({ enabled: Boolean(enabled) }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) {
+        state = Object.assign({}, state || {}, data);
+        updateCornerDot();
+        render();
+      }
+    } catch {}
+  }
+
+  async function revokeDevice(deviceId) {
+    try {
+      const resp = await fetch("/api/cooperation/mobile/devices/revoke", {
+        method: "POST",
+        headers: tokenHeader(),
+        body: JSON.stringify({ device_id: deviceId }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok) {
+        state.devices = data.devices || [];
+        state.device_count = state.devices.length;
+        updateCornerDot();
+        render();
+      }
+    } catch {}
+  }
+
+  async function quickEnableTailscale() {
+    try {
+      const el = document.getElementById("mobChannelActionBtn");
+      if (el) { el.disabled = true; el.textContent = "正在开启 Tailscale…"; }
+      await fetch("/api/cooperation/components/tailscale-helper/toggle", {
+        method: "POST",
+        headers: tokenHeader(),
+        body: JSON.stringify({ enabled: true }),
+      });
+      // Open settings network section so user can complete login if needed
+      const syncBtn = document.getElementById("btnOpenSync");
+      if (syncBtn) syncBtn.click();
+      closePopover();
+    } catch {}
+  }
+
+  function render() {
+    stopCountdown();
+    if (!state) {
+      popover.innerHTML = `<div class="mob-pop-body"><div class="card-meta">正在读取手机连接状态…</div></div>`;
+      return;
+    }
+
+    const enabled = Boolean(state.enabled);
+    const channel = state.channel || { ready: false };
+    const devices = Array.isArray(state.devices) ? state.devices : [];
+    const audit = Array.isArray(state.audit) ? state.audit : [];
+
+    let topBlock = "";
+    if (!enabled) {
+      topBlock = `
+        <div class="mob-qr-placeholder">
+          <div class="mob-qr-placeholder-title">手机远程连接已关闭</div>
+          <div class="mob-qr-placeholder-sub">开启下方开关后生成配对二维码；关闭期间所有手机均无法访问本机，已配对记录会保留。</div>
+        </div>
+      `;
+    } else if (!channel.ready) {
+      topBlock = `
+        <div class="mob-channel-guide">
+          <div class="mob-qr-placeholder-title">先开启远程通道，再扫码配对</div>
+          <div class="mob-qr-placeholder-sub">手机版复用您当前的远程联网方式，不会偷偷切换配置。检测到当前还没有就绪的 HTTPS 通道：</div>
+          <div class="mob-guide-actions">
+            <button id="mobChannelActionBtn" class="btn xs primary" type="button">一键开启 Tailscale</button>
+            <button id="mobOpenNetSettingsBtn" class="btn xs" type="button">去网络设置选择</button>
+          </div>
+        </div>
+      `;
+    } else if (state.pairing && state.pairing.qr_svg) {
+      topBlock = `
+        <div class="mob-qr-box">
+          <div class="mob-qr-svg">${state.pairing.qr_svg}</div>
+          <div class="mob-qr-tip">手机相机扫码即用，无需下载 App、无需注册账号</div>
+          <div class="mob-qr-meta">
+            <span id="mobQrCountdown">有效期 5:00</span>
+            <button id="mobBtnRefreshQr" class="btn xs ghost" type="button">刷新二维码</button>
+          </div>
+          <div class="mob-qr-channel">当前通道：${esc(channel.provider_label || channel.provider)}</div>
+        </div>
+      `;
+    } else {
+      topBlock = `
+        <div class="mob-qr-placeholder">
+          <button id="mobBtnRefreshQr" class="btn xs primary" type="button">生成配对二维码</button>
+        </div>
+      `;
+    }
+
+    const devicesHtml = devices.length
+      ? devices.map((d) => `
+          <div class="mob-dev-row">
+            <div class="mob-dev-info">
+              <div class="mob-dev-name">${esc(d.name)}</div>
+              <div class="mob-dev-meta">配对 ${esc(fmtTime(d.paired_at))} · 最近 ${esc(fmtTime(d.last_seen_at))}</div>
+            </div>
+            <button class="btn xs danger-ghost" type="button" data-mob-revoke="${esc(d.id)}">停止授权</button>
+          </div>
+        `).join("")
+      : `<div class="mob-empty">暂无已配对手机</div>`;
+
+    const actionLabels = {
+      pair: "扫码配对",
+      revoke: "停止授权",
+      dispatch: "立即分发",
+      enqueue: "加入队列",
+      schedule: "单次定时",
+      pause: "暂停消息",
+      resume: "恢复消息",
+      cancel: "取消消息",
+      move_up: "上移队列",
+      move_down: "下移队列",
+    };
+    const auditHtml = showAudit
+      ? (audit.length
+          ? `<div class="mob-audit-list">${audit.slice(0, 12).map((a) => `
+              <div class="mob-audit-row">
+                <span>${esc(a.device_name || "手机")} · ${esc(actionLabels[a.action] || a.action)}</span>
+                <span class="mob-audit-time">${esc(fmtTime(a.created_at))}</span>
+              </div>
+              ${a.summary ? `<div class="mob-audit-sum">${esc(a.summary)}</div>` : ""}
+            `).join("")}</div>`
+          : `<div class="mob-empty">暂无手机操作记录</div>`)
+      : "";
+
+    popover.innerHTML = `
+      <div class="mob-pop-head">
+        <span class="mob-pop-title">手机连接</span>
+        <span class="mob-pop-badge">队列 · 额度 · 热点</span>
+      </div>
+      <div class="mob-pop-body">
+        ${topBlock}
+        <label class="mob-switch-row">
+          <span>允许移动设备远程连接</span>
+          <input id="mobMasterSwitch" type="checkbox" ${enabled ? "checked" : ""} />
+        </label>
+        <div class="mob-section-title">已连接手机 (${devices.length})</div>
+        <div class="mob-dev-list">${devicesHtml}</div>
+        <button id="mobToggleAuditBtn" class="mob-audit-toggle" type="button">
+          ${showAudit ? "收起操作记录 ▴" : `查看手机操作记录 (${audit.length}) ▾`}
+        </button>
+        ${auditHtml}
+      </div>
+    `;
+
+    const sw = document.getElementById("mobMasterSwitch");
+    if (sw) sw.addEventListener("change", () => toggleMaster(sw.checked));
+    const refBtn = document.getElementById("mobBtnRefreshQr");
+    if (refBtn) refBtn.addEventListener("click", () => refreshQrOnly());
+    const tsBtn = document.getElementById("mobChannelActionBtn");
+    if (tsBtn) tsBtn.addEventListener("click", () => quickEnableTailscale());
+    const netBtn = document.getElementById("mobOpenNetSettingsBtn");
+    if (netBtn) {
+      netBtn.addEventListener("click", () => {
+        const syncBtn = document.getElementById("btnOpenSync");
+        if (syncBtn) syncBtn.click();
+        closePopover();
+      });
+    }
+    const audBtn = document.getElementById("mobToggleAuditBtn");
+    if (audBtn) {
+      audBtn.addEventListener("click", () => {
+        showAudit = !showAudit;
+        render();
+      });
+    }
+    popover.querySelectorAll("[data-mob-revoke]").forEach((el) => {
+      el.addEventListener("click", () => revokeDevice(el.dataset.mobRevoke));
+    });
+
+    startCountdownIfNeeded();
+  }
+
+  function openPopover() {
+    isOpen = true;
+    popover.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    render();
+    fetchStatus({ withQr: true });
+  }
+
+  function closePopover() {
+    isOpen = false;
+    popover.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+    stopCountdown();
+  }
+
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isOpen) closePopover();
+    else openPopover();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!isOpen) return;
+    if (popover.contains(e.target) || btn.contains(e.target)) return;
+    closePopover();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isOpen) closePopover();
+  });
+
+  // Initial lightweight status check for corner indicator dot
+  fetchStatus({ withQr: false }).catch(() => {});
+})();

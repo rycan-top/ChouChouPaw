@@ -1,4 +1,4 @@
-/* Gemini Cooperation Ops Module: Tunnel One-Click Selector, Local PIN Gate, & Dual-Target Reverse Research Bridge */
+/* ChouChouPaw Ops Module: Tunnel One-Click Selector, Local PIN Gate, & Dual-Target Reverse Research Bridge */
 (function () {
   const hooks = window.__COOPERATION_HOOKS__;
   if (!hooks) return;
@@ -194,6 +194,8 @@
   let tunnelUrlEditing = false;
   let tunnelAddrDirtyForApply = false;
   let tunnelLocalSavedAddrs = {};
+  let embeddedTsState = null;
+  let embeddedTsBusy = false;
   function getLocalSavedNetAddr(targetKey) {
     if (!targetKey) return "";
     if (tunnelLocalSavedAddrs[targetKey]) return tunnelLocalSavedAddrs[targetKey];
@@ -233,6 +235,22 @@
     const active = tunnelState.active_provider || "off";
     const activeOptionId = tunnelOptionsView?.active_option_id || active;
     const activeOptionTitle = tunnelOptionsView?.active_option_title || (active === "off" ? "已关闭" : active);
+    try {
+      const layer = tunnelState?.tunnel_layer || {};
+      const errMsg = layer.probe_error || tunnelState?.last_error || "";
+      if (active && active !== "off") {
+        const providerName = active === "tailscale" ? "Tailscale" : active === "cloudflare" ? "Cloudflare" : active === "ngrok" ? "ngrok" : "远程组网";
+        if (layer.state === "error" || (errMsg && !tunnelState?.starting && !layer.reachable)) {
+          window.__gcOnTunnelStatusChanged?.({ state: "error", provider: providerName, url: tunnelState?.public_url || "", error: providerName + " 已断开" });
+        } else if (tunnelState?.public_url || layer.reachable || layer.state === "ok" || layer.state === "connected") {
+          window.__gcOnTunnelStatusChanged?.({ state: "connected", provider: providerName, url: tunnelState?.public_url || "" });
+        } else {
+          window.__gcOnTunnelStatusChanged?.({ state: "local", provider: providerName, url: "" });
+        }
+      } else {
+        window.__gcOnTunnelStatusChanged?.({ state: "local", provider: "", url: "" });
+      }
+    } catch {}
     const opts = Array.isArray(tunnelOptionsView?.options) ? tunnelOptionsView.options : [];
     const optById = Object.fromEntries(opts.map((o) => [o.id, o]));
     const tsServeOpt = optById.tailscale_serve || null;
@@ -425,13 +443,13 @@
           ? "自定义地址：已有其他隧道或反向代理时，把现成的连接地址填进来即可。"
           : "";
     const aiInstallPrompt = [
-      "请帮我在这台电脑上安装并配置 Gemini Cooperation 的「" + selectedTitle + "」远程连接：",
+      "请帮我在这台电脑上安装并配置 ChouChouPaw 的「" + selectedTitle + "」远程连接：",
       "- 当前状态：" + (selectedOpt?.ready_badge || panelStatusLabel),
       ...(currentInputDefault ? ["- 已有地址：" + currentInputDefault] : []),
       "请完成所需工具的安装与配置，给出连接地址，并验证 /health 与 /mcp 可连通；需要我授权时告诉我步骤。",
     ].join("\n");
     const aiConfigurePrompt = [
-      "请帮我检查并配置这台电脑 Gemini Cooperation 的「" + selectedTitle + "」远程连接（工具已安装，不用重装）：",
+      "请帮我检查并配置这台电脑 ChouChouPaw 的「" + selectedTitle + "」远程连接（工具已安装，不用重装）：",
       "- 当前状态：" + (active === "off" ? "未开启远程连接" : (activeOptionTitle + "（" + curStateWord + "）")),
       ...(tunnelState.mcp_url ? ["- 当前地址：" + tunnelState.mcp_url] : []),
       ...(currentInputDefault ? ["- 该方式地址：" + currentInputDefault] : []),
@@ -556,8 +574,111 @@
         + '</div>';
     })();
 
+    const embeddedTsCardHtml = (() => {
+      if (selectedTab !== "tailscale") return "";
+      const st = embeddedTsState || {
+        enabled: false,
+        installed: false,
+        state: "off_not_installed",
+        status_label: "开启后下载约 21MB 组件，登录一次获得固定公网地址",
+        account: "",
+        tailnet: "",
+        mcp_url: "",
+        auth_url: "",
+        enable_url: "",
+        error_code: null,
+        error_message: "",
+        download: null,
+        admin_machines_url: "https://login.tailscale.com/admin/machines",
+      };
+      const curState = String(st.state || (st.installed ? "off_installed" : "off_not_installed"));
+      const isDownloading = curState === "downloading";
+      const isVerifying = curState === "verifying";
+      const isWaitingLogin = curState === "waiting_login";
+      const isWaitingFunnel = curState === "waiting_funnel_enable";
+      const isProbing = curState === "probing";
+      const isReady = curState === "ready";
+      const isRecovering = curState === "recovering" || curState === "degraded";
+      const isError = curState === "error";
+      const dotCls = isReady ? "ok" : (isError ? "danger" : ((isDownloading || isVerifying || isWaitingLogin || isWaitingFunnel || isProbing || isRecovering) ? "warn" : ""));
+      const pct = Number(st.download?.percent || 0);
+      const accountSummary = [
+        st.account ? ("当前账号 " + st.account) : "",
+        st.tailnet ? ("网络 " + st.tailnet) : "",
+      ].filter(Boolean).join(" · ");
+      const coexistNote = isSelectedToolInstalled
+        ? '<div class="card-meta ops-net-embedded-coexist">本机已装 Tailscale 软件：内嵌助手是独立设备，与本机软件并存无冲突。</div>'
+        : "";
+      let bodyHtml = '<div class="ops-net-embedded-desc">' + esc(st.status_label || "开启后下载约 21MB 组件，登录一次获得固定公网地址") + '</div>';
+      if (isDownloading) {
+        bodyHtml =
+          '<div class="ops-net-embedded-desc">正在下载组件 ' + pct + '%（支持断点续传）</div>' +
+          '<div class="ops-net-progress-track"><div class="ops-net-progress-fill" style="width:' + Math.max(2, Math.min(100, pct)) + '%"></div></div>' +
+          '<div class="ops-net-embedded-actions">' +
+            '<button type="button" class="btn xs ghost" id="btnEmbeddedTsCancel">取消下载</button>' +
+          '</div>';
+      } else if (isVerifying || isProbing || isRecovering) {
+        bodyHtml = '<div class="ops-net-embedded-desc">' + esc(st.status_label || "正在处理…") + '</div>';
+      } else if (isWaitingLogin) {
+        bodyHtml =
+          '<div class="ops-net-embedded-desc">已打开浏览器，请登录并批准这台电脑</div>' +
+          '<div class="ops-net-embedded-actions">' +
+            '<button type="button" class="btn xs primary" id="btnEmbeddedTsOpenLogin">重新打开登录页</button>' +
+          '</div>';
+      } else if (isWaitingFunnel) {
+        bodyHtml =
+          '<div class="ops-net-embedded-desc">还差一步：点下方按钮在 Tailscale 网页开启公网访问（Funnel），开启后将自动继续</div>' +
+          '<div class="ops-net-embedded-actions">' +
+            '<button type="button" class="btn xs primary" id="btnEmbeddedTsOpenFunnel">开启公网访问</button>' +
+          '</div>';
+      } else if (isReady) {
+        bodyHtml =
+          '<div class="ops-net-embedded-ready">' +
+            '<div class="ops-net-embedded-addr-row">' +
+              '<code class="ops-net-addr-code">' + esc(st.mcp_url || st.public_url || "") + '</code>' +
+              (st.mcp_url ? '<button type="button" class="btn xs ghost ops-net-copy-btn is-icon-only" data-net-copy-addr="' + esc(st.mcp_url) + '" aria-label="复制内嵌公网地址" title="复制内嵌公网地址">' + copyIconSvg + '</button>' : '') +
+            '</div>' +
+            (accountSummary ? '<div class="card-meta" style="margin-top:4px;">' + esc(accountSummary) + '</div>' : '') +
+          '</div>';
+      } else if (isError) {
+        bodyHtml =
+          '<div class="ops-net-embedded-err">' + esc(st.error_message || st.status_label || "连接出错") + '</div>' +
+          '<div class="ops-net-embedded-actions">' +
+            '<button type="button" class="btn xs primary" id="btnEmbeddedTsRetry">重试</button>' +
+            (st.auth_url ? '<button type="button" class="btn xs ghost" id="btnEmbeddedTsOpenLogin">重新打开登录页</button>' : '') +
+            '<button type="button" class="btn xs ghost" id="btnEmbeddedTsLogs">查看诊断日志</button>' +
+          '</div>';
+      }
+      const manageActionsHtml = st.installed
+        ? '<div class="ops-net-embedded-manage">' +
+            '<button type="button" class="btn xs ghost" id="btnEmbeddedTsSwitchAccount"' + (embeddedTsBusy ? ' disabled' : '') + '>换账号</button>' +
+            '<button type="button" class="btn xs danger" id="btnEmbeddedTsRemove"' + (embeddedTsBusy ? ' disabled' : '') + '>退出登录并删除组件</button>' +
+            (st.version ? '<span class="card-meta" style="margin-left:auto;">v' + esc(st.version) + '</span>' : '') +
+          '</div>'
+        : "";
+      return (
+        '<div class="ops-net-embedded-card' + (isReady ? ' is-ready' : (isError ? ' is-err' : '')) + '" id="embeddedTailscaleCard">' +
+          '<div class="ops-net-embedded-head">' +
+            '<div class="ops-net-embedded-title">' +
+              '<span class="ink-dot ' + dotCls + '"></span>' +
+              '<strong>内嵌公网直连（免装软件）</strong>' +
+              '<span class="ops-net-embedded-badge">推荐</span>' +
+            '</div>' +
+            '<label class="ops-net-switch" title="开启后按需下载约 21MB 内嵌组件并获得固定公网地址；关闭立即断开">' +
+              '<input type="checkbox" id="chkEmbeddedTsToggle"' + (st.enabled ? ' checked' : '') + (embeddedTsBusy ? ' disabled' : '') + ' />' +
+              '<span class="ops-net-switch-track"></span>' +
+            '</label>' +
+          '</div>' +
+          bodyHtml +
+          coexistNote +
+          manageActionsHtml +
+        '</div>'
+      );
+    })();
+
     const panelHtml =
       '<div class="ops-net-card ops-net-detail-panel">' +
+        embeddedTsCardHtml +
         '<div class="ops-net-status-row">' +
           '<span class="ops-net-status-main">' +
             '<span class="ink-dot ' + panelStatusDot + '"></span>' +
@@ -714,6 +835,118 @@
       };
     });
     root.querySelector("[data-net-addr-text]")?.addEventListener("dblclick", openAddrEdit);
+    // Embedded Tailscale switch-download interactions
+    const embeddedToggle = document.getElementById("chkEmbeddedTsToggle");
+    if (embeddedToggle) {
+      embeddedToggle.addEventListener("change", async () => {
+        const wantOn = Boolean(embeddedToggle.checked);
+        embeddedTsBusy = true;
+        renderTunnelSelector();
+        try {
+          const res = await api("/api/cooperation/components/tailscale-helper/toggle", {
+            method: "POST",
+            body: JSON.stringify({ enabled: wantOn }),
+          });
+          if (res?.component) embeddedTsState = res.component;
+          if (!wantOn) toast("✓ 内嵌公网直连已关闭（组件与登录已保留）");
+        } catch (err) {
+          toast("操作失败：" + (err?.message || "请重试"));
+        } finally {
+          embeddedTsBusy = false;
+          renderTunnelSelector();
+        }
+      });
+    }
+    document.getElementById("btnEmbeddedTsCancel")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/cooperation/components/tailscale-helper/cancel", { method: "POST" });
+        if (res?.component) embeddedTsState = res.component;
+        toast("已取消下载");
+        renderTunnelSelector();
+      } catch (err) {
+        toast(err?.message || "取消失败");
+      }
+    });
+    document.getElementById("btnEmbeddedTsRetry")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/cooperation/components/tailscale-helper/retry", { method: "POST" });
+        if (res?.component) embeddedTsState = res.component;
+        renderTunnelSelector();
+      } catch (err) {
+        toast(err?.message || "重试失败");
+      }
+    });
+    document.getElementById("btnEmbeddedTsOpenLogin")?.addEventListener("click", async () => {
+      try {
+        await api("/api/cooperation/components/tailscale-helper/open-login", {
+          method: "POST",
+          body: JSON.stringify({ kind: "login" }),
+        });
+      } catch (err) {
+        toast(err?.message || "无法打开登录页");
+      }
+    });
+    document.getElementById("btnEmbeddedTsOpenFunnel")?.addEventListener("click", async () => {
+      try {
+        await api("/api/cooperation/components/tailscale-helper/open-login", {
+          method: "POST",
+          body: JSON.stringify({ kind: "funnel" }),
+        });
+      } catch (err) {
+        toast(err?.message || "无法打开 Funnel 开启页");
+      }
+    });
+    document.getElementById("btnEmbeddedTsSwitchAccount")?.addEventListener("click", async () => {
+      const ok = await askConfirm(
+        "换账号会退出当前内嵌登录并重新打开登录页，组件本身保留不需重新下载。旧设备可在 Tailscale 设备后台手动移除。确认换账号吗？",
+        { title: "切换 Tailscale 账号", confirmText: "确认换账号" },
+      );
+      if (!ok) return;
+      embeddedTsBusy = true;
+      renderTunnelSelector();
+      try {
+        const res = await api("/api/cooperation/components/tailscale-helper/switch-account", { method: "POST" });
+        if (res?.component) embeddedTsState = res.component;
+        toast("✓ 已清除旧登录，请按提示登录新账号");
+      } catch (err) {
+        toast(err?.message || "换账号失败");
+      } finally {
+        embeddedTsBusy = false;
+        renderTunnelSelector();
+      }
+    });
+    document.getElementById("btnEmbeddedTsRemove")?.addEventListener("click", async () => {
+      const ok = await askConfirm(
+        "确定要退出登录并删除内嵌组件吗？删除后当前固定公网地址将立即失效，下次开启需要重新下载约 21MB 组件并重新登录。",
+        { title: "退出登录并删除组件", confirmText: "确认删除", danger: true },
+      );
+      if (!ok) return;
+      embeddedTsBusy = true;
+      renderTunnelSelector();
+      try {
+        const res = await api("/api/cooperation/components/tailscale-helper/remove", {
+          method: "POST",
+          body: JSON.stringify({ confirm: true }),
+        });
+        if (res?.component) embeddedTsState = res.component;
+        toast("✓ 已退出登录并清空内嵌组件");
+      } catch (err) {
+        toast(err?.message || "删除失败");
+      } finally {
+        embeddedTsBusy = false;
+        renderTunnelSelector();
+      }
+    });
+    document.getElementById("btnEmbeddedTsLogs")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/cooperation/components/tailscale-helper/logs?limit=40");
+        const text = (Array.isArray(res?.lines) && res.lines.length) ? res.lines.join("\n") : "暂无诊断日志";
+        copyText(text);
+        toast("✓ 已复制最近诊断日志（不含令牌或请求内容）");
+      } catch (err) {
+        toast(err?.message || "读取日志失败");
+      }
+    });
     document.getElementById("btnNetAiInstallPrompt")?.addEventListener("click", () => {
       copyText(aiInstallPrompt);
       toast("✓ 已复制「让 AI 帮我装」提示词（含这台电脑的真实状态与地址）");
@@ -996,23 +1229,25 @@
     const procLayer = healthLayers?.tunnel_process || null;
     const pubLayer = healthLayers?.public_endpoint || null;
 
-    const procAlert = procLayer && procLayer.ok === false ? '<span class="mcp-layer-v">未运行</span>' : "";
-    const procChip = (procLayer && procLayer.state !== "off")
-      ? '<span class="mcp-layer-item is-readonly ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程：" + (procLayer.ok === true ? "在线" : (procLayer.ok === false ? "未运行" : (procLayer.state === "external" ? "外部托管" : "启动中"))) + (procLayer.detail ? " · " + procLayer.detail : "")) + '">' +
-          '<span class="mcp-layer-dot"></span>' + icoProc + '<span class="mcp-layer-k">隧道</span>' + procAlert +
-        '</span>'
+    const procDown = Boolean(procLayer && procLayer.state !== "off" && procLayer.ok === false);
+    const procSummary = (procLayer && procLayer.state !== "off")
+      ? ("隧道进程：" + (procLayer.ok === true ? "在线" : (procLayer.ok === false ? "未运行" : (procLayer.state === "external" ? "外部托管" : "启动中"))) + (procLayer.detail ? " · " + procLayer.detail : ""))
       : "";
 
+    const tunnelStateCls = procDown ? "is-err" : m.tunnel.stateClass;
     const tunnelAlert = pubLayer?.state === "quota_exhausted"
       ? '<span class="mcp-layer-v">额度满</span>'
-      : (tunnelLayerState === "connecting" ? '<span class="mcp-layer-v">连接中</span>' : "");
-    const tunnelTitle = pubLayer?.state === "quota_exhausted"
+      : (procDown
+          ? '<span class="mcp-layer-v">未运行</span>'
+          : (tunnelLayerState === "connecting" ? '<span class="mcp-layer-v">连接中</span>' : ""));
+    const tunnelBaseTitle = pubLayer?.state === "quota_exhausted"
       ? "ngrok 本月额度已用完，下月 1 日恢复 · 点击切换其他连接方式"
       : (tunnelLayerState === "connected" && m.mcpUrl
           ? ("远程通道（" + m.tunnel.providerLabel + " · 已连通）\n" + m.mcpUrl + "\n点击复制地址")
           : ("远程通道：" + (pubLayer?.detail || m.tunnel.label) + " · 点击配置或重连"));
+    const tunnelTitle = procSummary ? (tunnelBaseTitle + "\n" + procSummary) : tunnelBaseTitle;
     const tunnelChip =
-      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-item is-action ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
+      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-item is-action ' + tunnelStateCls + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
         '<span class="mcp-layer-dot"></span>' + icoTunnel + '<span class="mcp-layer-k">远程</span>' + tunnelAlert +
       '</button>';
 
@@ -1028,7 +1263,7 @@
         '<span class="mcp-layer-dot"></span>' + icoExt + '<span class="mcp-layer-k">扩展</span>' +
       '</button>';
 
-    layersEl.innerHTML = localChip + procChip + tunnelChip + webExtChip;
+    layersEl.innerHTML = localChip + tunnelChip + webExtChip;
 
     if (typeof window.__updateQueueChannelDots === "function") {
       window.__updateQueueChannelDots({ webOnline: webExtOnline, webHasTab });
@@ -1163,12 +1398,14 @@
     mcpProbing = true;
     try {
       const qs = probe ? (force ? "?probe=1&force=1" : "?probe=1") : "";
-      const [stRes, optRes] = await Promise.all([
+      const [stRes, optRes, compRes] = await Promise.all([
         api("/api/cooperation/tunnel/status" + qs),
         api("/api/cooperation/tunnel/options").catch(() => null),
+        api("/api/cooperation/components/tailscale-helper/status").catch(() => null),
       ]);
       tunnelState = stRes;
       if (optRes?.options) tunnelOptionsView = optRes;
+      if (compRes?.component) embeddedTsState = compRes.component;
       renderTunnelSelector();
       renderMcpStatusPill();
       // Auto-apply safety net after startup/reinstall: strictly honor the saved active_provider
@@ -1445,7 +1682,7 @@
       defTarget,
       effTarget,
       localMcpUrl,
-      mcpJsonSnippet: JSON.stringify({ mcpServers: { "gemini-cooperation": { url: localMcpUrl } } }, null, 2),
+      mcpJsonSnippet: JSON.stringify({ mcpServers: { chouchoupaw: { url: localMcpUrl } } }, null, 2),
       samplePrompt: "调用 start_gemini_research，把当前核心代码打包交给 Gemini 帮我调研架构与改动方案，拿到结论后再由你实现。",
       channelShortText: defTarget === "gemini_web"
         ? "网页版"
@@ -1875,11 +2112,8 @@
   }
 
   document.getElementById("btnCtxWeightHandoffNow")?.addEventListener("click", () => {
-    const btn = document.getElementById("btnQueueHandoff");
-    if (btn) {
-      document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-      setTimeout(() => btn.click(), 60);
-    }
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+    setTimeout(() => window.__openUnifiedHandoffPicker?.(), 60);
   });
   document.getElementById("btnCtxWeightSnooze")?.addEventListener("click", () => {
     const curCalls = Number(latestSessionBudgetStats?.call_count ?? latestSessionBudgetStats?.entries ?? 0);
@@ -2400,6 +2634,7 @@
     grok: "grok login",
     "cursor-agent": "cursor-agent login",
     "command-code": "command-code login",
+    "trae-cli": "traecli login",
     kimi: "kimi login",
     amp: "amp login",
     droid: "droid login",
@@ -2673,7 +2908,7 @@
 
     if ((a.channel === "none" || a.channel === "queue") && a.channel_note) subParts.push(a.channel_note);
     const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : "", quotaSum?.detail || ""].filter(Boolean).join(" · ");
-    const probe = isOn ? (localAgentsProbeResults[a.id] || null) : null;
+    const probe = localAgentsProbeResults[a.id] || null;
     const probeSec = probe && typeof probe.elapsed_ms === "number" ? (" " + (probe.elapsed_ms / 1000).toFixed(1) + "s") : "";
     let probeErrHtml = "";
     if (probe && !probe.ok) {
@@ -2687,22 +2922,27 @@
       ? (a.channel === "queue"
           ? '<button type="button" class="btn xs ghost" data-agent-open-queue="1" style="padding:1px 7px;font-size:11.5px;">走队列 ↗</button>'
           : '<span class="agent-status-txt">不支持</span>')
-      : (!isOn
-          ? '<span class="agent-status-txt"><span class="ink-dot"></span>已关闭</span>'
-          : (probe
-              ? (probe.ok
-                  ? '<span class="agent-status-txt is-ok" title="' + esc("探活响应：" + (probe.output || "OK")) + '"><span class="ink-dot ok"></span>OK' + esc(probeSec) + '</span>'
-                  : '<span class="agent-status-txt is-bad" title="' + esc("探活失败：" + (probe.reason || probe.error || probe.output || "未知错误")) + '"><span class="ink-dot danger"></span>失败' + esc(probeSec) + '</span>')
+      : (probe
+          ? (probe.ok
+              ? '<span class="agent-status-txt is-ok" title="' + esc("探活响应：" + (probe.output || "OK")) + '"><span class="ink-dot ok"></span>OK' + esc(probeSec) + '</span>'
+              : '<span class="agent-status-txt is-bad" title="' + esc("探活失败：" + (probe.reason || probe.error || probe.output || "未知错误")) + '"><span class="ink-dot danger"></span>失败' + esc(probeSec) + '</span>')
+          : (!isOn
+              ? '<span class="agent-status-txt"><span class="ink-dot"></span>已关闭</span>'
               : '<span class="agent-status-txt"><span class="ink-dot ok"></span>可派活</span>'));
     const authSt = a.auth_status || null;
+    const isAuthUnknown = Boolean(authSt && authSt.status === "unknown");
     const needsLogin = Boolean(
       authSt &&
       (authSt.status === "missing" ||
+        authSt.status === "not_logged_in" ||
         authSt.status === "unauthenticated" ||
         authSt.status === "expired" ||
         /未登录|已过期|未授权/i.test(String(authSt.badge || ""))),
     );
     const busyLocked = Boolean(localAgentsScanning || localAgentsProbing);
+    const probeOneBtn = (dispatchable && a.channel === "cli" && (isAuthUnknown || authSt?.canProbe))
+      ? '<button type="button" class="btn xs ghost" data-agent-probe-one="' + esc(a.id) + '" title="运行一次只回复 OK 的轻量探活，验证是否已登录并连通" style="padding:1px 6px;font-size:11px;"' + (busyLocked ? ' disabled' : '') + '>探活</button>'
+      : '';
     const rightCtrl = !dispatchable
       ? '<div class="agent-row-right">' + statusHtml + '</div>'
       : (needsLogin && !isOn
@@ -2713,6 +2953,7 @@
               '</button>' +
             '</div>'
           : '<div class="agent-row-right">' +
+              probeOneBtn +
               statusHtml +
               (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '" title="移除自定义 CLI" style="padding:1px 5px;"' + (busyLocked ? ' disabled' : '') + '>×</button>' : '') +
               '<label class="agent-switch' + (busyLocked ? ' is-locked' : '') + '" title="' + (busyLocked ? '检测 / 探活进行中，暂不可切换开关' : '开启后允许向该 AI 派单') + '">' +
@@ -2724,9 +2965,12 @@
       ? (() => {
           const cls = authSt.status === "ok"
             ? "is-ok"
-            : (authSt.status === "expired" ? "is-danger" : (authSt.status === "proxy" || authSt.status === "changed" ? "is-warn" : ""));
+            : (authSt.status === "expired" ? "is-danger" : (authSt.status === "proxy" || authSt.status === "changed" || authSt.status === "unknown" ? "is-warn" : ""));
           if (needsLogin) {
             return '<button type="button" class="agent-meta-pill is-clickable ' + cls + '" data-agent-login-guide="' + esc(a.id) + '" title="' + esc((authSt.note || authSt.badge) + "（点击查看登录指引）") + '">' + esc(authSt.badge) + '</button>';
+          }
+          if (isAuthUnknown && dispatchable && a.channel === "cli") {
+            return '<button type="button" class="agent-meta-pill is-clickable ' + cls + '" data-agent-probe-one="' + esc(a.id) + '" title="' + esc((authSt.note || authSt.badge) + "（点击探活验证）") + '">' + esc(authSt.badge) + '</button>';
           }
           return '<span class="agent-meta-pill ' + cls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>';
         })()
@@ -2785,10 +3029,12 @@
     if (!root || !data) return;
     localAgentsLastData = data;
     const agents = Array.isArray(data.agents) ? data.agents : [];
+    const quotaOnlyClis = Array.isArray(data.quota_only_clis) ? data.quota_only_clis : [];
     const groups = data.display?.groups || null;
     const isDisp = (a) => (a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp"));
     const dispList = groups ? (groups.dispatchable || []) : agents.filter((a) => isDisp(a));
-    const installCliList = groups ? (groups.install_cli || []) : agents.filter((a) => !isDisp(a));
+    const unregisteredList = groups ? (groups.unregistered || []) : agents.filter((a) => a.channel === "unregistered" || a.registration_status === "unregistered");
+    const installCliList = groups ? (groups.install_cli || []) : agents.filter((a) => !isDisp(a) && a.channel !== "unregistered");
     const modelApiList = []; // 派单清单只看智能体/CLI
     const installedCount = agents.length;
     const enabledDispList = dispList.filter((a) => Boolean(a.enabled));
@@ -2797,7 +3043,10 @@
     const foldedCount = disabledDispList.length + installCliList.length + modelApiList.length;
     if (metaEl) {
       metaEl.textContent = "已启 " + enabledCount + "/" + dispList.length;
-      metaEl.title = "已开启可派单 " + enabledCount + " 个，共 " + dispList.length + " 个支持派单的本机 AI · 另有 " + installCliList.length + " 项待补齐";
+      metaEl.title = "已开启可派单 " + enabledCount + " 个，共 " + dispList.length + " 个支持派单的本机 AI" +
+        (unregisteredList.length ? (" · 已发现未登记 " + unregisteredList.length + " 个") : "") +
+        (quotaOnlyClis.length ? (" · 已识别额度工具 " + quotaOnlyClis.length + " 个") : "") +
+        " · 另有 " + installCliList.length + " 项待补齐";
     }
 
     const helpBtn = document.getElementById("btnLocalAgentsHelp");
@@ -2857,6 +3106,69 @@
       html += '<div class="agent-list-card"><div class="mcp-flat-empty">暂未检测到已登录的命令行 AI，装好 CLI 并登录后自动出现在这里。</div></div>';
     }
     html += '</div>';
+
+    // Always surface newly scanned unregistered AI CLIs ("已发现·未登记") — never hide them
+    if (unregisteredList.length) {
+      const renderUnregisteredCard = (a) => {
+        const authSt = a.auth_status || null;
+        const authCls = authSt?.status === "ok" ? "is-ok" : (authSt?.status === "expired" ? "is-danger" : "is-warn");
+        const authPill = authSt?.badge
+          ? '<span class="agent-meta-pill ' + authCls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>'
+          : '';
+        const sub = ["命令行", a.config_trace ? ("配置 " + a.config_trace) : "", "登记后可派单"].filter(Boolean).join(" · ");
+        return '<div class="agent-list-row" title="' + esc(a.binary || "") + '">' +
+          '<div class="agent-row-top">' +
+            agentBrandIconHtml(a) +
+            '<div class="agent-row-main">' +
+              '<div class="agent-row-title">' +
+                '<span>' + esc(a.label || a.id) + '</span>' +
+                '<span class="agent-meta-pill is-warn" title="通过扫描本机目录发现，尚未登记派单参数">已发现·未登记</span>' +
+                authPill +
+              '</div>' +
+              '<div class="agent-row-sub">' + esc(sub) + '</div>' +
+            '</div>' +
+            '<div class="agent-row-right">' +
+              '<button type="button" class="btn xs" data-agent-register="' + esc(a.id) + '" title="登记该 CLI 为可派单工具（默认使用 -p 传参）">登记可派单</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      };
+      html += '<div class="agent-group-sec" style="margin-top:8px;">' +
+        '<div class="agent-group-head"><strong>已发现 · 未登记 · ' + unregisteredList.length + ' 项</strong><span class="card-meta">扫描发现的清单外 AI CLI，登记后可派单</span></div>' +
+        '<div class="agent-cards-grid">' + unregisteredList.map(renderUnregisteredCard).join("") + '</div>' +
+      '</div>';
+    }
+
+    // Surface recognized non-coding quota CLIs (e.g. Alibaba Bailian `bl`) so user sees they were recognized on the quota side
+    if (quotaOnlyClis.length) {
+      const renderQuotaCliCard = (q) => {
+        const authSt = q.auth_status || null;
+        const authCls = authSt?.status === "ok" ? "is-ok" : (authSt?.status === "expired" ? "is-danger" : (authSt?.status === "unknown" ? "is-warn" : ""));
+        const authPill = authSt?.badge
+          ? '<span class="agent-meta-pill ' + authCls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>'
+          : '';
+        return '<div class="agent-list-row is-dim" title="' + esc(q.binary || "") + '">' +
+          '<div class="agent-row-top">' +
+            agentBrandIconHtml({ id: q.provider_id || q.id, label: q.label }) +
+            '<div class="agent-row-main">' +
+              '<div class="agent-row-title">' +
+                '<span>' + esc(q.label || q.id) + '</span>' +
+                '<span class="agent-meta-pill is-quota-shared">额度工具</span>' +
+                authPill +
+              '</div>' +
+              '<div class="agent-row-sub">' + esc(q.note || "非编程 CLI，归额度页识别，不进派单名单") + '</div>' +
+            '</div>' +
+            '<div class="agent-row-right">' +
+              '<button type="button" class="btn xs ghost" data-agent-open-quota="1" style="padding:1px 7px;font-size:11.5px;">去额度页 ↗</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      };
+      html += '<div class="agent-group-sec" style="margin-top:8px;">' +
+        '<div class="agent-group-head"><strong>已识别非编程 CLI · ' + quotaOnlyClis.length + ' 项</strong><span class="card-meta">归额度侧识别，不进派单名单</span></div>' +
+        '<div class="agent-cards-grid">' + quotaOnlyClis.map(renderQuotaCliCard).join("") + '</div>' +
+      '</div>';
+    }
 
     if (showFolded) {
       // Group 2: 待补齐（紧凑卡片：分组头统一说明需装 CLI）
@@ -2931,6 +3243,45 @@
         const chk = document.getElementById("chkQueueEnabled") || document.querySelector('[data-settings-pane="features"] input[type="checkbox"]');
         if (chk) chk.scrollIntoView({ behavior: "smooth", block: "center" });
         toast("队列功能未开启，请在「功能与自动化」中打开");
+      });
+    });
+    root.querySelectorAll("[data-agent-probe-one]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const aid = btn.dataset.agentProbeOne;
+        if (aid) probeLocalAgents([aid]);
+      });
+    });
+    root.querySelectorAll("[data-agent-register]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const aid = btn.dataset.agentRegister;
+        const item = unregisteredList.find((x) => x.id === aid);
+        if (!item || !item.binary) return;
+        btn.disabled = true;
+        btn.textContent = "登记中…";
+        try {
+          const res = await api("/api/cooperation/agents/custom", {
+            method: "POST",
+            body: JSON.stringify({
+              id: item.id,
+              label: item.label || item.id,
+              binary: item.binary,
+              args_template: ["-p", "{prompt}"],
+            }),
+          });
+          renderLocalAgentsView(res);
+          toast("✓ 已登记「" + (item.label || item.id) + "」，现已可派单（可点探活验证连通性）");
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "登记可派单";
+          toast("登记失败：" + (err?.message || err));
+        }
+      });
+    });
+    root.querySelectorAll("[data-agent-open-quota]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qTab = document.querySelector('.tab-btn[data-tab="quota"], .tab-btn[data-tab="providers"], .tab-btn[data-tab="home"]');
+        if (qTab) qTab.click();
       });
     });
     root.querySelectorAll("button[data-agent-remove]").forEach((btn) => {
@@ -3022,9 +3373,10 @@
       syncLocalAgentsBusyLock();
     }
   }
-  async function probeLocalAgents() {
+  async function probeLocalAgents(targetIds = null) {
     if (localAgentsProbing || localAgentsScanning) return;
     localAgentsProbing = true;
+    const isSingle = Array.isArray(targetIds) && targetIds.length === 1;
     const btn = document.getElementById("btnLocalAgentsProbe");
     const refreshBtn = document.getElementById("btnLocalAgentsRefresh");
     const statusEl = document.getElementById("localAgentsScanStatus");
@@ -3034,11 +3386,12 @@
     }
     if (refreshBtn) refreshBtn.disabled = true;
     syncLocalAgentsBusyLock();
-    if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>正在向已开启的 CLI 发送「只回复 OK」探活…';
+    if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>' + (isSingle ? ('正在探活 ' + esc(targetIds[0]) + '…') : '正在向已开启的 CLI 发送「只回复 OK」探活…');
     try {
-      const res = await api("/api/cooperation/agents/probe", { method: "POST", body: "{}" });
+      const payload = Array.isArray(targetIds) && targetIds.length ? { ids: targetIds } : {};
+      const res = await api("/api/cooperation/agents/probe", { method: "POST", body: JSON.stringify(payload) });
       const results = Array.isArray(res?.results) ? res.results : [];
-      const nextMap = {};
+      const nextMap = isSingle ? { ...localAgentsProbeResults } : {};
       for (const r of results) {
         if (r && r.id) nextMap[r.id] = r;
       }
@@ -3380,6 +3733,35 @@
     });
   }
 
+  function getToolCapIconSvg(catId, size) {
+    const s = size || 14;
+    const base = '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">';
+    switch (catId) {
+      case "file_read":
+        return base + '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+      case "file_write":
+        return base + '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      case "shell":
+        return base + '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+      case "terminal":
+        return base + '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 10l3 2-3 2"/><line x1="11" y1="14" x2="16" y2="14"/></svg>';
+      case "macos":
+        return base + '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>';
+      case "workspace":
+        return base + '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
+      case "antigravity":
+        return base + '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>';
+      case "research_web":
+        return base + '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+      case "cooperation":
+        return base + '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+      case "diagnostics":
+        return base + '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+      default:
+        return base + '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>';
+    }
+  }
+
   function renderToolDetailView() {
     const detailEl = document.getElementById("mcpToolDetailView");
     syncToolInspectorViewMode();
@@ -3397,29 +3779,25 @@
       .filter((g) => g !== "all")
       .map((g) => profileLabelMap.get(g) || g);
     const params = Array.isArray(tool.params) ? tool.params : [];
-    const isRo = Boolean(tool.read_only);
+    const catId = String(category?.id || "other");
     const copySvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 
     detailEl.innerHTML =
       '<div class="tool-detail-card">' +
         '<div class="tool-detail-head">' +
           '<div class="tool-detail-title-wrap">' +
-            '<span class="tool-row-icon ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true">' +
-              (isRo
-                ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
-                : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>') +
+            '<span class="tool-row-icon" data-cap="' + esc(catId) + '" aria-hidden="true">' +
+              getToolCapIconSvg(catId, 15) +
             '</span>' +
             '<code class="tool-detail-name">' + esc(tool.name) + '</code>' +
           '</div>' +
           '<button type="button" class="btn xs primary" id="btnCopyDetailToolName">' + copySvg + '<span>复制</span></button>' +
         '</div>' +
         '<div class="tool-detail-meta-line">' +
-          '<span class="tool-detail-dot ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true"></span>' +
-          '<span>' + (isRo ? "只读" : "写/执行") + '</span>' +
+          '<span class="tool-detail-dot" data-cap="' + esc(catId) + '" aria-hidden="true"></span>' +
+          '<span>' + esc(category.label) + '</span>' +
           '<span class="tool-detail-sep">·</span>' +
           '<span>' + (tool.frozen_core ? "核心门面" : "按需调起") + '</span>' +
-          '<span class="tool-detail-sep">·</span>' +
-          '<span>' + esc(category.label) + '</span>' +
         '</div>' +
         '<div class="tool-detail-section">' +
           '<div class="tool-detail-desc">' + esc(tool.description || "暂无说明") + '</div>' +
@@ -3674,19 +4052,18 @@
       }
     }
 
-    const roIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
-    const rwIconSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
-
     root.innerHTML =
       '<div class="tool-acc-list">' +
         filteredCategories
           .map((cat) => {
             const isOpen = isSearching ? true : activeOpenId === cat.id;
+            const catId = String(cat.id || "other");
+            const capIconSvg = getToolCapIconSvg(catId, 14);
             return (
-              '<div class="tool-acc-item' + (isOpen ? " is-open" : "") + '" data-cat-id="' + esc(cat.id) + '">' +
-                '<button type="button" class="tool-acc-head" data-acc-toggle="' + esc(cat.id) + '" aria-expanded="' + (isOpen ? "true" : "false") + '">' +
+              '<div class="tool-acc-item' + (isOpen ? " is-open" : "") + '" data-cat-id="' + esc(catId) + '">' +
+                '<button type="button" class="tool-acc-head" data-acc-toggle="' + esc(catId) + '" aria-expanded="' + (isOpen ? "true" : "false") + '">' +
                   '<div class="tool-acc-head-main">' +
-                    '<span class="tool-acc-title">' + esc(cat.label) + '</span>' +
+                    '<span class="tool-acc-title"><span class="tool-acc-dot" data-cap="' + esc(catId) + '" aria-hidden="true"></span>' + esc(cat.label) + '</span>' +
                     (cat.desc ? '<span class="tool-acc-desc">' + esc(cat.desc) + '</span>' : '') +
                   '</div>' +
                   '<span class="tool-acc-head-right">' +
@@ -3697,21 +4074,17 @@
                 '<div class="tool-acc-body tool-list-rows"' + (isOpen ? '' : ' hidden') + '>' +
                   cat.tools
                     .map((t) => {
-                      const isRo = Boolean(t.read_only);
                       const isSelected = t.name === catalogSelectedToolName;
                       const shortDesc = String(t.description || "").replace(/\s+/g, " ").trim();
                       return (
                         '<button type="button" class="tool-list-row' + (isSelected ? " is-selected" : "") + '" data-inspect-tool="' + esc(t.name) + '" aria-current="' + (isSelected ? "true" : "false") + '">' +
-                          '<span class="tool-row-icon ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true">' + (isRo ? roIconSvg : rwIconSvg) + '</span>' +
+                          '<span class="tool-row-icon" data-cap="' + esc(catId) + '" aria-hidden="true">' + capIconSvg + '</span>' +
                           '<span class="tool-row-main">' +
                             '<span class="tool-row-name-line">' +
                               '<code class="tool-row-code">' + esc(t.name) + '</code>' +
                               (t.frozen_core ? '<span class="tool-core-chip">核心门面</span>' : '') +
                             '</span>' +
                             '<span class="tool-row-desc">' + esc(shortDesc || "查看工具说明与参数") + '</span>' +
-                          '</span>' +
-                          '<span class="tool-row-trailing">' +
-                            '<span class="tool-perm-badge ' + (isRo ? "is-ro" : "is-rw") + '">' + (isRo ? "只读" : "写/执行") + '</span>' +
                           '</span>' +
                         '</button>'
                       );
@@ -4396,6 +4769,13 @@
         setTimeout(() => {
           refreshTunnelStatus({ probe: true, force: true });
         }, 350);
+      }
+    } else if (evtName === "component_updated" && payload?.component === "tailscale-helper") {
+      embeddedTsState = payload;
+      const activeEl = document.activeElement;
+      const isTypingTunnel = tunnelUrlEditing && activeEl && activeEl.id === "tunnelFullUrlInput";
+      if (!isTypingTunnel) {
+        renderTunnelSelector();
       }
     } else if (evtName === "schema_status_updated") {
       refreshMcpSchemaStatus();

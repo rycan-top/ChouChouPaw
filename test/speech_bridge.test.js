@@ -23,15 +23,15 @@ import { CLIENT_SCRIPT_PART as SEND_JS } from "../src/cooperation/web_client_sen
 import { fileURLToPath } from "node:url";
 const rootDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const swiftBridgeSrc = fs.readFileSync(
-  path.join(rootDir, "apps/gemini-cooperation-menubar/speech_bridge.swift"),
+  path.join(rootDir, "apps/chouchoupaw-menubar/speech_bridge.swift"),
   "utf8"
 );
 const buildShSrc = fs.readFileSync(
-  path.join(rootDir, "apps/gemini-cooperation-menubar/build.sh"),
+  path.join(rootDir, "apps/chouchoupaw-menubar/build.sh"),
   "utf8"
 );
 const entitlementsSrc = fs.readFileSync(
-  path.join(rootDir, "apps/gemini-cooperation-menubar/entitlements.plist"),
+  path.join(rootDir, "apps/chouchoupaw-menubar/entitlements.plist"),
   "utf8"
 );
 

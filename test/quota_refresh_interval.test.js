@@ -411,7 +411,7 @@ const SAMPLE_PROVIDERS = [
 
 // 5. Swift native passive Muse reader guard: MUST be strictly read-only (never call syncMuseAppQuota / openMuseSettingsViaMenuBar)
 {
-  const swiftSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/gemini_quota.swift"), "utf8");
+  const swiftSrc = fs.readFileSync(path.join(repoRoot, "apps/chouchoupaw-menubar/gemini_quota.swift"), "utf8");
   const startIdx = swiftSrc.indexOf("func maybePassiveReadMuseQuota()");
   assert.ok(startIdx > 0, "maybePassiveReadMuseQuota must exist");
   const nextMark = swiftSrc.indexOf("// MARK: - WorkBuddy", startIdx);
@@ -486,8 +486,8 @@ const SAMPLE_PROVIDERS = [
   assert.equal(resetDayDone, "已重置", "Reset date with 100% remaining must show 已重置");
 
   // Startup boot auto-refresh hooks exist in Swift & settings
-  const menubarSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/menubar.swift"), "utf8");
-  const webDelSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/web_delegates.swift"), "utf8");
+  const menubarSrc = fs.readFileSync(path.join(repoRoot, "apps/chouchoupaw-menubar/menubar.swift"), "utf8");
+  const webDelSrc = fs.readFileSync(path.join(repoRoot, "apps/chouchoupaw-menubar/web_delegates.swift"), "utf8");
   assert.ok(menubarSrc.includes("for bootDelay in [5.0, 32.0]"), "menubar.swift schedules early boot passive Gemini quota read");
   assert.ok(webDelSrc.includes('notifyWebPanelWake(reason: "startup")'), "web_delegates.swift notifies web panel on startup load finish");
   assert.ok(SETTINGS_SCRIPT.includes("maybeAutoSyncGeminiAppIfStale"), "web_client_settings.js auto-syncs stale Gemini App quota on boot/wake");
@@ -565,10 +565,11 @@ const SAMPLE_PROVIDERS = [
     "已重置",
     "Date-only resetLabel on reset day with 100% remaining must show 已重置",
   );
-  // Future reset date (Jan 6) -> countdown
-  assert.ok(
-    h.window.__gcProvCountdownText(jan06Iso, "周限额重置时间：1月6日", "后重置", { usedPercent: 10 }).endsWith("后重置"),
-    "Rolled-over future reset date must show countdown",
+  // Future reset date (Jan 6 from Dec 30) -> calendar-day countdown with explicit date
+  assert.equal(
+    h.window.__gcProvCountdownText(jan06Iso, "周限额重置时间：1月6日", "后重置", { usedPercent: 10 }),
+    "7天后重置（1月6日）",
+    "Rolled-over future reset date must show calendar-day countdown with date",
   );
 
   // Next day (Dec 31) still carrying Dec 30 date and <100% remaining -> "未重置"

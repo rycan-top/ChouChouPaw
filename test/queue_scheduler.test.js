@@ -12,7 +12,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-sched-stage2-"));
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "data.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "data.db");
 process.env.GC_DISABLE_AUTO_DELIVER = "1";
 process.env.GC_DISABLE_QUEUE_SCHEDULER = "1";
 
@@ -32,7 +32,10 @@ const {
   SCHEDULE_WARNING_CONFIRM_LABEL,
   SCHEDULE_WARNING_TEXT,
   createQueueScheduler,
+  defaultCheckSessionBusy,
   evaluateScheduledItemAt,
+  resetLiveSessionBusySnapshot,
+  updateLiveSessionBusySnapshot,
 } = await import("../src/cooperation/queue_scheduler.js");
 const { getCooperationToken, handleCooperationRequest } = await import("../src/cooperation/web.js");
 const { renderCooperationHtml } = await import("../src/cooperation/web_html.js");
@@ -312,8 +315,213 @@ try {
     assert.equal(f3Ok.status, 200);
   }
 
+  // 12. Unschedule action converts scheduled task back to normal pending queue item
+  {
+    const unschedTarget = new Date(Date.now() + 3600_000).toISOString();
+    const created = await reqJson("POST", "/api/cooperation/queue", {
+      content: "需要取消定时的任务",
+      scheduled_at: unschedTarget,
+      session_key: "sess_unsched_test",
+    });
+    assert.equal(created.status, 200);
+    const qId = created.data.item.id;
+    const unRes = await reqJson("POST", `/api/cooperation/queue/${encodeURIComponent(qId)}/schedule-action`, {
+      action: "unschedule",
+    });
+    assert.equal(unRes.status, 200);
+    assert.equal(unRes.data.ok, true);
+    const afterUn = getQueueItemById(qId);
+    assert.equal(afterUn.status, "pending");
+    assert.equal(afterUn.scheduled_at, "");
+    assert.equal(afterUn.schedule_status, "");
+    assert.equal(afterUn.content, "需要取消定时的任务");
+  }
+
+  // 13. Same-session scheduled conflict protection: defer when busy or just dispatched, never block other sessions
+  {
+    const {
+      resetLiveSessionBusySnapshot,
+      updateLiveSessionBusySnapshot,
+    } = await import("../src/cooperation/queue_scheduler.js");
+    resetLiveSessionBusySnapshot();
+
+    const conflictBase = baseNow + 20 * 3600 * 1000;
+    const t01 = addQueueItem({
+      content: "19:01 同会话任务",
+      session_key: "sess_conflict_a",
+      scheduled_at: new Date(conflictBase).toISOString(),
+      schedule_status: "scheduled",
+    });
+    const t02 = addQueueItem({
+      content: "19:02 同会话任务",
+      session_key: "sess_conflict_a",
+      scheduled_at: new Date(conflictBase + 60_000).toISOString(),
+      schedule_status: "scheduled",
+    });
+    const tOther = addQueueItem({
+      content: "19:02 另一会话任务",
+      session_key: "sess_conflict_b",
+      scheduled_at: new Date(conflictBase + 60_000).toISOString(),
+      schedule_status: "scheduled",
+    });
+
+    fakeNow = conflictBase + 65_000;
+    const dispatchedIds = [];
+    const conflictSched = createQueueScheduler({
+      nowFn: () => fakeNow,
+      sleepFn: async () => {},
+      isEnabledFn: () => true,
+      dispatchFn: async (item) => {
+        dispatchedIds.push(item.id);
+        return { ok: true };
+      },
+      notifyFn: () => ({ ok: true }),
+      serialGapMs: 0,
+    });
+
+    // Tick 1: t01 dispatches, t02 (same session) is deferred, tOther (different session) still dispatches!
+    const tick1 = await conflictSched.runTick();
+    assert.deepEqual(dispatchedIds, [t01.id, tOther.id]);
+    assert.equal(tick1.deferred, 1);
+    const t02After1 = getQueueItemById(t02.id);
+    assert.equal(t02After1.status, "pending");
+    assert.equal(t02After1.schedule_status, "due");
+    assert.ok(t02After1.failure_reason.includes("顺延"));
+
+    // Tick 2: session A still actively generating -> t02 stays deferred without failing
+    updateLiveSessionBusySnapshot({
+      busy: true,
+      active_session_key: "sess_conflict_a",
+      sessions: [{ session_key: "sess_conflict_a", busy: true, awaiting_approval: false }],
+    }, fakeNow);
+    fakeNow += 15_000;
+    const tick2 = await conflictSched.runTick();
+    assert.equal(tick2.dispatched, 0);
+    assert.equal(tick2.deferred, 1);
+    assert.equal(getQueueItemById(t02.id).schedule_status, "due");
+
+    // Tick 3: session A transitions to idle -> t02 dispatches and clears defer reason
+    const trans = updateLiveSessionBusySnapshot({
+      busy: false,
+      active_session_key: "sess_conflict_a",
+      sessions: [{ session_key: "sess_conflict_a", busy: false, awaiting_approval: false }],
+    }, fakeNow);
+    assert.equal(trans.becameIdle, true);
+    const tick3 = await conflictSched.runTick();
+    assert.equal(tick3.dispatched, 1);
+    assert.deepEqual(dispatchedIds, [t01.id, tOther.id, t02.id]);
+    const t02Final = getQueueItemById(t02.id);
+    assert.equal(t02Final.status, "sent");
+    assert.equal(t02Final.failure_reason, "");
+    resetLiveSessionBusySnapshot();
+  }
+
   // Pure evaluator sanity
   assert.equal(evaluateScheduledItemAt({ scheduled_at: new Date(failTime + 60_000).toISOString(), status: "pending", schedule_status: "scheduled" }, failTime).action, "wait");
+
+  // 11. Composer non-empty guard: scheduled task defers while Gemini composer has unsent draft, then dispatches once cleared
+  {
+    const t0 = failTime + 60_000;
+    const draftItem = addQueueItem({
+      content: "composer draft guard task",
+      session_key: "sess_draft_guard",
+      session_title: "Draft Guard",
+      scheduled_at: new Date(t0 - 1_000).toISOString(),
+      schedule_status: "scheduled",
+    });
+    updateLiveSessionBusySnapshot({
+      busy: false,
+      composer_has_text: true,
+      active_session_key: "sess_draft_guard",
+      sessions: [{ session_key: "sess_draft_guard", busy: false, awaiting_approval: false, composer_has_text: true }],
+    }, t0);
+    const busyRes = defaultCheckSessionBusy(draftItem, t0);
+    assert.equal(busyRes.busy, true, "Must defer when target session composer_has_text is true");
+    assert.ok(busyRes.reason.includes("输入框"), "Defer reason should mention composer input");
+
+    const cleared = updateLiveSessionBusySnapshot({
+      busy: false,
+      composer_has_text: false,
+      active_session_key: "sess_draft_guard",
+      sessions: [{ session_key: "sess_draft_guard", busy: false, awaiting_approval: false, composer_has_text: false }],
+    }, t0 + 1_000);
+    assert.equal(cleared.becameIdle, true, "Clearing composer_has_text must trigger becameIdle");
+    const readyRes = defaultCheckSessionBusy(draftItem, t0 + 1_000);
+    assert.equal(readyRes.busy, false, "Should be ready to dispatch once composer_has_text is false");
+    resetLiveSessionBusySnapshot();
+  }
+
+  // 12. Unified single-box date+time input & custom calendar/HMS popover (no native <input type="date">)
+  assert.ok(html.includes('id="queueScheduleText"'), "Queue bar must have unified datetime text input");
+  assert.ok(html.includes('id="queueSchedulePopover"'), "Queue bar must have custom calendar/HMS popover");
+  assert.ok(html.includes('id="rescheduleText"'), "Reschedule dialog must have unified datetime text input");
+  assert.ok(html.includes('id="reschedulePopover"'), "Reschedule dialog must have custom calendar/HMS popover");
+  assert.ok(!html.includes('id="queueScheduleDate"'), "Queue bar must not use native date input");
+  assert.ok(!html.includes('id="rescheduleDate"'), "Reschedule dialog must not use native date input");
+  assert.ok(!html.includes('id="btnReschedQuick1h"'), "Reschedule dialog must not have default 1h preset button");
+  assert.ok(!html.includes('id="btnReschedQuickTom8"'), "Reschedule dialog must not have default tomorrow 8:00 preset button");
+
+  // 13. Requeue clears scheduled_at / schedule_status so sent scheduled items return to pending queue
+  {
+    const sentSched = addQueueItem({
+      content: "requeue sent scheduled item",
+      session_key: "sess_requeue_sched",
+      session_title: "Requeue Sched",
+      scheduled_at: new Date(failTime - 5_000).toISOString(),
+      schedule_status: "sent",
+    });
+    updateQueueItem(sentSched.id, { status: "sent" });
+    const patchRes = await reqJson("PATCH", `/api/cooperation/queue/${encodeURIComponent(sentSched.id)}`, {
+      status: "pending",
+      is_paused: false,
+      scheduled_at: "",
+      schedule_status: "",
+      failure_reason: "",
+      updated_by: "User",
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.data.item.status, "pending");
+    assert.equal(patchRes.data.item.scheduled_at, "");
+    assert.equal(patchRes.data.item.schedule_status, "");
+  }
+
+  // 14. Normal pending queue item can be converted to scheduled via PATCH or schedule-action reschedule
+  {
+    const normalItem = addQueueItem({
+      content: "normal pending item to convert to scheduled",
+      session_key: "sess_normal_to_sched",
+      session_title: "Normal To Sched",
+    });
+    assert.equal(normalItem.scheduled_at || "", "");
+    const targetIso = new Date(Date.now() + 120_000).toISOString();
+    const patchToSched = await reqJson("PATCH", `/api/cooperation/queue/${encodeURIComponent(normalItem.id)}`, {
+      scheduled_at: targetIso,
+      updated_by: "User",
+    });
+    assert.equal(patchToSched.status, 200);
+    assert.equal(patchToSched.data.item.status, "pending");
+    assert.equal(patchToSched.data.item.schedule_status, "scheduled");
+    assert.equal(patchToSched.data.item.scheduled_at, targetIso);
+    assert.equal(Boolean(patchToSched.data.item.is_paused), false);
+
+    // Unschedule back to normal, then convert via schedule-action reschedule
+    const unschedRes = await reqJson("POST", `/api/cooperation/queue/${encodeURIComponent(normalItem.id)}/schedule-action`, {
+      action: "unschedule",
+    });
+    assert.equal(unschedRes.status, 200);
+    assert.equal(unschedRes.data.item.scheduled_at, "");
+    assert.equal(unschedRes.data.item.schedule_status, "");
+
+    const targetIso2 = new Date(Date.now() + 180_000).toISOString();
+    const actionRes = await reqJson("POST", `/api/cooperation/queue/${encodeURIComponent(normalItem.id)}/schedule-action`, {
+      action: "reschedule",
+      scheduled_at: targetIso2,
+    });
+    assert.equal(actionRes.status, 200);
+    assert.equal(actionRes.data.item.status, "pending");
+    assert.equal(actionRes.data.item.schedule_status, "scheduled");
+    assert.equal(actionRes.data.item.scheduled_at, targetIso2);
+  }
 
   console.log("queue_scheduler.test.js: all Stage 2 assertions passed!");
 } finally {

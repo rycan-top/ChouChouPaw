@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 
 export function isGeminiAppInstalled() {
-  if (process.env.GEMINI_COOPERATION_GEMINI_APP_INSTALLED === "1") return true;
-  if (process.env.GEMINI_COOPERATION_GEMINI_APP_INSTALLED === "0") return false;
+  if (process.env.CHOUCHOUPAW_GEMINI_APP_INSTALLED === "1") return true;
+  if (process.env.CHOUCHOUPAW_GEMINI_APP_INSTALLED === "0") return false;
   try {
     if (process.platform === "darwin") {
       return fs.existsSync("/Applications/Gemini.app")

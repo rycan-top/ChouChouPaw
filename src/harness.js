@@ -2,7 +2,7 @@
 // recency footer for write tools, three-tier edit matching, log distillation
 // and verify-command execution. Pure helpers where possible so they are
 // unit-testable without a running MCP server. Runtime state (if any) belongs
-// under ~/.gemini-cooperation/ — never inside the user's project tree.
+// under ~/.chouchoupaw/ — never inside the user's project tree.
 import { exec } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -488,7 +488,7 @@ function findClosestLineHint(sourceLines, oldLines) {
  *   of context (deduplicated, at most 40 lines), and the last 25 lines,
  *   with omission markers between non-contiguous segments. Displayed lines
  *   are capped so a single huge line cannot blow up the response either.
- * - The full original log is persisted under ~/.gemini-cooperation/logs/
+ * - The full original log is persisted under ~/.chouchoupaw/logs/
  *   and its path is appended to the returned text.
  */
 export const LOG_DISTILL_LINE_THRESHOLD = 80;
@@ -616,9 +616,9 @@ export function distillLog(text, opts = {}) {
 }
 
 export function getDistilledLogsDir() {
-  const custom = (process.env.GEMINI_COOPERATION_LOG_DIR || process.env.MAC_MCP_LOG_DIR || "").trim();
+  const custom = (process.env.CHOUCHOUPAW_LOG_DIR || process.env.MAC_MCP_LOG_DIR || "").trim();
   if (custom) return path.resolve(custom.replace(/^~(?=$|\/)/, homeDir()));
-  return path.join(homeDir(), ".gemini-cooperation", "logs");
+  return path.join(homeDir(), ".chouchoupaw", "logs");
 }
 
 /** Persist the full original log; returns the path, or null on failure. */

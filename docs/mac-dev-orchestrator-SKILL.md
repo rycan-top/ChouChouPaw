@@ -1,6 +1,6 @@
 ---
 name: mac-dev-orchestrator
-description: macOS 本地开发精简编排规范：配合 mac-mcp-server 与 Gemini Cooperation HUD，强制合并工具调用减弹窗、双额度池分工、Antigravity 审批门禁与 HANDOFF.md 交接闭环。
+description: macOS 本地开发精简编排规范：配合 mac-mcp-server 与 ChouChouPaw HUD，强制合并工具调用减弹窗、双额度池分工、Antigravity 审批门禁与 HANDOFF.md 交接闭环。
 ---
 
 # mac-dev-orchestrator

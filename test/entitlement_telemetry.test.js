@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gc-entitlement-telemetry-"));
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "data.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "data.db");
 process.env.GC_PROVIDERS_DIR = path.join(tmpRoot, "providers");
 process.env.GC_GEMINI_HOME = path.join(tmpRoot, "gemini-home");
 process.env.GC_DISABLE_HOST_KEYCHAIN = "1";

@@ -1,9 +1,10 @@
 // Multi-provider quota/account panel: Provider Registry + Account Vault + Quota Adapter.
-// Config (non-secret) lives in ~/.gemini-cooperation/providers.json (user data dir, not repo).
+// Config (non-secret) lives in ~/.chouchoupaw/providers.json (user data dir, not repo).
 // Secrets live in macOS Keychain (service: com.gemini.cooperation.providers) on macOS,
-// with automatic 0600 local file fallback (~/.gemini-cooperation/provider-secrets.json)
+// with automatic 0600 local file fallback (~/.chouchoupaw/provider-secrets.json)
 // on non-macOS or isolated test directories; never returned to UI, never logged.
 import { execFile, execFileSync } from "node:child_process";
+import { createDecipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +39,7 @@ export const PRESET_PROVIDERS = [
 export const AUTH_TYPES = new Set(["api_key", "oauth_cli", "session_ref"]);
 const VALID_ADAPTERS = new Set(["gemini_existing", "balance_api", "opencode_go", "local_auto", "muse_app", "unavailable"]);
 export const UNAVAILABLE_PROVIDER_IDS = new Set([
-  "trae", "trae-intl", "siliconflow", "qwen",
+  "trae-intl", "siliconflow", "qwen",
 ]);
 // No-quota local/BYOK/retired tools: strictly excluded from quota accounts & add-account lists (dispatch/scan only)
 export const NO_QUOTA_TOOL_IDS = new Set([
@@ -254,7 +255,7 @@ export const DUAL_REGION_BRANDS = Object.freeze([
       region: "cn",
       tabLabel: "国内版（积分）",
       badgeLabel: "国内版",
-      baseUrl: "",
+      baseUrl: "https://api.trae.cn",
       homeUrl: "https://www.trae.cn/",
       homeLabel: "trae.cn",
     }),
@@ -583,7 +584,7 @@ export function readZCodeLocalLogQuota({ homeOverride = "" } = {}) {
 }
 
 const KNOWN_REGISTERED_APP_BUNDLES = new Set([
-  "antigravity.app", "gemini.app", "gemini cooperation.app", "claude.app", "chatgpt.app",
+  "antigravity.app", "gemini.app", "chouchoupaw.app", "gemini cooperation.app", "claude.app", "chatgpt.app",
   "codex.app", "cursor.app", "windsurf.app", "trae.app", "kiro.app", "zed.app", "muse.app",
   "deepseek.app", "deepseek harness.app", "kimi.app", "workbuddy ai.app", "workbuddy.app",
   "codebuddy.app", "klaus.app", "qoder.app", "zcode.app", "cherry studio.app", "lm studio.app",
@@ -821,7 +822,7 @@ function resolveAdapterForId(id, rawAdapter) {
   if (
     id === "bailian-plan" || id === "bailian-intl" || id === "anthropic" || id === "claude" || id === "muse-code" ||
     id === "workbuddy" || id === "workbuddy-intl" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
-    id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" ||
+    id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" || id === "trae" ||
     id === "factory-droid" || id === "ollama-cloud" || id === "supergrok" || id === "opencode-zen"
   ) {
     return "local_auto";
@@ -836,14 +837,20 @@ function sanitizeMuseSync(raw) {
   const pct = Number(raw.usedPercent ?? raw.used_pct);
   if (!Number.isFinite(pct)) return null;
   const resetLabel = String(raw.resetLabel || raw.reset_label || "").trim().slice(0, 60);
-  const resetAt = String(raw.resetAt || raw.reset_at || "").trim().slice(0, 40) || (resetLabel ? parseResetLabelToIso(resetLabel) : "");
+  const syncedAt = String(raw.syncedAt || raw.synced_at || new Date().toISOString()).slice(0, 40);
+  const syncedMs = Date.parse(syncedAt);
+  const rawResetAt = String(raw.resetAt || raw.reset_at || "").trim().slice(0, 40);
+  const parsedLabelIso = resetLabel ? parseResetLabelToIso(resetLabel, Number.isFinite(syncedMs) ? syncedMs : Date.now()) : "";
+  // Re-derive synthesized resetAt for date-only labels so persisted legacy midnight-start timestamps self-heal.
+  const isDateOnlyLabel = Boolean(resetLabel && !/\d{1,2}:\d{2}/.test(resetLabel) && parsedLabelIso);
+  const resetAt = isDateOnlyLabel ? parsedLabelIso : (rawResetAt || parsedLabelIso);
   return {
     label: String(raw.label || "周限额").trim().slice(0, 24) || "周限额",
     usedPercent: clampPct(pct),
     resetLabel,
     resetAt,
     source: "muse_app_ax",
-    syncedAt: String(raw.syncedAt || raw.synced_at || new Date().toISOString()).slice(0, 40),
+    syncedAt,
   };
 }
 
@@ -947,7 +954,7 @@ function sanitizeWorkBuddyPanelSync(raw) {
 }
 
 function dataDir() {
-  return process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".gemini-cooperation");
+  return process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".chouchoupaw");
 }
 export function providersConfigPath() { return path.join(dataDir(), "providers.json"); }
 function secretsPath() { return path.join(dataDir(), "provider-secrets.json"); }
@@ -969,20 +976,27 @@ export function vaultBackend() {
 export function parseResetLabelToIso(label, nowMs = Date.now()) {
   const s = String(label || "").trim();
   if (!s) return "";
+  // Date-only ISO "YYYY-MM-DD" means valid through that calendar day -> resets at next local 00:00:00
+  const dateOnly = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (dateOnly) {
+    return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]) + 1, 0, 0, 0, 0).toISOString();
+  }
   const direct = Date.parse(s);
   if (Number.isFinite(direct) && /^\d{4}-\d{2}-\d{2}/.test(s)) return new Date(direct).toISOString();
-  // Match Chinese "12月23日" / "12月23日 08:00"
-  const mZh = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2}):(\d{2}))?/);
+  // Match Chinese "12月23日" / "12月23号" (date-only -> end of that day = next local 00:00) or "12月23日 08:00" (exact)
+  const mZh = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?:\s*(\d{1,2}):(\d{2}))?/);
   if (mZh) {
     const now = new Date(nowMs);
     const month = Number(mZh[1]) - 1;
     const day = Number(mZh[2]);
-    const hour = mZh[3] !== undefined ? Number(mZh[3]) : 0;
-    const minute = mZh[4] !== undefined ? Number(mZh[4]) : 0;
+    const hasTime = mZh[3] !== undefined;
+    const hour = hasTime ? Number(mZh[3]) : 0;
+    const minute = hasTime ? Number(mZh[4]) : 0;
+    const targetDay = hasTime ? day : day + 1;
     let year = now.getFullYear();
-    let candidate = new Date(year, month, day, hour, minute, 0, 0);
+    let candidate = new Date(year, month, targetDay, hour, minute, 0, 0);
     if (candidate.getTime() < nowMs - 24 * 3600 * 1000) {
-      candidate = new Date(year + 1, month, day, hour, minute, 0, 0);
+      candidate = new Date(year + 1, month, targetDay, hour, minute, 0, 0);
     }
     return candidate.toISOString();
   }
@@ -1357,7 +1371,7 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   // Muse personal desktop app: read-only macOS Accessibility sync from Muse.app Settings -> Usage
   { id: "muse", name: "Muse（个人版）", adapter: "muse_app", baseUrl: "" },
   // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
-  { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
+  { id: "trae", name: "Trae", adapter: "local_auto", baseUrl: "https://api.trae.cn" },
   { id: "trae-intl", name: "Trae（国际版）", adapter: "unavailable", baseUrl: "" },
   { id: "siliconflow", name: "SiliconFlow", adapter: "unavailable", baseUrl: "https://api.siliconflow.cn" },
   { id: "siliconflow-intl", name: "SiliconFlow（国际版）", adapter: "balance_api", baseUrl: "https://api.siliconflow.com" },
@@ -1587,6 +1601,21 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ],
     },
     {
+      id: "bailian-plan",
+      name: "阿里云百炼",
+      adapter: "local_auto",
+      baseUrl: "https://coding.dashscope.aliyuncs.com",
+      quotaMode: "百炼 CLI (bl) 自动读套餐与免费额度",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["bl CLI", cliHit("bl")],
+        ["~/.bailian", pathExists(path.join(home, ".bailian")) || pathExists(path.join(home, ".config", "bailian"))],
+        ["~/.bl", pathExists(path.join(home, ".bl")) || pathExists(path.join(home, ".config", "bl"))],
+        ["BAILIAN_PLAN_API_KEY", Boolean(env.BAILIAN_PLAN_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("bailian-plan")) || Boolean(keyMap.get("bailian-api"))],
+      ],
+    },
+    {
       id: "qwen",
       name: "阿里云百炼",
       adapter: "unavailable",
@@ -1675,14 +1704,22 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "trae",
       name: "Trae",
-      adapter: "unavailable",
-      baseUrl: "",
-      quotaMode: "查不到",
+      adapter: "local_auto",
+      baseUrl: "https://api.trae.cn",
+      quotaMode: "本机登录态积分（非官方通道）",
       extra: true,
       checks: isHermetic ? [] : [
         ...(isWin
-          ? [["Trae.exe", pathExists(winAppPath("Trae", "Trae.exe")) || pathExists(path.join(appData, "Trae"))]]
-          : [["Trae.app", pathExists(appPath("Trae.app"))]]),
+          ? [
+              ["Trae CN", pathExists(winAppPath("Trae CN", "Trae CN.exe")) || pathExists(winAppPath("Trae", "Trae.exe"))],
+              ["AppData/Trae CN", pathExists(path.join(appData, "Trae CN", "User", "globalStorage", "storage.json")) || pathExists(path.join(appData, "Trae CN"))],
+            ]
+          : [
+              ["Trae.app", pathExists(appPath("Trae.app")) || pathExists(path.join(home, "Applications", "Trae.app")) || pathExists(appPath("Trae CN.app")) || pathExists(path.join(home, "Applications", "Trae CN.app"))],
+              ["Application Support/Trae CN", pathExists(path.join(home, "Library", "Application Support", "Trae CN", "User", "globalStorage", "storage.json")) || pathExists(path.join(home, "Library", "Application Support", "Trae CN"))],
+            ]),
+        ["traecli CLI", cliHit("traecli")],
+        ["~/.trae/cli", pathExists(path.join(home, ".trae", "cli"))],
         ["~/.trae", pathExists(path.join(home, ".trae"))],
       ],
     },
@@ -1796,6 +1833,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ? detectZCodeLocalMeta({ homeOverride: home, appsDirOverride: appsDir })
       : null;
     const wbLocal = s.id === "workbuddy" && !isHermetic ? readWorkBuddyLocalAuth({ homeOverride: home, envOverride: env }) : null;
+    const traeMeta = s.id === "trae" && !isHermetic ? readTraeCnLocalMeta({ homeOverride: home, envOverride: env, platformOverride: platform }) : null;
     const extraZcodeSources = s.id === "zcode" && zcodeMeta?.installed
       ? zcodeMeta.sources.filter((src) => !sources.includes(src))
       : [];
@@ -1811,10 +1849,11 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       baseUrl: s.baseUrl,
       quotaMode: s.quotaMode,
       extra: Boolean(s.extra),
-      detected: mergedSources.length > 0 || Boolean(zcodeMeta?.installed && s.id === "zcode"),
+      detected: mergedSources.length > 0 || Boolean(zcodeMeta?.installed && s.id === "zcode") || Boolean(traeMeta?.found && s.id === "trae"),
       sources: mergedSources,
       ...(zcodeMeta && zcodeMeta.installed ? { clientMeta: { client: "ZCode", installed: true, loggedIn: zcodeMeta.loggedIn, region: zcodeMeta.region, encrypted: zcodeMeta.encrypted } } : {}),
       ...(wbLocal && (wbLocal.loggedIn || wbLocal.encrypted || wbLocal.token) ? { clientMeta: { client: "WorkBuddy", installed: true, loggedIn: Boolean(wbLocal.loggedIn || wbLocal.token), region: wbLocal.region || "cn", encrypted: Boolean(wbLocal.encrypted), loginMethod: wbLocal.loginMethod || "", accountType: wbLocal.accountType || "" } } : {}),
+      ...(traeMeta && traeMeta.found ? { clientMeta: { client: "Trae CN", installed: true, loggedIn: !traeMeta.expired && !traeMeta.decryptFailed, region: "cn", encrypted: true } } : {}),
     };
   });
 }
@@ -1991,6 +2030,10 @@ function normalizeResetEpochToIso(val) {
     return new Date(ms).toISOString();
   }
   const s = String(val).trim();
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && n > 0) return new Date(n > 1e12 ? n : n * 1000).toISOString();
+  }
   const parsed = Date.parse(s);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : "";
 }
@@ -3601,7 +3644,7 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
     const used = Number.isFinite(usedNum) && usedNum >= 0
       ? usedNum
       : (total !== null ? Math.max(0, total - remaining) : null);
-    const rawExp = item.expiresAt ?? item.expires_at ?? item.expireAt ?? item.expire_at ?? item.expireTime ?? item.expire_time ?? item.endTime ?? item.end_time ?? item.deadline ?? item.validUntil ?? item.valid_until ?? item.expiration ?? "";
+    const rawExp = item.expires ?? item.expiresAt ?? item.expires_at ?? item.expire ?? item.expireAt ?? item.expire_at ?? item.expiredAt ?? item.expired_at ?? item.expireTime ?? item.expire_time ?? item.endTime ?? item.end_time ?? item.deadline ?? item.validUntil ?? item.valid_until ?? item.expiration ?? "";
     const expiresAt = normalizeResetEpochToIso(rawExp) || null;
     const expMs = expiresAt ? Date.parse(expiresAt) : NaN;
     const rawStatus = String(item.status || "").trim().toLowerCase();
@@ -3611,7 +3654,7 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
     const itemStop = parseBailianBoolFlag(item.stopOnExhaust ?? item.stop_on_exhaust ?? item.freeOnly ?? item.free_only ?? item.autoStop);
     if (itemStop === true) itemStopTrue += 1;
     else if (itemStop === false) itemStopFalse += 1;
-    models.push({ model, remaining, total, used, expiresAt, active, expired, exhausted });
+    models.push({ model, remaining, total, used, expiresAt, active, expired, exhausted, autoStop: itemStop });
   }
   if (!models.length) return { empty: true, freeTier: null };
 
@@ -3643,9 +3686,13 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
       earliestExpiresAt = m.expiresAt;
     }
   }
+  const activeAutoStopOff = activeList.filter((m) => m.autoStop === false).length;
+  const autoStopOffModels = activeAutoStopOff > 0 ? activeAutoStopOff : itemStopFalse;
   if (rootStop === null) {
     if (itemStopTrue > 0 && itemStopFalse === 0) rootStop = true;
-    else if (itemStopFalse > 0 && itemStopTrue === 0) rootStop = false;
+    else if (itemStopFalse > 0) rootStop = false;
+  } else if (rootStop === true && itemStopFalse > 0) {
+    rootStop = false;
   }
   return {
     empty: false,
@@ -3658,6 +3705,7 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
       totalGrantTokens,
       earliestExpiresAt,
       stopOnExhaust: rootStop,
+      autoStopOffModels,
       models,
     },
   };
@@ -3735,6 +3783,134 @@ function readBailianLocalAccountLabel({ homeOverride = "", envOverride = null } 
     } catch {}
   }
   return "";
+}
+
+/**
+ * Probe local Bailian official CLI (`bl`) installation, OAuth/console login status,
+ * and subscribed Coding Plan / Token Plan usage windows without returning any secrets.
+ */
+export async function probeBailianCliStatus(hooks = {}) {
+  const installCmd = "npm i -g bailian-cli";
+  const loginCmd = "bl auth login --oauth";
+  const emptyPlans = {
+    codingPlan: { subscribed: false, plan: "", windows: [] },
+    tokenPlan: { subscribed: false, plan: "", windows: [] },
+  };
+  const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
+  if (!blBin) {
+    return {
+      ok: true,
+      installed: false,
+      loggedIn: false,
+      expired: false,
+      installCmd,
+      loginCmd,
+      accountLabel: "",
+      plans: emptyPlans,
+    };
+  }
+  const runBl = typeof hooks?.execBl === "function"
+    ? hooks.execBl
+    : async (args) => execFileAsync(blBin, args, { timeout: 8000, maxBuffer: 512 * 1024 });
+
+  let accountLabel = "";
+  let authLoggedIn = null;
+  let authExpired = false;
+  try {
+    const { stdout: authOut } = await runBl(["auth", "status", "--output", "json"]);
+    const info = parseBailianAuthStatusOutput(authOut);
+    if (info.accountLabel) accountLabel = info.accountLabel;
+    if (info.expired) authExpired = true;
+    if (typeof info.loggedIn === "boolean") authLoggedIn = info.loggedIn;
+  } catch (err) {
+    const msg = String(err?.stderr || err?.message || "");
+    if (/expired|unauthorized|401|403/i.test(msg)) authExpired = true;
+    else if (/not\s+logged\s+in|未登录/i.test(msg)) authLoggedIn = false;
+  }
+  if (!accountLabel) {
+    accountLabel = readBailianLocalAccountLabel({ homeOverride: hooks?.homeOverride });
+  }
+  if (authExpired || authLoggedIn === false) {
+    return {
+      ok: true,
+      installed: true,
+      loggedIn: false,
+      expired: authExpired,
+      installCmd,
+      loginCmd,
+      accountLabel,
+      plans: emptyPlans,
+    };
+  }
+
+  const probePlan = async (subcmd, labelHint) => {
+    try {
+      const { stdout } = await runBl(["usage", subcmd, "--output", "json"]);
+      const parsed = parseBailianUsageOutput(stdout, labelHint);
+      if (parsed && !parsed.empty && Array.isArray(parsed.windows) && parsed.windows.length > 0) {
+        return {
+          subscribed: true,
+          plan: parsed.plan || labelHint,
+          windows: parsed.windows,
+          authExpired: false,
+          notLoggedIn: false,
+        };
+      }
+      return { subscribed: false, plan: "", windows: [], authExpired: false, notLoggedIn: false };
+    } catch (err) {
+      const msg = String(err?.stderr || err?.message || "");
+      return {
+        subscribed: false,
+        plan: "",
+        windows: [],
+        authExpired: /expired|unauthorized|401|403/i.test(msg),
+        notLoggedIn: /not\s+logged\s+in|未登录|login|auth/i.test(msg),
+      };
+    }
+  };
+
+  const [codingRes, tokenRes] = await Promise.all([
+    probePlan("coding-plan", "Coding Plan"),
+    probePlan("token-plan", "Token Plan"),
+  ]);
+  const anySubscribed = codingRes.subscribed || tokenRes.subscribed;
+  if (!anySubscribed && (codingRes.authExpired || tokenRes.authExpired)) {
+    return {
+      ok: true,
+      installed: true,
+      loggedIn: false,
+      expired: true,
+      installCmd,
+      loginCmd,
+      accountLabel,
+      plans: emptyPlans,
+    };
+  }
+  if (!anySubscribed && authLoggedIn !== true && (codingRes.notLoggedIn || tokenRes.notLoggedIn)) {
+    return {
+      ok: true,
+      installed: true,
+      loggedIn: false,
+      expired: false,
+      installCmd,
+      loginCmd,
+      accountLabel,
+      plans: emptyPlans,
+    };
+  }
+  return {
+    ok: true,
+    installed: true,
+    loggedIn: true,
+    expired: false,
+    installCmd,
+    loginCmd,
+    accountLabel,
+    plans: {
+      codingPlan: { subscribed: codingRes.subscribed, plan: codingRes.plan, windows: codingRes.windows },
+      tokenPlan: { subscribed: tokenRes.subscribed, plan: tokenRes.plan, windows: tokenRes.windows },
+    },
+  };
 }
 
 export function readSuperGrokLocalToken({ homeOverride = "", envOverride = null } = {}) {
@@ -4241,6 +4417,10 @@ function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
   const wins = Array.isArray(rec?.windows) ? rec.windows : [];
   const balWin = wins.find((w) => w.kind === "balance");
   const credWin = wins.find((w) => w.kind === "credits_pool");
+  const hasFt = Boolean(rec?.freeTier && Number(rec.freeTier.totalModels) > 0);
+  const isBailianApiKeyOk = provider?.id === "bailian-api"
+    && Boolean(account?.hasKey || getAccountSecret(account?.authRef))
+    && rec?.status === "ok";
   return {
     providerId: provider.id,
     accountId: account.id,
@@ -4256,11 +4436,29 @@ function unifiedRecordToThrottledSnapshot(provider, account, rec, th) {
       kind: w.kind,
     })),
     balance: balWin ? { amount: balWin.remaining, currency: String(balWin.unit || "usd").toUpperCase() } : null,
-    ...(credWin ? { credits: { remaining: credWin.remaining, total: credWin.total, unit: "积分" } } : {}),
-    ...(rec?.freeTier ? { freeTier: rec.freeTier } : {}),
+    ...(credWin ? {
+      credits: {
+        remaining: credWin.remaining,
+        total: credWin.total,
+        unit: "积分",
+        ...(credWin.expiresAt ? { expiresAt: credWin.expiresAt } : {}),
+        ...(credWin.resetAt ? { resetAt: credWin.resetAt } : {}),
+      },
+    } : {}),
+    ...(hasFt ? {
+      freeTier: rec.freeTier,
+      freeTierStatus: rec?.status === "ok" ? "ok" : (rec?.status || "ok"),
+      freeTierUpdatedAt: rec?.updatedAt || null,
+    } : {}),
+    ...(isBailianApiKeyOk ? {
+      keyConnected: true,
+      keyStatus: "connected",
+      keyNote: "Key 连通有效（按量余额官方未开放 API 查询，请去百炼控制台查看）",
+    } : {}),
     source: rec?.source || "local_cache",
     status: rec?.status || "ok",
     errorCode: rec?.errorCode || null,
+    stale: Boolean(rec?.stale),
     updatedAt: rec?.updatedAt || null,
     note: rec?.statusMessage || "",
     throttled: true,
@@ -4290,6 +4488,253 @@ export function getCachedProviderSnapshot(provider, account) {
     throttled: false,
     throttleReason: "",
     cached: true,
+  };
+}
+
+// --- Trae CN Read-Only Credits Adapter (Exception: memory-only tc envelope decrypt, no refreshToken) ---
+// Static salt constants & tc envelope algorithm from MIT-licensed marsma-101/dsh-trae-connect (credentials.js).
+const TRAE_STORAGE_KEY = "iCubeAuthInfo://icube.cloudide";
+const TRAE_CN_USAGE_URL = "https://api.trae.cn/trae/api/v2/pay/web_user_ent_usage";
+const TRAE_SALT_A = Buffer.from([
+  82, 9, 106, 213, 48, 54, 165, 56, 191, 64, 163, 158, 129, 243, 215, 251,
+  124, 227, 57, 130, 155, 47, 255, 135, 52, 142, 67, 68, 196, 222, 233, 203,
+  84, 123, 148, 50, 166, 194, 35, 61, 238, 76, 149, 11, 66, 250, 195, 78,
+  8, 46, 161, 102, 40, 217, 36, 178, 118, 91, 162, 73, 109, 139, 209, 37,
+]);
+const TRAE_SALT_B = Buffer.from([
+  31, 221, 168, 51, 136, 7, 199, 49, 177, 18, 16, 89, 39, 128, 236, 95,
+  96, 81, 127, 169, 25, 181, 74, 13, 45, 229, 122, 159, 147, 201, 156, 239,
+  160, 224, 59, 77, 174, 42, 245, 176, 200, 235, 187, 60, 131, 83, 153, 97,
+  23, 43, 4, 126, 186, 119, 214, 38, 225, 105, 20, 99, 85, 33, 12, 125,
+]);
+
+function traeXorSalt(a, b) {
+  const out = Buffer.alloc(a.length);
+  for (let i = 0; i < a.length; i += 1) out[i] = a[i] ^ b[i];
+  return out;
+}
+
+export function decryptTraeStorageValue(base64Value) {
+  const raw = String(base64Value ?? "").trim();
+  if (!raw) throw new Error("trae: empty storage value");
+  if (raw.startsWith("{")) return raw;
+  const buffer = Buffer.from(raw, "base64");
+  if (buffer.length < 38 + 64) throw new Error("trae: tc envelope too short");
+  const header = buffer.subarray(0, 6);
+  const isTc = header[0] === 0x74 && header[1] === 0x63
+    && header[2] === 0x05 && header[3] === 0x10 && header[4] === 0x00 && header[5] === 0x00;
+  const isPrivate = header[0] === 18 && header[1] === 57 && header[2] === 32
+    && header[3] === 32 && header[4] === 2 && header[5] === 3;
+  if (!isTc && !isPrivate) {
+    throw new Error("trae: unknown encryption header");
+  }
+  const random = buffer.subarray(6, 38);
+  const encrypted = buffer.subarray(38);
+  const salt = traeXorSalt(TRAE_SALT_A, TRAE_SALT_B);
+  const hashOfRandom = createHash("sha512").update(random).digest();
+  const finalHash = createHash("sha512").update(Buffer.concat([hashOfRandom, salt])).digest();
+  const key = finalHash.subarray(0, 16);
+  const iv = finalHash.subarray(16, 32);
+  const decipher = createDecipheriv("aes-128-cbc", key, iv);
+  decipher.setAutoPadding(false);
+  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  const storedHash = decrypted.subarray(0, 64);
+  let body = decrypted.subarray(64);
+  const pad = body[body.length - 1];
+  if (pad >= 1 && pad <= 16 && body.length > pad) {
+    let valid = true;
+    for (let i = body.length - pad; i < body.length; i += 1) {
+      if (body[i] !== pad) { valid = false; break; }
+    }
+    if (valid) body = body.subarray(0, body.length - pad);
+  }
+  const computed = createHash("sha512").update(body).digest();
+  if (!storedHash.equals(computed)) throw new Error("trae: credential hash verification failed");
+  return body.toString("utf8");
+}
+
+function parseTraeExpiryMs(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+  const ms = Date.parse(String(raw).trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function getTraeCnStoragePaths({ homeOverride = "", envOverride = null, platformOverride = "" } = {}) {
+  const platform = platformOverride || process.platform;
+  const env = envOverride || process.env;
+  const h = homeOverride || homeDir({ platform, env });
+  const dirs = ["Trae CN", "TRAE SOLO CN"];
+  if (platform === "win32") {
+    const appData = String(env.APPDATA || path.join(h, "AppData", "Roaming"));
+    return dirs.map((d) => path.join(appData, d, "User", "globalStorage", "storage.json"));
+  }
+  if (platform === "darwin") {
+    return dirs.map((d) => path.join(h, "Library", "Application Support", d, "User", "globalStorage", "storage.json"));
+  }
+  const xdgConfig = String(env.XDG_CONFIG_HOME || path.join(h, ".config"));
+  return dirs.map((d) => path.join(xdgConfig, d, "User", "globalStorage", "storage.json"));
+}
+
+export function readTraeCnLocalAuth({ storagePath = "", homeOverride = "", envOverride = null, platformOverride = "", nowMs = Date.now() } = {}) {
+  const candidates = storagePath
+    ? [storagePath]
+    : getTraeCnStoragePaths({ homeOverride, envOverride, platformOverride });
+  for (const p of candidates) {
+    if (!p || !fs.existsSync(p)) continue;
+    let storage;
+    try {
+      storage = JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch {
+      continue;
+    }
+    const rawVal = storage?.[TRAE_STORAGE_KEY];
+    if (typeof rawVal !== "string" || !rawVal.trim()) continue;
+    let auth;
+    try {
+      const plain = decryptTraeStorageValue(rawVal);
+      auth = JSON.parse(plain);
+    } catch {
+      return { found: true, decryptFailed: true, expired: false, token: "", userId: "", accountLabel: "", region: "cn", path: p };
+    }
+    if (!auth || typeof auth !== "object") {
+      return { found: true, decryptFailed: true, expired: false, token: "", userId: "", accountLabel: "", region: "cn", path: p };
+    }
+    const host = String(auth.host || "").trim();
+    const region = String(auth.userRegion || "").trim().toUpperCase();
+    // International Trae (SG / trae.ai) is intentionally excluded; CN only.
+    if (/trae\.ai/i.test(host) || (region && region !== "CN")) {
+      continue;
+    }
+    const userId = String(auth.userId || auth.account?.userId || auth.account?.uid || "").trim();
+    const accountLabel = String(
+      auth.account?.username || auth.account?.nickname || auth.account?.email || auth.account?.mobile || auth.account?.name || "",
+    ).trim();
+    const expiryMs = parseTraeExpiryMs(auth.expiredAt);
+    const expired = expiryMs !== null && expiryMs <= nowMs;
+    const token = !expired && typeof auth.token === "string" ? auth.token.trim() : "";
+    // Deliberately never reads or returns refreshToken / refreshExpiredAt.
+    return {
+      found: true,
+      decryptFailed: false,
+      expired: expired || !token,
+      token,
+      userId,
+      accountLabel,
+      region: "cn",
+      path: p,
+    };
+  }
+  return { found: false, decryptFailed: false, expired: false, token: "", userId: "", accountLabel: "", region: "cn", path: "" };
+}
+
+export function readTraeCnLocalMeta(opts = {}) {
+  const res = readTraeCnLocalAuth(opts);
+  return {
+    found: res.found,
+    decryptFailed: res.decryptFailed,
+    expired: res.expired,
+    userId: res.userId,
+    accountLabel: res.accountLabel,
+    region: res.region,
+    path: res.path,
+  };
+}
+
+export function parseTraeCnUsage(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const root = (payload.data && typeof payload.data === "object" && (
+    payload.data.total_balance !== undefined
+    || payload.data.total_quota !== undefined
+    || Array.isArray(payload.data.credit_category_summaries)
+  ))
+    ? payload.data
+    : ((payload.result && typeof payload.result === "object" && (
+      payload.result.total_balance !== undefined
+      || payload.result.total_quota !== undefined
+      || Array.isArray(payload.result.credit_category_summaries)
+    ))
+      ? payload.result
+      : payload);
+
+  const remRaw = Number(root.total_balance);
+  const totRaw = Number(root.total_quota);
+  if (!Number.isFinite(remRaw) && !Number.isFinite(totRaw)) return null;
+
+  const round2 = (v) => Math.round(v * 100) / 100;
+  const remaining = Number.isFinite(remRaw) ? Math.max(0, round2(remRaw)) : 0;
+  const total = Number.isFinite(totRaw) && totRaw > 0 ? round2(totRaw) : null;
+  const usedPercent = total && total > 0
+    ? clampPct(((total - remaining) / total) * 100)
+    : null;
+
+  const categories = Array.isArray(root.credit_category_summaries) ? root.credit_category_summaries : [];
+  let minExpireMs = null;
+  let earliestExpiringFromCat = 0;
+  const packages = [];
+
+  for (const cat of categories) {
+    if (!cat || typeof cat !== "object") continue;
+    const catRem = Number(cat.remaining_credits);
+    const catTot = Number(cat.quota_credits);
+    const rawExp = Number(cat.earliest_expire_time_ms);
+    const expMs = Number.isFinite(rawExp) && rawExp > 0 ? (rawExp < 1e12 ? rawExp * 1000 : rawExp) : null;
+    const expCredits = Number(cat.earliest_expiring_credits);
+    if (expMs !== null) {
+      if (minExpireMs === null || expMs < minExpireMs) {
+        minExpireMs = expMs;
+        earliestExpiringFromCat = Number.isFinite(expCredits) && expCredits > 0 ? expCredits : 0;
+      } else if (expMs === minExpireMs && Number.isFinite(expCredits) && expCredits > 0) {
+        earliestExpiringFromCat += expCredits;
+      }
+    }
+    if (Number.isFinite(catRem) && catRem > 0) {
+      const catName = String(cat.category_name || cat.name || cat.category || "积分包").trim();
+      packages.push({
+        name: catName,
+        remaining: round2(catRem),
+        ...(Number.isFinite(catTot) && catTot > 0 ? { total: round2(catTot) } : {}),
+        ...(expMs !== null ? { expiresAt: new Date(expMs).toISOString() } : {}),
+      });
+    }
+  }
+
+  const earliestExpireAt = minExpireMs !== null ? new Date(minExpireMs).toISOString() : null;
+  const topExpiringSoon = Number(root.expiring_soon_credits);
+  const expiringSoonCredits = Number.isFinite(topExpiringSoon) && topExpiringSoon > 0
+    ? round2(topExpiringSoon)
+    : (earliestExpiringFromCat > 0 ? round2(earliestExpiringFromCat) : 0);
+
+  const credits = {
+    remaining,
+    ...(total !== null ? { total } : {}),
+    unit: "积分",
+    ...(earliestExpireAt ? { expiresAt: earliestExpireAt } : {}),
+    ...(expiringSoonCredits > 0 ? { expiringSoonCredits } : {}),
+    ...(packages.length ? { packages } : {}),
+  };
+
+  const windows = total !== null
+    ? [{
+        label: "套餐积分",
+        kind: "credits_pool",
+        usedPercent,
+        remaining,
+        total,
+        unit: "credits",
+        resetAt: earliestExpireAt || "",
+        expiresAt: earliestExpireAt || "",
+      }]
+    : [];
+
+  return {
+    plan: root.is_credits_billing ? "积分版" : "国内版",
+    credits,
+    windows,
+    packages,
+    earliestExpireAt,
+    expiringSoonCredits,
   };
 }
 
@@ -4620,7 +5065,11 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         }
 
         if (!sawAuthExpired && !sawNotLoggedIn) {
-          for (const ftArgs of [["benefit", "free-tier", "--output", "json"], ["usage", "free", "--output", "json"]]) {
+          for (const ftArgs of [
+            ["benefit", "free-tier", "--all", "--output", "json"],
+            ["benefit", "free-tier", "--output", "json"],
+            ["usage", "free", "--output", "json"],
+          ]) {
             try {
               const { stdout } = await runBl(ftArgs);
               const parsedFt = parseBailianFreeTierOutput(stdout);
@@ -4628,9 +5077,13 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
                 freeTier = parsedFt.freeTier;
                 freeTierStatus = "ok";
                 freeTierUpdatedAt = base.updatedAt;
-                freeTierNote = freeTier.stopOnExhaust === true
-                  ? "免费额度（独立池 · 用完即停不走按量扣费 · 非官方 CLI 通道）"
-                  : "免费额度（独立池 · 不与按量 API 混算 · 非官方 CLI 通道）";
+                freeTierNote = freeTier.autoStopOffModels > 0
+                  ? `免费额度（独立池 · ${freeTier.autoStopOffModels} 个模型未开启用完即停，可能转按量扣费 · 非官方 CLI 通道）`
+                  : (freeTier.stopOnExhaust === false
+                    ? "免费额度（独立池 · 未开启用完即停，可能转按量扣费 · 非官方 CLI 通道）"
+                    : (freeTier.stopOnExhaust === true
+                      ? "免费额度（独立池 · 用完即停不走按量扣费 · 非官方 CLI 通道）"
+                      : "免费额度（独立池 · 不与按量 API 混算 · 非官方 CLI 通道）"));
                 break;
               }
               if (parsedFt && parsedFt.empty) {
@@ -4709,6 +5162,87 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       note: combinedNote,
     };
     return freeTier && freeTierStatus === "ok" ? finalize(snap) : snap;
+  }
+  if (pid === "trae") {
+    const auth = hooks?.traeAuth || readTraeCnLocalAuth({
+      storagePath: hooks?.traeStoragePath || "",
+      homeOverride: hooks?.homeOverride || "",
+      envOverride: hooks?.envOverride || null,
+      platformOverride: hooks?.platformOverride || "",
+    });
+    if (!auth?.found) {
+      return {
+        ...base,
+        source: "unofficial",
+        status: "not_logged_in",
+        note: "未检测到本机 Trae 国内版登录态，请先在 Trae 登录后刷新。",
+      };
+    }
+    if (auth.decryptFailed || auth.expired || !auth.token) {
+      return {
+        ...base,
+        source: "unofficial",
+        error: "HTTP 401",
+        errorCode: "auth_expired",
+        note: auth.decryptFailed
+          ? "Trae 登录态解密失败，去Trae重新登录后自动恢复。"
+          : "登录已过期，去Trae重新登录后自动恢复。",
+      };
+    }
+    try {
+      const res = await fetchImpl(TRAE_CN_USAGE_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Cloud-IDE-JWT ${auth.token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ...base,
+          source: "unofficial",
+          error: `HTTP ${res.status}`,
+          errorCode: "auth_expired",
+          note: "登录已过期，去Trae重新登录后自动恢复。",
+        };
+      }
+      if (res.status === 429) {
+        return { ...base, source: "unofficial", error: "HTTP 429", note: "Trae 积分查询触发限流，已自动退避。" };
+      }
+      if (!res.ok) {
+        return { ...base, source: "unofficial", error: `HTTP ${res.status}`, note: `Trae 积分查询失败 HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const bizCode = Number(data?.code);
+      if (bizCode === 1001 || bizCode === 401 || bizCode === 403) {
+        return {
+          ...base,
+          source: "unofficial",
+          error: "HTTP 401",
+          errorCode: "auth_expired",
+          note: "登录已过期，去Trae重新登录后自动恢复。",
+        };
+      }
+      const parsed = parseTraeCnUsage(data);
+      if (!parsed) {
+        return { ...base, source: "unofficial", error: "输出格式变化", note: "Trae 积分接口未返回预期字段" };
+      }
+      return finalize({
+        ...base,
+        ...(auth.accountLabel ? { accountLabel: auth.accountLabel } : {}),
+        plan: base.plan || parsed.plan,
+        windows: parsed.windows,
+        credits: parsed.credits,
+        ...(parsed.packages?.length ? { packages: parsed.packages } : {}),
+        source: "unofficial",
+        note: "Trae 国内版积分（非官方通道，令牌仅内存使用）",
+      });
+    } catch (e) {
+      return { ...base, source: "unofficial", error: String(e?.message || e).slice(0, 80) };
+    }
   }
   if (pid === "opencode-zen") {
     const auth = hooks?.zenAuth || readOpenCodeZenLocalAuth();

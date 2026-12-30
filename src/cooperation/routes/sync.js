@@ -624,7 +624,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
       if (pathname === "/api/cooperation/sync/notify-ide" && req.method === "POST") {
         const body = await readJsonBody(req);
         const payload = {
-          source: "gemini-cooperation",
+          source: "chouchoupaw",
           event: body.event || "handoff_updated",
           workspace: body.workspace || "",
           summary: String(body.summary || "").slice(0, 4000),

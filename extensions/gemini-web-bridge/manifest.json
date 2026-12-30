@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Cooperation",
-  "short_name": "Gemini Coop",
+  "name": "ChouChouPaw",
+  "short_name": "ChouChouPaw",
   "version": "1.1.15",
-  "description": "Gemini Cooperation 浏览器扩展：仅连接 gemini.google.com 与本机面板，支持网页版直发消息/图片、同步会话、自动查资料与额度同步。",
+  "description": "ChouChouPaw 浏览器扩展：仅连接 gemini.google.com 与本机面板，支持网页版直发消息/图片、同步会话、自动查资料与额度同步。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -11,7 +11,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Gemini Cooperation",
+    "default_title": "ChouChouPaw",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

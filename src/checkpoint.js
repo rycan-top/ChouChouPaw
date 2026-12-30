@@ -1,5 +1,5 @@
 // Workspace checkpoints (Harness Phase 4): a code snapshot + HANDOFF.md
-// snapshot bound as one node under ~/.gemini-cooperation/checkpoints/.
+// snapshot bound as one node under ~/.chouchoupaw/checkpoints/.
 // Unlike Turn Checkpoints (per-edit file snapshots in the DB), a workspace
 // checkpoint captures the whole tracked/untracked tree so "rollback and
 // start a new session" can restore code AND handoff context together.
@@ -24,9 +24,9 @@ const MAX_CHECKPOINT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_CHECKPOINT_TOTAL_BYTES = 128 * 1024 * 1024;
 
 export function getCheckpointDir() {
-  const custom = (process.env.GEMINI_COOPERATION_CHECKPOINT_DIR || "").trim();
+  const custom = (process.env.CHOUCHOUPAW_CHECKPOINT_DIR || "").trim();
   if (custom) return path.resolve(custom.replace(/^~(?=$|\/)/, homeDir()));
-  return path.join(homeDir(), ".gemini-cooperation", "checkpoints");
+  return path.join(homeDir(), ".chouchoupaw", "checkpoints");
 }
 
 function makeCheckpointId() {

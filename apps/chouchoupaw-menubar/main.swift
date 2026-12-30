@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var retryLoadTimer: Timer?
 
     // Background reply-completion monitor state
-    let monitorQueue = DispatchQueue(label: "local.macmcp.gemini-cooperation.monitor", qos: .utility)
+    let monitorQueue = DispatchQueue(label: "local.macmcp.chouchoupaw.monitor", qos: .utility)
     var monitorTimer: Timer?
     var quotaPassiveTimer: Timer?
     var isPollingBusy = false

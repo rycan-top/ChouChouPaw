@@ -54,6 +54,8 @@ export function getPrimaryBinaryDirs(
         path.join(home, ".opencode", "bin"),
         path.join(home, ".npm-global", "bin"),
         path.join(home, ".bun", "bin"),
+        path.join(home, ".trae", "cli", "bin"),
+        path.join(home, ".trae", "bin"),
       ]
     : [
         path.join(home, ".local", "bin"),
@@ -63,6 +65,11 @@ export function getPrimaryBinaryDirs(
         path.join(home, ".volta", "bin"),
         path.join(home, ".cargo", "bin"),
         path.join(home, ".grok", "bin"),
+        path.join(home, ".trae", "cli", "bin"),
+        path.join(home, ".trae", "bin"),
+        path.join(home, ".qoder", "bin"),
+        path.join(home, ".codebuddy", "bin"),
+        path.join(home, ".kimi", "bin"),
         path.join(home, "bin"),
         ...(platform === "darwin"
           ? [path.join(home, "Library", "pnpm")]
@@ -167,4 +174,107 @@ export function findDesktopBundle(
     }
   }
   return null;
+}
+
+const SYSTEM_OS_BIN_DIRS = new Set([
+  "/bin",
+  "/sbin",
+  "/usr/bin",
+  "/usr/sbin",
+  "/System/Cryptexes/App/usr/bin",
+  "/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin",
+  "/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin",
+]);
+
+function normalizeExeName(rawName, platform = process.platform) {
+  const s = String(rawName || "").trim();
+  if (!s) return "";
+  if (platform === "win32") return s.replace(/\.(cmd|exe|bat|ps1)$/i, "").toLowerCase();
+  return s;
+}
+
+/**
+ * Scan common CLI installation directories (PATH, ~/.local/bin, Homebrew,
+ * npm global, nvm, vendor bin dirs) and home config directory traces.
+ * Skips core OS system dirs (/bin, /usr/bin, /sbin, /usr/sbin) to avoid noise.
+ */
+export function scanLocalCliExecutables({
+  home = homeDir(),
+  platform = process.platform,
+  envPath,
+  systemDirs = null,
+  env = process.env,
+} = {}) {
+  const resolvedEnvPath = envPath !== undefined ? envPath : (env?.PATH || env?.Path || "");
+  const primary = getPrimaryBinaryDirs(home, { envPath: resolvedEnvPath, systemDirs, platform, env });
+  const primarySet = new Set(primary);
+  const fallback = platform === "win32" ? [] : getNvmFallbackDirs(home, primarySet);
+  const accessMode = platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK;
+  const isWin = platform === "win32";
+
+  const seenNames = new Set();
+  const executables = [];
+
+  const scanDir = (dir, source) => {
+    if (!dir) return;
+    if (!isWin && SYSTEM_OS_BIN_DIRS.has(dir)) return;
+    if (isWin && /\\windows\\system32\b/i.test(dir)) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const rawName = ent.name;
+      if (!rawName || rawName.startsWith(".")) continue;
+      if (isWin && !/\.(cmd|exe|bat)$/i.test(rawName)) continue;
+      if (!isWin && /\.(cmd|exe|bat|dll|dylib|so|txt|md|json|log|bak|tmp)$/i.test(rawName)) continue;
+      const key = normalizeExeName(rawName, platform);
+      if (!key || seenNames.has(key)) continue;
+      const full = path.join(dir, rawName);
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        fs.accessSync(full, accessMode);
+      } catch {
+        continue;
+      }
+      let real = full;
+      try {
+        real = fs.realpathSync(full);
+      } catch {}
+      seenNames.add(key);
+      executables.push({
+        name: key,
+        rawName,
+        binary: full,
+        realpath: real,
+        source,
+      });
+    }
+  };
+
+  for (const dir of primary) scanDir(dir, "path");
+  for (const dir of fallback) scanDir(dir, "nvm_fallback");
+
+  // Collect dot-directory config traces in $HOME and ~/.config/* (names only, never reads contents)
+  const configDirs = new Set();
+  try {
+    for (const ent of fs.readdirSync(home, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name.startsWith(".") && ent.name.length > 1) {
+        configDirs.add(ent.name.slice(1).toLowerCase());
+      }
+    }
+  } catch {}
+  try {
+    const xdg = path.join(home, ".config");
+    for (const ent of fs.readdirSync(xdg, { withFileTypes: true })) {
+      if (ent.isDirectory() && ent.name && !ent.name.startsWith(".")) {
+        configDirs.add(ent.name.toLowerCase());
+      }
+    }
+  } catch {}
+
+  return { executables, configDirs };
 }

@@ -153,7 +153,7 @@ export const PROVIDER_CHANNEL_META = Object.freeze({
   supergrok: { name: "SuperGrok", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Grok" },
   xai: { name: "xAI API", source: "official", defaultEnabled: true, toggleable: false, toolName: "xAI Console" },
   "opencode-zen": { name: "OpenCode Zen", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "OpenCode" },
-  trae: { name: "Trae", source: "unavailable", defaultEnabled: false, toggleable: false, toolName: "Trae" },
+  trae: { name: "Trae", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Trae" },
   "trae-intl": { name: "Trae（国际版）", source: "unavailable", defaultEnabled: false, toggleable: false, toolName: "Trae" },
   muse: { name: "Muse（个人版）", source: "panel_sync", defaultEnabled: true, toggleable: false, toolName: "Muse.app" },
   siliconflow: { name: "SiliconFlow", source: "unavailable", defaultEnabled: true, toggleable: false, toolName: "SiliconFlow" },
@@ -175,10 +175,11 @@ export function redactSensitiveText(input) {
   let s = String(input ?? "");
   if (!s) return "";
   s = s.replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]");
+  s = s.replace(/Cloud-IDE-JWT\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Cloud-IDE-JWT [REDACTED]");
   s = s.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]");
   s = s.replace(/\b(sk-(?:proj-|ant-|cp-|or-v1-)?[A-Za-z0-9_-]{8,})\b/g, "[REDACTED_KEY]");
   s = s.replace(/\b(ghp|gho|ghu|ghs|ghr|xai|ak|pat)[_-][A-Za-z0-9_-]{8,}\b/gi, "[REDACTED_TOKEN]");
-  s = s.replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret|token)\s*[:=]\s*["']?)(?!Bearer\s+\[REDACTED\])([^\s"',}]{6,})/gi, "$1[REDACTED]");
+  s = s.replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret|token)\s*[:=]\s*["']?)(?!(?:Bearer|Cloud-IDE-JWT)\s+\[REDACTED\])([^\s"',}]{6,})/gi, "$1[REDACTED]");
   return s;
 }
 
@@ -357,8 +358,7 @@ export function normalizeFreeTier(raw) {
 
 export function resolveAccountDisplayLabel(rawLabel, { hasKey = false, providerId = "" } = {}) {
   const s = String(rawLabel || "").trim();
-  if (s && s !== "主账号") return s;
-  if (providerId === "workbuddy" || providerId === "workbuddy-intl") return "微信已登录";
+  if (s && s !== "主账号" && s !== "微信已登录") return s;
   if (providerId === "bailian-plan" || providerId === "bailian-intl") return hasKey ? "套餐 Key 账号" : "百炼 CLI 账号";
   if (providerId === "bailian-api") return hasKey ? "百炼按量 Key 账号" : "百炼 CLI 账号";
   return hasKey ? "API Key 账号" : "本机已登录";
@@ -529,12 +529,12 @@ export function applyErrorTransition(prevRecord, errorCode, {
 }
 
 function defaultCachePath() {
-  const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".gemini-cooperation");
+  const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".chouchoupaw");
   return path.join(dir, "quota-records-cache.json");
 }
 
 function defaultSwitchesFilePath() {
-  const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".gemini-cooperation");
+  const dir = process.env.GC_PROVIDERS_DIR || path.join(homeDir(), ".chouchoupaw");
   return path.join(dir, "quota-channel-switches.json");
 }
 
@@ -880,7 +880,7 @@ export function createQuotaEngine({
             const res = await effectiveFetch(url, {
               method,
               headers: {
-                "User-Agent": "GeminiCooperation/1.5",
+                "User-Agent": "ChouChouPaw/1.5",
                 Accept: "application/json",
                 ...headers,
               },

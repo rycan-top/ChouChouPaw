@@ -103,7 +103,7 @@ import { renderCooperationHtml } from "../src/cooperation/web_html.js";
     recentPrompts: ["检查为什么报错 TypeError", "继续完善胶囊编辑"],
     git: {
       hasGit: true,
-      workspaceName: "gemini-cooperation",
+      workspaceName: "chouchoupaw",
       branch: "main",
       statusLines: ["M src/cooperation/web_client_send.js"],
       commits: ["abc1234 feat: baseline"],
@@ -168,7 +168,7 @@ import { renderCooperationHtml } from "../src/cooperation/web_html.js";
 
 // 5. HTTP API integration: /api/cooperation/sessions/handoff with fresh / stale / missing summaries
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-handoff-stage1-"));
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "data.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "data.db");
 process.env.MAC_MCP_CONTROL_STATE_PATH = path.join(tmpDir, "control-state.json");
 
 const { organizeConversation, addPromptHistory } = await import("../src/cooperation/db.js");
@@ -245,7 +245,7 @@ try {
 
   // 6. Rendered UI contract & removal of auto long-session reminder
   const html = renderCooperationHtml("test-tok");
-  assert.ok(html.includes('id="btnQueueHandoff"'), "unified handoff button must exist");
+  assert.ok(!html.includes('id="btnQueueHandoff"'), "handoff button should not be shown in queue target bar");
   assert.ok(html.includes('id="handoffPickerDialog"'), "unified handoff picker dialog must exist");
   assert.ok(!html.includes('id="longSessionBanner"'), "auto long-session banner must be removed");
   assert.ok(!html.includes('id="chkLongSessionRemindEnabled"'), "auto long-session setting must be removed");
@@ -259,7 +259,7 @@ try {
   const sendSrc = fs.readFileSync(path.join(process.cwd(), "src/cooperation/web_client_send.js"), "utf8");
   assert.ok(sendSrc.includes("bypassIdleGate: true"), "manual live summarize must pass bypassIdleGate: true");
   assert.ok(!sendSrc.includes('if (data.freshness === "fresh") {'), "inspectAndAttachHandoffSource must not bypass user choice on fresh summary");
-  const swiftBridge = fs.readFileSync(path.join(process.cwd(), "apps/gemini-cooperation-menubar/bridge.swift"), "utf8");
+  const swiftBridge = fs.readFileSync(path.join(process.cwd(), "apps/chouchoupaw-menubar/bridge.swift"), "utf8");
   assert.ok(swiftBridge.includes('body["bypassIdleGate"]'), "Swift bridge must honor bypassIdleGate for manual handoff");
 
   // Validate inline script syntax compiles cleanly

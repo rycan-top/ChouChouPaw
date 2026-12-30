@@ -1,8 +1,8 @@
 # macOS 正式发布、签名公证与 Sparkle 2 自动更新指南
 
 本仓库已内置完整的 macOS 独立分发流水线：
-- **Hardened Runtime 权限配置**：`apps/gemini-cooperation-menubar/entitlements.plist`、`entitlements-node.plist`
-- **一键签名 / 公证 / 装订 / Sparkle 2 集成构建脚本**：`apps/gemini-cooperation-menubar/build.sh`
+- **Hardened Runtime 权限配置**：`apps/chouchoupaw-menubar/entitlements.plist`、`entitlements-node.plist`
+- **一键签名 / 公证 / 装订 / Sparkle 2 集成构建脚本**：`apps/chouchoupaw-menubar/build.sh`
 - **Sparkle 2 更新源生成脚本**：`scripts/generate-appcast.mjs`
 - **GitHub Actions 自动发布流水线**：`.github/workflows/release.yml`
 
@@ -36,7 +36,7 @@ xcrun notarytool store-credentials "gemini-coop-notary" \
   --team-id "YOUR_TEAM_ID" \
   --password "xxxx-xxxx-xxxx-xxxx"
 
-# 执行签名、公证、装订并生成 dist/Gemini-Cooperation-1.5.0-arm64.dmg 与 SHA256SUMS.txt
+# 执行签名、公证、装订并生成 dist/ChouChouPaw-1.5.0-arm64.dmg 与 SHA256SUMS.txt
 COOPERATION_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID1234)" \
 NOTARY_PROFILE="gemini-coop-notary" \
 npm run build:notarize
@@ -117,5 +117,5 @@ git push origin v1.5.19
 也可以手动在本地生成 `appcast.xml`：
 
 ```bash
-npm run release:appcast -- --version 1.5.0 --dmg dist/Gemini-Cooperation-1.5.0-arm64.dmg --output dist/appcast.xml --checksums dist/SHA256SUMS.txt
+npm run release:appcast -- --version 1.5.0 --dmg dist/ChouChouPaw-1.5.0-arm64.dmg --output dist/appcast.xml --checksums dist/SHA256SUMS.txt
 ```

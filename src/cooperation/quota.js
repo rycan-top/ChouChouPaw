@@ -130,7 +130,7 @@ function resolveFleetCliPath() {
 function resolveFleetSecretsPath() {
   const envPath = String(process.env.FLEET_SECRETS_PATH || "").trim();
   if (envPath) return envPath;
-  return path.join(homeDir(), ".gemini-cooperation", "secrets.env");
+  return path.join(homeDir(), ".chouchoupaw", "secrets.env");
 }
 
 function readFleetSecretsRawMap() {
@@ -370,6 +370,8 @@ export function updateFleetQuotaConfig({
   low_quota_pool_thresholds_pct,
   low_quota_balance_thresholds,
   low_quota_pool_window_modes,
+  low_quota_pool_threshold_units,
+  low_quota_pool_abs_thresholds,
   low_quota_cooldown_minutes,
   low_quota_hysteresis_pct,
 } = {}) {
@@ -443,6 +445,8 @@ export function updateFleetQuotaConfig({
     low_quota_pool_thresholds_pct !== undefined ||
     low_quota_balance_thresholds !== undefined ||
     low_quota_pool_window_modes !== undefined ||
+    low_quota_pool_threshold_units !== undefined ||
+    low_quota_pool_abs_thresholds !== undefined ||
     low_quota_cooldown_minutes !== undefined ||
     low_quota_hysteresis_pct !== undefined
   ) {
@@ -482,6 +486,20 @@ export function updateFleetQuotaConfig({
         ...normalizeQuotaAlertConfig({ pool_window_modes: low_quota_pool_window_modes }).pool_window_modes,
       };
     }
+    let nextPoolThresholdUnits = { ...(prev.pool_threshold_units || {}) };
+    if (low_quota_pool_threshold_units && typeof low_quota_pool_threshold_units === "object" && !Array.isArray(low_quota_pool_threshold_units)) {
+      nextPoolThresholdUnits = {
+        ...nextPoolThresholdUnits,
+        ...normalizeQuotaAlertConfig({ pool_threshold_units: low_quota_pool_threshold_units }).pool_threshold_units,
+      };
+    }
+    let nextPoolAbsThresholds = { ...(prev.pool_abs_thresholds || {}) };
+    if (low_quota_pool_abs_thresholds && typeof low_quota_pool_abs_thresholds === "object" && !Array.isArray(low_quota_pool_abs_thresholds)) {
+      nextPoolAbsThresholds = {
+        ...nextPoolAbsThresholds,
+        ...normalizeQuotaAlertConfig({ pool_abs_thresholds: low_quota_pool_abs_thresholds }).pool_abs_thresholds,
+      };
+    }
     let nextSelectedPools = low_quota_selected_pools !== undefined ? low_quota_selected_pools : prev.selected_pools;
     const disabledSet = new Set(
       Array.isArray(low_quota_disabled_pools) ? low_quota_disabled_pools : (prev.disabled_pools || []),
@@ -509,6 +527,8 @@ export function updateFleetQuotaConfig({
       pool_thresholds_pct: nextPoolThresholds,
       balance_thresholds: nextBalanceThresholds,
       pool_window_modes: nextPoolWindowModes,
+      pool_threshold_units: nextPoolThresholdUnits,
+      pool_abs_thresholds: nextPoolAbsThresholds,
       selected_pools: nextSelectedPools,
       disabled_pools: Array.from(disabledSet),
       window_mode: low_quota_window_mode !== undefined ? low_quota_window_mode : prev.window_mode,

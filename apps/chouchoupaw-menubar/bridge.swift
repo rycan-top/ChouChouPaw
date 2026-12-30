@@ -437,7 +437,7 @@ extension AppDelegate {
                             }
                             self.launchAtLoginMenuItem?.state = self.isLaunchAtLoginEnabled() ? .on : .off
                         } catch {
-                            errMsg = "请先将 Gemini Cooperation.app 放入 /Applications 目录后再开启开机自启（\(error.localizedDescription)）"
+                            errMsg = "请先将 ChouChouPaw.app 放入 /Applications 目录后再开启开机自启（\(error.localizedDescription)）"
                         }
                     } else {
                         errMsg = "当前 macOS 版本不支持系统开机自启注册"
@@ -903,7 +903,7 @@ extension AppDelegate {
         let pb = NSPasteboard.general
         let savedClipboard = snapshotPasteboard(pb)
 
-        // Check Accessibility permission for Gemini Cooperation.app itself
+        // Check Accessibility permission for ChouChouPaw.app itself
         let trusted = AXIsProcessTrusted()
         logPaste("reqId=\(reqId) trusted=\(trusted) autoSend=\(autoSend) imgCount=\(decodedImages.count) textLen=\(text.count) targetKey=\(targetSessionKey) convId=\(targetConvId) newChat=\(createNewChat)")
         if !trusted {
@@ -918,7 +918,7 @@ extension AppDelegate {
                 "pasted": false,
                 "auto_sent": false,
                 "needs_accessibility": true,
-                "hint": "已复制到剪贴板。请在「系统设置 → 隐私与安全性 → 辅助功能」中重新勾选 Gemini Cooperation 后重试。",
+                "hint": "已复制到剪贴板。请在「系统设置 → 隐私与安全性 → 辅助功能」中重新勾选 ChouChouPaw 后重试。",
             ])
             return
         }
@@ -982,7 +982,7 @@ extension AppDelegate {
                     guard let self else { return }
                     let curFrontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
                     // Only restore focus if Gemini.app is still in front; if the user switched to another app
-                    // mid-send, never yank Gemini Cooperation or another window over their active workspace.
+                    // mid-send, never yank ChouChouPaw or another window over their active workspace.
                     guard curFrontId.isEmpty || curFrontId == "com.google.GeminiMacOS" else { return }
                     if cooperationWasKey {
                         guard let p = self.panel, p.isVisible else { return }
@@ -2121,7 +2121,7 @@ extension AppDelegate {
             let mods = event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate])
             guard mods == .maskCommand else { return Unmanaged.passUnretained(event) }
 
-            // Pasting back into Gemini Cooperation itself is already handled natively by readClipboardRich
+            // Pasting back into ChouChouPaw itself is already handled natively by readClipboardRich
             if NSApp.isActive {
                 return Unmanaged.passUnretained(event)
             }

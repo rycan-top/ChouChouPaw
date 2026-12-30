@@ -7,6 +7,7 @@ import {
   sanitizeConfig,
   fetchQuota,
   getQuotaHistory,
+  parseResetLabelToIso,
 } from "../src/cooperation/providers.js";
 import { defaultQuotaEngine } from "../src/cooperation/quota_model.js";
 import {
@@ -48,6 +49,64 @@ try {
   assert.equal(museSnapSynced.source, "muse_app_ax");
   assert.equal(museSnapSynced.windows[0].usedPercent, 40);
   assert.equal(museSnapSynced.windows[0].resetLabel, "周限额重置时间：12月30日");
+
+  // Date-only Muse reset label ("周限额重置时间：1月6日") means valid through Jan 6 -> resets at Jan 7 00:00 local (6d23h from Dec 31 00:26, not 5d23h)
+  const dec31EarlyMs = new Date(2026, 11, 31, 0, 26, 0, 0).getTime();
+  const expectedJan7Iso = new Date(2027, 0, 7, 0, 0, 0, 0).toISOString();
+  assert.equal(
+    parseResetLabelToIso("周限额重置时间：1月6日", dec31EarlyMs),
+    expectedJan7Iso,
+    "Date-only Chinese reset label must resolve to end-of-day (next local 00:00) across year rollover",
+  );
+  // Explicit HH:MM keeps exact date & time without +1 day shift
+  assert.equal(
+    parseResetLabelToIso("12月18日 12:00", new Date(2026, 11, 15, 9, 0, 0, 0).getTime()),
+    new Date(2026, 11, 18, 12, 0, 0, 0).toISOString(),
+    "Explicit HH:MM Chinese reset label must keep exact day and time",
+  );
+  // Legacy persisted museSync with stale start-of-day resetAt must self-heal from date-only resetLabel
+  const staleJan6StartIso = new Date(2027, 0, 6, 0, 0, 0, 0).toISOString();
+  const museSnapHealed = await fetchQuota(
+    { id: "muse", name: "Muse（个人版）", adapter: "muse_app" },
+    {
+      id: "muse-main",
+      label: "主账号",
+      plan: "免费版",
+      museSync: {
+        usedPercent: 0,
+        resetLabel: "周限额重置时间：1月6日",
+        resetAt: staleJan6StartIso,
+        syncedAt: new Date(dec31EarlyMs).toISOString(),
+      },
+    },
+  );
+  assert.equal(
+    museSnapHealed.windows[0].resetAt,
+    expectedJan7Iso,
+    "sanitizeMuseSync must self-heal stale start-of-day resetAt for date-only resetLabel",
+  );
+  // Frontend provCountdownText for date-only Muse label must render calendar day countdown "6天后重置（1月6日）" (no fabricated hours)
+  assert.ok(
+    PROVIDERS_CLIENT.includes("provExtractDateOnlyCalendar"),
+    "web_client_providers.js must extract exact calendar day for date-only reset labels",
+  );
+  {
+    const fnMatch = PROVIDERS_CLIENT.match(
+      /function provParseIsoOrDateMs[\s\S]*?window\.__gcProvCountdownText = provCountdownText;/,
+    );
+    assert.ok(fnMatch, "provCountdownText helpers must be extractable from web_client_providers.js");
+    const RealDate = Date;
+    const fixedNow = new RealDate(2026, 11, 31, 0, 37, 0, 0).getTime();
+    class MockDate extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+      static now() { return fixedNow; }
+    }
+    const provHistCache = {};
+    const windowObj = {};
+    new Function("Date", "provHistCache", "window", fnMatch[0])(MockDate, provHistCache, windowObj);
+    const cd = windowObj.__gcProvCountdownText(expectedJan7Iso, "周限额重置时间：1月6日", "后重置", { usedPercent: 0 });
+    assert.equal(cd, "6天后重置（1月6日）");
+  }
 
   const museSnapEmpty = await fetchQuota(
     { id: "muse", name: "Muse（个人版）", adapter: "muse_app" },

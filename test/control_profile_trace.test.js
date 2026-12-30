@@ -180,7 +180,7 @@ try {
   const httpTracePath = path.join(tmpDir, "http-trace.jsonl");
   const httpEnv = {
     ...process.env,
-    GEMINI_COOPERATION_ENV_FILE: path.join(tmpDir, "isolated.env"),
+    CHOUCHOUPAW_ENV_FILE: path.join(tmpDir, "isolated.env"),
     MAC_MCP_CONTROL_STATE_PATH: ctrlPath,
     MAC_MCP_TRACE_TRANSPORT: "1",
     MAC_MCP_TRACE_PATH: httpTracePath,

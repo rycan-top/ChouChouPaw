@@ -32,7 +32,7 @@ const prevControlPath = process.env.MAC_MCP_CONTROL_STATE_PATH;
 const prevWsPath = process.env.MAC_MCP_WORKSPACE_STATE_PATH;
 const prevBudgetPath = process.env.MAC_MCP_BUDGET_STATE_PATH;
 const prevAuditPath = process.env.MAC_MCP_AUDIT_LOG;
-const prevDbPath = process.env.GEMINI_COOPERATION_DB_PATH;
+const prevDbPath = process.env.CHOUCHOUPAW_DB_PATH;
 const prevTierEnv = process.env.MAC_MCP_BUDGET_TIER;
 
 const controlFile = path.join(tmpDir, "control-state.json");
@@ -47,7 +47,7 @@ process.env.MAC_MCP_CONTROL_STATE_PATH = controlFile;
 process.env.MAC_MCP_WORKSPACE_STATE_PATH = wsStateFile;
 process.env.MAC_MCP_BUDGET_STATE_PATH = budgetFile;
 process.env.MAC_MCP_AUDIT_LOG = auditFile;
-process.env.GEMINI_COOPERATION_DB_PATH = dbFile;
+process.env.CHOUCHOUPAW_DB_PATH = dbFile;
 delete process.env.MAC_MCP_BUDGET_TIER;
 
 const { createMacMcpServer } = await import("../src/server.js");
@@ -90,7 +90,7 @@ try {
     const server = createMacMcpServer("all");
     const reg = server._registeredTools;
 
-    // Relative path read_file resolves from activeWorkspace (no ENOENT on ~/.gemini-cooperation)
+    // Relative path read_file resolves from activeWorkspace (no ENOENT on ~/.chouchoupaw)
     const r1 = await reg.read_file.handler({ path: relFile, start_line: 1, end_line: 40 }, {});
     assert.ok(!r1.isError, `relative read_file should succeed, got: ${r1.content[0].text}`);
     assert.ok(r1.content[0].text.includes("1: export const line_1"));
@@ -531,8 +531,8 @@ try {
   else process.env.MAC_MCP_BUDGET_STATE_PATH = prevBudgetPath;
   if (prevAuditPath === undefined) delete process.env.MAC_MCP_AUDIT_LOG;
   else process.env.MAC_MCP_AUDIT_LOG = prevAuditPath;
-  if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
-  else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
+  if (prevDbPath === undefined) delete process.env.CHOUCHOUPAW_DB_PATH;
+  else process.env.CHOUCHOUPAW_DB_PATH = prevDbPath;
   if (prevTierEnv === undefined) delete process.env.MAC_MCP_BUDGET_TIER;
   else process.env.MAC_MCP_BUDGET_TIER = prevTierEnv;
   try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}

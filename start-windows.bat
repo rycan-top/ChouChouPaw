@@ -2,9 +2,9 @@
 setlocal EnableExtensions
 chcp 65001 >nul
 cd /d "%~dp0"
-title Gemini Cooperation (Windows)
+title ChouChouPaw (Windows)
 
-rem Gemini Cooperation - Windows one-click launcher.
+rem ChouChouPaw - Windows one-click launcher.
 rem Prefers start-windows.ps1 (standalone Edge/Chrome App Window + auto MCP mode);
 rem falls back to direct Node.js launch if PowerShell is unavailable.
 
@@ -18,17 +18,17 @@ if not errorlevel 1 (
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [gemini-cooperation] Node.js not found.
+  echo [chouchoupaw] Node.js not found.
   echo Install Node.js 22 LTS via: winget install OpenJS.NodeJS.LTS
   pause
   exit /b 1
 )
 
 if not exist "node_modules" (
-  echo [gemini-cooperation] Installing dependencies ^(first run^)...
+  echo [chouchoupaw] Installing dependencies ^(first run^)...
   call npm install --omit=dev --no-fund --no-audit
   if errorlevel 1 (
-    echo [gemini-cooperation] npm install failed.
+    echo [chouchoupaw] npm install failed.
     pause
     exit /b 1
   )
@@ -37,7 +37,7 @@ if not exist "node_modules" (
 set "GC_PORT=3848"
 if not "%~1"=="" set "GC_PORT=%~1"
 set "GC_URL=http://127.0.0.1:%GC_PORT%/cooperation"
-echo [gemini-cooperation] Starting cooperation-only mode at %GC_URL% (Ctrl+C to stop)
+echo [chouchoupaw] Starting cooperation-only mode at %GC_URL% (Ctrl+C to stop)
 node src\index.js --cooperation-only --port %GC_PORT%
 set "GC_EXIT=%ERRORLEVEL%"
 if not "%GC_EXIT%"=="0" pause

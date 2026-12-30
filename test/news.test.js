@@ -5,16 +5,23 @@ import os from "node:os";
 import path from "node:path";
 import {
   listIntelFeed,
+  listIntelItemsNeedingSummary,
   markIntelDayRead,
+  updateFreebieVerification,
   updateIntelItemState,
   upsertIntelItems,
 } from "../src/cooperation/db.js";
 import {
+  buildManualFreebieItem,
+  buildPriceHistoryMeta,
+  checkFreebiesLiveness,
   evaluateFreebieCandidate,
   extractExpiresAt,
   extractGateText,
   extractQuotaText,
   fetchFreebiesSection,
+  formatReadableQuota,
+  scoreFreebieForProfile,
 } from "../src/cooperation/freebies.js";
 import {
   buildSafeAskPrompt,
@@ -45,7 +52,7 @@ import { getCooperationToken, handleCooperationRequest } from "../src/cooperatio
 
 const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mac-mcp-news-test-"));
 process.env.MAC_MCP_NEWS_CACHE_PATH = path.join(tmpDir, "news-cache.json");
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation-news-test.db");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpDir, "cooperation-news-test.db");
 process.env.MAC_MCP_DISABLE_AUTO_TRANSLATE = "1";
 clearNewsCacheForTest();
 resetSummarizerStateForTest();
@@ -716,6 +723,10 @@ Adds /changelog command.
     assert.ok(newsHudSrc.includes('{ key: "freebies", label: "羊毛精选" }'), "羊毛精选 must be enabled by default in CORE_TABS");
     assert.ok(newsHudSrc.includes("fmtExpiryCountdown"), "HUD news.js must render freebie expiry countdown");
     assert.ok(newsHudSrc.includes("news-freebie-risk"), "HUD news.js must render freebie risk note");
+    assert.ok(newsHudSrc.includes("FREEBIE_MODE_VIEWS"), "HUD news.js must expose window/evergreen/identity/channel views");
+    assert.ok(newsHudSrc.includes("btnCheckFreebieLiveness"), "HUD news.js must expose link liveness checker");
+    assert.ok(newsHudSrc.includes("formFreebieManual"), "HUD news.js must expose manual freebie entry form");
+    assert.ok(newsHudSrc.includes("formFreebieConfig"), "HUD news.js must expose freebie rules & profile config form");
   }
 
   // Freebies (羊毛精选) filtering, metadata extraction, fault isolation & expiry auto-hide tests
@@ -798,15 +809,50 @@ Adds /changelog command.
     assert.equal(sec.status.freebie_lowendtalk.ok, true);
     assert.equal(sec.status.freebie_openrouter.ok, true);
     assert.equal(sec.status.freebie_linuxdo.ok, false);
-    assert.equal(sec.data.items.length, 2);
-    assert.equal(sec.data.items[0].quality_tier, "official"); // official sorted first
+    const windowFetched = sec.data.items.filter((x) => x.deal_mode === "window");
+    const evergreenFetched = sec.data.items.filter((x) => x.deal_mode === "evergreen");
+    const identityFetched = sec.data.items.filter((x) => x.deal_mode === "identity");
+    assert.equal(windowFetched.length, 2);
+    assert.ok(evergreenFetched.length >= 8, "evergreen catalog must populate");
+    assert.ok(identityFetched.length >= 7, "identity programs catalog must populate");
+    assert.equal(windowFetched[0].quality_tier, "official"); // official sorted first
 
-    // SQLite auto-hide expired freebies & sub_group filtering
+    // Readable quota translation, price history meta, personalized scoring, manual entry
+    assert.ok(formatReadableQuota("100万 Token").includes("次对话"));
+    assert.ok(formatReadableQuota("$100 credits").includes("¥720"));
+    assert.ok(formatReadableQuota("500 积分").includes("次生成"));
+    const priceMeta = buildPriceHistoryMeta("某耳机史低特价", "https://item.jd.com/123.html", "life_deals");
+    assert.equal(priceMeta.is_historical_low, true);
+    assert.ok(priceMeta.price_history_url.includes("manmanbuy.com"));
+
+    const studentScore = scoreFreebieForProfile(
+      { title: "上海高校学生免费云额度", sub_group: "vps_cloud", quality_tier: "official" },
+      { city: "上海", identities: ["student"], owned_assets: [] },
+    );
+    const ownedScore = scoreFreebieForProfile(
+      { title: "普通 VPS 促销", sub_group: "vps_cloud", quality_tier: "unverified" },
+      { city: "北京", identities: ["individual"], owned_assets: ["free_vps"] },
+    );
+    assert.ok(studentScore > ownedScore, "personalized profile score should boost matched city/identity and downrank owned_assets");
+
+    const manualBuilt = buildManualFreebieItem({
+      title: "群友实测：某活动送 500 积分",
+      url: "https://example.com/manual-freebie",
+      quota_text: "500 积分",
+      gate_text: "免绑卡",
+    }, nowMs);
+    assert.equal(manualBuilt.ok, true);
+    assert.ok(manualBuilt.item.quota_text.includes("次生成"));
+
+    // SQLite auto-hide expired freebies, deal_mode/channel filtering, hot-mix, liveness & auto-translation
     upsertIntelItems([
       ...sec.data.items,
+      manualBuilt.item,
       {
         tab_group: "freebies",
         sub_group: "vps_cloud",
+        channel: "ai_cloud",
+        deal_mode: "window",
         source_label: "Expired Test",
         canonical_url: "https://example.com/already-expired-freebie",
         url: "https://example.com/already-expired-freebie",
@@ -819,15 +865,48 @@ Adds /changelog command.
         quality_tier: "unverified",
       },
     ]);
-    const freebiesFeed = listIntelFeed({ tab: "freebies" });
+    const freebiesFeed = listIntelFeed({ tab: "freebies", dealMode: "window" });
     const allFreebieTitles = freebiesFeed.days.flatMap((d) => d.items.map((x) => x.title));
     assert.ok(allFreebieTitles.some((t) => t.includes("Demo Free Model")), "active official freebie must appear");
     assert.ok(allFreebieTitles.some((t) => t.includes("Free VPS 2C 4G")), "active community freebie must appear");
+    assert.ok(allFreebieTitles.some((t) => t.includes("群友实测")), "manual freebie must appear");
     assert.ok(!allFreebieTitles.includes("已过期 VPS 活动"), "expired freebie must be auto-hidden");
-    assert.equal(freebiesFeed.tab_counts.freebies.total, 2, "expired freebie must not be counted in tab_counts");
 
-    const apiOnlyFeed = listIntelFeed({ tab: "freebies", subGroup: "api_quota" });
-    assert.equal(apiOnlyFeed.total_items, 1);
+    const evergreenFeed = listIntelFeed({ tab: "freebies", dealMode: "evergreen" });
+    assert.ok(evergreenFeed.total_items >= 8, "evergreen list must be queryable separately");
+    const identityFeed = listIntelFeed({ tab: "freebies", dealMode: "identity" });
+    assert.ok(identityFeed.total_items >= 7, "identity list must be queryable separately");
+
+    const hotMixed = listIntelFeed({ tab: "hot", mixFreebiesInHot: true });
+    assert.ok(
+      hotMixed.days.flatMap((d) => d.items).some((x) => x.tab_group === "freebies"),
+      "mixFreebiesInHot should include active window freebies in hot feed",
+    );
+
+    // Freebies English items should be eligible for free auto-translation
+    const needingSum = listIntelItemsNeedingSummary({ tabs: ["freebies"], limit: 20 });
+    assert.ok(needingSum.some((x) => x.title.includes("Free VPS 2C 4G")), "freebies must be included in auto-translation queue");
+
+    // Link liveness: 3 consecutive failures -> auto-hide
+    const vpsItem = freebiesFeed.days.flatMap((d) => d.items).find((x) => x.title.includes("Free VPS 2C 4G"));
+    assert.ok(vpsItem);
+    const verRes = updateFreebieVerification(vpsItem.id, { qualityTier: "verified" });
+    assert.equal(verRes.ok, true);
+    assert.equal(verRes.item.quality_tier, "verified");
+
+    const deadFetch = async (u) => ({
+      ok: !String(u).includes("lowendtalk.com/discussion/999999"),
+      status: String(u).includes("lowendtalk.com/discussion/999999") ? 404 : 200,
+    });
+    await checkFreebiesLiveness({ limit: 30, fetchFn: deadFetch });
+    await checkFreebiesLiveness({ limit: 30, fetchFn: deadFetch });
+    const liveness3 = await checkFreebiesLiveness({ limit: 30, fetchFn: deadFetch });
+    assert.ok(liveness3.auto_hidden >= 1, "3 consecutive liveness failures must auto-hide dead link");
+    const afterDeadFeed = listIntelFeed({ tab: "freebies", dealMode: "window" });
+    assert.ok(
+      !afterDeadFeed.days.flatMap((d) => d.items).some((x) => x.id === vpsItem.id),
+      "auto-hidden dead freebie must no longer appear in feed",
+    );
   }
 
   // Backend stale-while-revalidate guard: non-force tab switch with existing DB items must NOT block on slow external fetches

@@ -739,7 +739,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
 
         let verify = null;
         const coding = taskText ? isCodingTask(taskText) : false;
-        if (settings.auto_enabled && settings.auto_verify_gate && coding && ws) {
+        if (settings.auto_enabled && coding && ws) {
           const plan = await findWorkspaceDoc(ws, "PLAN.md");
           const folder = listFolders().find((f) => f.workspace_path && path.resolve(f.workspace_path) === path.resolve(ws));
           let byProject = {};

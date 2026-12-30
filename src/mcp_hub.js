@@ -24,14 +24,14 @@ const MAX_EXTERNAL_OUTPUT_CHARS_BY_TIER = {
 };
 
 const SENSITIVE_ENV_RE =
-  /^(?:GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|MOONSHOT_API_KEY|AWS_SECRET.*|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|MAC_MCP_TOKEN|MAC_MCP_OAUTH.*|GEMINI_COOPERATION_TOKEN)$/i;
+  /^(?:GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|MOONSHOT_API_KEY|AWS_SECRET.*|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|MAC_MCP_TOKEN|MAC_MCP_OAUTH.*|CHOUCHOUPAW_TOKEN)$/i;
 const SENSITIVE_HEADER_RE = /^(?:authorization|cookie|set-cookie|x-api-key|x-auth-token|proxy-authorization)$/i;
-const SELF_NEST_RE = /(?:mac-mcp-server|gemini-cooperation\/src\/index\.js)/i;
+const SELF_NEST_RE = /(?:mac-mcp-server|chouchoupaw\/src\/index\.js)/i;
 
 export function getHubConfigPath() {
   return (
-    process.env.GEMINI_COOPERATION_MCP_HUB_CONFIG?.trim() ||
-    path.join(homeDir(), ".gemini-cooperation", "mcp-hub.json")
+    process.env.CHOUCHOUPAW_MCP_HUB_CONFIG?.trim() ||
+    path.join(homeDir(), ".chouchoupaw", "mcp-hub.json")
   );
 }
 
@@ -42,8 +42,8 @@ function buildSafeChildEnv(extraEnv = {}) {
     if (SENSITIVE_ENV_RE.test(k)) continue;
     clean[k] = v;
   }
-  const depth = Number(process.env.GEMINI_COOPERATION_HUB_DEPTH || "0") || 0;
-  clean.GEMINI_COOPERATION_HUB_DEPTH = String(depth + 1);
+  const depth = Number(process.env.CHOUCHOUPAW_HUB_DEPTH || "0") || 0;
+  clean.CHOUCHOUPAW_HUB_DEPTH = String(depth + 1);
   if (extraEnv && typeof extraEnv === "object") {
     for (const [k, v] of Object.entries(extraEnv)) {
       if (typeof v === "string") clean[k] = v;
@@ -54,7 +54,7 @@ function buildSafeChildEnv(extraEnv = {}) {
 
 /**
  * Resolve `${ENV_VAR}` placeholders in HTTP headers so secrets don't need to be
- * stored in plaintext inside `~/.gemini-cooperation/mcp-hub.json`.
+ * stored in plaintext inside `~/.chouchoupaw/mcp-hub.json`.
  */
 function resolveHeaderValues(rawHeaders = {}) {
   const out = {};
@@ -221,7 +221,7 @@ export function listExternalMcpView(overridePath, { ignoredNames = [] } = {}) {
 /**
  * Smart parser & upserter for Cooperation MCP Tab UI:
  * accepts either structured HTTP/SSE form fields OR pasted raw JSON / bare URL,
- * automatically normalizing and merging into `~/.gemini-cooperation/mcp-hub.json`.
+ * automatically normalizing and merging into `~/.chouchoupaw/mcp-hub.json`.
  */
 export async function parseAndUpsertExternalMcpInput(
   { name = "", url = "", command = "", args = "", transport = "streamable_http", headers = null, auth_header = "", raw_json = "" } = {},
@@ -520,7 +520,7 @@ class ExternalMcpHubManager {
     const requestInit = Object.keys(headers).length ? { headers } : undefined;
     const tryConnect = async (TransportCtor, transportKind) => {
       const transport = new TransportCtor(urlObj, requestInit ? { requestInit } : undefined);
-      const client = new Client({ name: "gemini-cooperation-hub", version: "1.0.0" });
+      const client = new Client({ name: "chouchoupaw-hub", version: "1.0.0" });
       try {
         await client.connect(transport);
         return { client, transport, transportKind };
@@ -572,7 +572,7 @@ class ExternalMcpHubManager {
 
       try {
         if (detected.kind === "stdio") {
-          const depth = Number(process.env.GEMINI_COOPERATION_HUB_DEPTH || "0") || 0;
+          const depth = Number(process.env.CHOUCHOUPAW_HUB_DEPTH || "0") || 0;
           if (depth >= 1) {
             throw new Error("Self-nesting guard blocked nested external MCP spawn.");
           }
@@ -589,7 +589,7 @@ class ExternalMcpHubManager {
             cwd: serverDef.cwd ? String(serverDef.cwd) : undefined,
             env: buildSafeChildEnv(serverDef.env),
           });
-          client = new Client({ name: "gemini-cooperation-hub", version: "1.0.0" });
+          client = new Client({ name: "chouchoupaw-hub", version: "1.0.0" });
           await client.connect(transport);
         } else {
           const urlObj = assertSafeExternalUrl(detected.url);
@@ -678,7 +678,7 @@ export const externalMcpHub = new ExternalMcpHubManager();
 export function registerExternalMcpHubTool(server) {
   server.tool(
     "mcp_hub",
-    "Proxy external MCP servers (stdio, Streamable HTTP, and SSE) on demand via ~/.gemini-cooperation/mcp-hub.json with lazy connect, 10m idle reap, circuit breaker, header redaction, and zero outer Schema bloat. Actions: list_servers | scan | search | call | reconnect | upsert_server | remove_server.",
+    "Proxy external MCP servers (stdio, Streamable HTTP, and SSE) on demand via ~/.chouchoupaw/mcp-hub.json with lazy connect, 10m idle reap, circuit breaker, header redaction, and zero outer Schema bloat. Actions: list_servers | scan | search | call | reconnect | upsert_server | remove_server.",
     {
       action: z
         .enum(["list_servers", "scan", "search", "call", "reconnect", "upsert_server", "remove_server"])

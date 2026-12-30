@@ -20,7 +20,7 @@ function getSyncStatePath(overridePath) {
   if (overridePath) return overridePath;
   const envPath = process.env.MAC_MCP_SYNC_STATE_PATH?.trim();
   if (envPath) return envPath;
-  return path.join(homeDir(), ".gemini-cooperation", "client-sync-state.json");
+  return path.join(homeDir(), ".chouchoupaw", "client-sync-state.json");
 }
 
 function readState(overridePath) {

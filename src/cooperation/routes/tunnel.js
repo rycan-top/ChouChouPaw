@@ -1,7 +1,23 @@
 import { ensureLocalMcpServer, getTunnelStatus, probeLocalMcp, switchTunnel } from "../../tunnel.js";
 import { buildNetworkingOptionsView, loadNetworkingPrefs, saveNetworkingPrefs } from "../../networking_options.js";
 import { listAuthorizedOAuthClients, revokeOAuthClient } from "../../oauth.js";
+import { getEmbeddedTailscaleManager } from "../../component_manager.js";
 import { readJsonBody, sendJson } from "./helpers.js";
+
+let _boundBroadcastFn = null;
+function ensureComponentSseBridge(broadcastSse) {
+  if (typeof broadcastSse !== "function" || _boundBroadcastFn === broadcastSse) return;
+  _boundBroadcastFn = broadcastSse;
+  const mgr = getEmbeddedTailscaleManager();
+  mgr.removeAllListeners("status");
+  mgr.on("status", (snap) => {
+    try {
+      broadcastSse("component_updated", snap);
+    } catch {
+      // ignore SSE errors
+    }
+  });
+}
 
 function extractTsSafetyFromStatus(status) {
   const ts = status?.providers?.tailscale || {};
@@ -150,6 +166,14 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
           ctx.broadcastSse?.("tunnel_updated", nextStatus);
         },
       });
+      // Mutual exclusion: switching to another provider stops embedded Tailscale if it was enabled
+      if (mappedProvider && mappedProvider !== "off") {
+        const tsMgr = getEmbeddedTailscaleManager();
+        if (tsMgr.getStatus().enabled) {
+          ensureComponentSseBridge(ctx.broadcastSse);
+          await tsMgr.turnOff().catch(() => {});
+        }
+      }
       if (pendingPrefsPatch) {
         saveNetworkingPrefs(pendingPrefsPatch);
       }
@@ -174,6 +198,127 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
       }
     }
     return true;
+  }
+
+  // --- Embedded Tailscale Helper (on-demand switch-download component) ---
+  if (pathname.startsWith("/api/cooperation/components/tailscale-helper")) {
+    const mgr = getEmbeddedTailscaleManager();
+    ensureComponentSseBridge(ctx.broadcastSse);
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/status" && req.method === "GET") {
+      sendJson(res, 200, { ok: true, component: mgr.getStatus() });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/logs" && req.method === "GET") {
+      const limit = Number(_url?.searchParams?.get("limit") || 80);
+      sendJson(res, 200, { ok: true, lines: mgr.readLogs(limit), log_path: mgr.logPath });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/toggle" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const enabled = Boolean(body?.enabled);
+      const port = Number(body?.port || process.env.MAC_MCP_PORT || 3847);
+      try {
+        if (enabled) {
+          // Ensure local MCP server (:3847) is up and stop any conflicting active tunnel (mutual exclusion)
+          mgr.onBeforeStart = async () => {
+            try {
+              const curTunnel = await getTunnelStatus({ port, probePublic: false });
+              if (curTunnel?.active_provider && curTunnel.active_provider !== "off") {
+                await switchTunnel({ provider: "off", port }).catch(() => {});
+              }
+            } catch {}
+            await ensureLocalMcpServer(port).catch(() => {});
+          };
+          // Kick off turnOn without blocking HTTP response during a 21MB download; return immediate status
+          const waitSync = body?.wait === true;
+          if (waitSync) {
+            const st = await mgr.turnOn({ targetPort: port });
+            sendJson(res, 200, { ok: true, component: st });
+          } else {
+            mgr.turnOn({ targetPort: port }).catch(() => {});
+            // Give a short tick so synchronous state transition (downloading/starting) is reflected
+            await new Promise((r) => setTimeout(r, 30));
+            sendJson(res, 200, { ok: true, component: mgr.getStatus() });
+          }
+        } else {
+          const st = await mgr.turnOff();
+          sendJson(res, 200, { ok: true, component: st });
+        }
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err), component: mgr.getStatus() });
+      }
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/cancel" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const st = mgr.cancelDownload();
+      sendJson(res, 200, { ok: true, component: st });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/retry" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const port = Number(body?.port || process.env.MAC_MCP_PORT || 3847);
+      mgr.turnOn({ targetPort: port }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 30));
+      sendJson(res, 200, { ok: true, component: mgr.getStatus() });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/open-login" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const kind = body?.kind === "funnel" ? "funnel" : "login";
+      const result = await mgr.openActionUrl(kind);
+      sendJson(res, result.ok ? 200 : 400, { ...result, component: mgr.getStatus() });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/switch-account" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const result = await mgr.switchAccount();
+      sendJson(res, 200, { ok: true, component: result });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/remove" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (body?.confirm !== true) {
+        sendJson(res, 400, { ok: false, error: "请确认后再退出登录并删除组件（confirm: true）" });
+        return true;
+      }
+      const st = await mgr.logoutAndRemove();
+      sendJson(res, 200, { ok: true, component: st });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/check-update" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const result = await mgr.checkUpdate();
+      sendJson(res, result.ok ? 200 : 400, { ...result, component: mgr.getStatus() });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/update" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const result = await mgr.applyUpdate();
+      sendJson(res, result.ok ? 200 : 400, { ...result, component: mgr.getStatus() });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/components/tailscale-helper/rollback" && req.method === "POST") {
+      if (!ctx.verifyMutationAuth(req, res)) return true;
+      const result = await mgr.rollback();
+      sendJson(res, result.ok ? 200 : 400, { ...result, component: mgr.getStatus() });
+      return true;
+    }
   }
 
   return false;

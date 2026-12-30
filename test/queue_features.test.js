@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-queue-features-test-"));
-process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
-process.env.GEMINI_COOPERATION_EXPORT_DIR = path.join(tmpRoot, "exports");
-process.env.GEMINI_COOPERATION_SYNC_PATH = path.join(tmpRoot, "sync", "backup.json");
+process.env.CHOUCHOUPAW_DB_PATH = path.join(tmpRoot, "cooperation.db");
+process.env.CHOUCHOUPAW_EXPORT_DIR = path.join(tmpRoot, "exports");
+process.env.CHOUCHOUPAW_SYNC_PATH = path.join(tmpRoot, "sync", "backup.json");
 
 const {
   addQueueItem,
@@ -239,12 +239,12 @@ try {
   assert.ok(client.includes("lastDispatchedSessionKey"), "round-robin prevents one session from starving others");
   assert.ok(client.includes("ambiguous: true"), "native timeout is ambiguous, not blind re-queue");
   assert.ok(!client.includes('refreshLiveGeminiMentions("", false)'), "app load/refresh must not inject @ into Gemini.app");
-  const bridge = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/bridge.swift", import.meta.url), "utf8");
+  const bridge = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/bridge.swift", import.meta.url), "utf8");
   assert.ok(bridge.includes("background_deferred"), "silent mode defers instead of activating Gemini");
   assert.ok(bridge.includes("cooperationWasKey"), "accessory FloatingPanel focus is respected and never stolen by Gemini");
   assert.ok(bridge.includes("sendBtnDelays"), "direct AX polls briefly for background send_button readiness");
   assert.ok(bridge.includes("verifyDelays"), "direct AX polls composer clear before deciding failure");
-  const ax = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_ax.swift", import.meta.url), "utf8");
+  const ax = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/gemini_ax.swift", import.meta.url), "utf8");
   assert.ok(ax.includes("silentBackground: Bool = false"), "switch supports silent background");
   assert.ok(ax.includes("hasIdentityHint"), "waitForWindowMatch never falsely matches previous session when convId is set");
   assert.ok(ax.includes("ax_outline_retry"), "stale cached sidebar handle falls back to live sidebar scan");
@@ -255,7 +255,7 @@ try {
   assert.ok(ax.includes("hasMicButton"), "empty idle composer with mic_button is never misclassified as ax_scan_incomplete");
   assert.ok(ax.includes("imageUploadAborted geminiBusy=true"), "image upload wait aborts promptly if Gemini is generating");
   assert.ok(client.includes("onLateResult"), "late native confirmations still move delivered queue items into 已完成");
-  const pasteSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_paste.swift", import.meta.url), "utf8");
+  const pasteSwift = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/gemini_paste.swift", import.meta.url), "utf8");
   assert.ok(pasteSwift.includes("AXUIElementSetMessagingTimeout(el, 0.06)"), "every child AX read is bounded to 60ms so no 6s stalls accumulate");
   assert.ok(pasteSwift.includes('"status_known": item.statusKnown'), "sidebar exposes busy/ready status without switching pages");
   assert.ok(pasteSwift.includes('"gemini_frontmost": geminiFrontmost'), "native probe reports whether Gemini is frontmost");
@@ -290,9 +290,9 @@ try {
   assert.ok(auditSrc.includes("readRecentDiskAuditEvents"), "getRecentToolEvents merges cross-process audit.jsonl entries (:3847 -> :3848)");
 
   // Focus-stealing & unexpected popup prevention guards (macOS native shell)
-  const mainSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/main.swift", import.meta.url), "utf8");
-  const menubarSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/menubar.swift", import.meta.url), "utf8");
-  const quotaSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_quota.swift", import.meta.url), "utf8");
+  const mainSwift = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/main.swift", import.meta.url), "utf8");
+  const menubarSwift = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/menubar.swift", import.meta.url), "utf8");
+  const quotaSwift = fs.readFileSync(new URL("../apps/chouchoupaw-menubar/gemini_quota.swift", import.meta.url), "utf8");
   assert.ok(mainSwift.includes("var globalHotKeysEnabled = false"), "global hotkeys default OFF to avoid hijacking Cmd+Shift+G/R/E/S in other apps");
   assert.ok(menubarSwift.includes("func unregisterGlobalHotKeys()"), "menubar supports releasing global hotkeys cleanly");
   assert.ok(menubarSwift.includes("func isCooperationActivelyFocused() -> Bool"), "focus restore requires active key window, not mere panel.isVisible");

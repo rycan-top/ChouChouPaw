@@ -83,7 +83,7 @@ export function registerPrompts(server) {
 
   server.prompt(
     "run_queue",
-    "Execute pending tasks in the local Gemini Cooperation shared task queue one by one via MCP, updating progress and result summaries live.",
+    "Execute pending tasks in the local ChouChouPaw shared task queue one by one via MCP, updating progress and result summaries live.",
     {
       instruction: z.string().optional().describe("Optional extra instruction or constraint for running the queue"),
     },
@@ -108,7 +108,7 @@ export function registerPrompts(server) {
     }),
   );
 
-  // Dynamically expose saved prompts from the local Gemini Cooperation SQLite library
+  // Dynamically expose saved prompts from the local ChouChouPaw SQLite library
   try {
     const savedPrompts = listPrompts({ limit: 100 });
     const seen = new Set(["plan_and_delegate", "resume_from_handoff", "review_and_iterate", "run_queue"]);

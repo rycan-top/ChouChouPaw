@@ -11,12 +11,12 @@ import { emitChange, getDb, getDefaultExportDir, listConversations, listFolders,
 
 const execFileAsync = promisify(execFile);
 // Local copy: importing DEFAULT_DB_DIR from db.js would hit a circular-import TDZ.
-const DEFAULT_DB_DIR = path.join(homeDir(), ".gemini-cooperation");
+const DEFAULT_DB_DIR = path.join(homeDir(), ".chouchoupaw");
 
 export function exportBundle() {
   return {
     version: 1,
-    source: "gemini-cooperation",
+    source: "chouchoupaw",
     exported_at: nowIso(),
     folders: listFolders(),
     prompts: listPrompts({ limit: 1000 }),
@@ -145,11 +145,11 @@ const ICLOUD_DOCS_DIR = path.join(
 );
 
 export function getDefaultSyncPath() {
-  if (process.env.GEMINI_COOPERATION_SYNC_PATH) {
-    return path.resolve(expandTilde(process.env.GEMINI_COOPERATION_SYNC_PATH));
+  if (process.env.CHOUCHOUPAW_SYNC_PATH) {
+    return path.resolve(expandTilde(process.env.CHOUCHOUPAW_SYNC_PATH));
   }
   if (process.platform === "darwin" && fs.existsSync(ICLOUD_DOCS_DIR)) {
-    return path.join(ICLOUD_DOCS_DIR, "GeminiCooperation", "cooperation-backup.json");
+    return path.join(ICLOUD_DOCS_DIR, "ChouChouPaw", "cooperation-backup.json");
   }
   return path.join(DEFAULT_DB_DIR, "backups", "cooperation-backup.json");
 }
@@ -281,12 +281,12 @@ export async function syncPush(customPath, keepSnapshots = 10) {
     await runGitSyncCmd(["add", "cooperation-snapshot.json"], GITHUB_SYNC_DIR);
     const { stdout: stOut } = await runGitSyncCmd(["status", "--porcelain"], GITHUB_SYNC_DIR);
     if (String(stOut || "").trim()) {
-      await runGitSyncCmd(["commit", "-m", `chore: sync gemini-cooperation snapshot (${bundle.exported_at})`], GITHUB_SYNC_DIR);
+      await runGitSyncCmd(["commit", "-m", `chore: sync chouchoupaw snapshot (${bundle.exported_at})`], GITHUB_SYNC_DIR);
     }
     await runGitSyncCmd(["push", "-u", "origin", "HEAD"], GITHUB_SYNC_DIR);
   }
 
-  // Keep rolling snapshots in ~/.gemini-cooperation/backups/snapshots for safety
+  // Keep rolling snapshots in ~/.chouchoupaw/backups/snapshots for safety
   try {
     const snapDir = path.join(DEFAULT_DB_DIR, "backups", "snapshots");
     await fsp.mkdir(snapDir, { recursive: true });
@@ -386,6 +386,18 @@ export function getAllSettings() {
     news_enabled: map.news_enabled !== "0",
     // Extra noisy feeds (GitHub Trending + Developer Forums) default OFF; user opts in when needed.
     news_extra_sources_enabled: map.news_extra_sources_enabled === "1",
+    // Freebies (羊毛精选) settings
+    freebies_mix_into_hot: map.freebies_mix_into_hot === "1",
+    freebies_rsshub_base: map.freebies_rsshub_base || "",
+    freebies_disabled_sources: (() => {
+      try { return JSON.parse(map.freebies_disabled_sources || "[]"); } catch { return []; }
+    })(),
+    freebies_custom_keywords: (() => {
+      try { return JSON.parse(map.freebies_custom_keywords || '{"include":[],"exclude":[]}'); } catch { return { include: [], exclude: [] }; }
+    })(),
+    freebies_profile: (() => {
+      try { return JSON.parse(map.freebies_profile || "{}"); } catch { return {}; }
+    })(),
     // Remote SSH server monitor defaults ON inside 「更多」; explicit "0" hides it and stops polling.
     hosts_enabled: map.hosts_enabled !== "0",
     // UI language: "zh" (Simplified Chinese, default) or "en" (English).
@@ -393,10 +405,10 @@ export function getAllSettings() {
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",
-    // Queue automation: auto-write HANDOFF & Gemini.app auto-delivery default ON;
-    // Verify Gate auto-test + auto-fix queue injection defaults OFF (explicit opt-in to avoid uninvited queue tasks).
+    // Queue automation: auto-write HANDOFF, Gemini.app auto-delivery, and built-in
+    // Verify Gate (in-place self-heal, never injects queue items) all default ON.
     auto_write_handoff: map.auto_write_handoff !== "0",
-    auto_verify_gate: map.auto_verify_gate === "1",
+    auto_verify_gate: map.queue_automation_enabled !== "0",
     auto_deliver_gemini_app: map.auto_deliver_gemini_app !== "0",
     queue_auto_forward: isQueueAutoForwardOn((k, d) => (map[k] !== undefined ? map[k] : d)),
     gemini_app_installed: isGeminiAppInstalled(),

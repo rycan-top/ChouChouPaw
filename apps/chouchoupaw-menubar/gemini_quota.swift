@@ -1123,7 +1123,7 @@ extension AppDelegate {
 
     func syncMuseAppQuota(silentOnly: Bool = true, onlyIfRunning: Bool = false, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard AXIsProcessTrusted() else {
-            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
+            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 ChouChouPaw"])
             return
         }
         var museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first
@@ -2088,7 +2088,7 @@ extension AppDelegate {
 
     func syncWorkBuddyAppQuota(silentOnly: Bool = true, accountId: String = "", preferredRegion: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard AXIsProcessTrusted() else {
-            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 Gemini Cooperation"])
+            completion(["ok": false, "reason": "ax_denied", "hint": "没拿到辅助功能权限，请在系统设置 → 隐私与安全性 → 辅助功能允许 ChouChouPaw"])
             return
         }
         var wbApp = findRunningWorkBuddyApp(preferredRegion: preferredRegion)

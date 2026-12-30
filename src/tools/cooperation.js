@@ -49,7 +49,7 @@ const WRITE_SAFE = {
 export function registerCooperationTools(server) {
   server.tool(
     "prompt_upsert",
-    "Create or update a reusable prompt in the local Gemini Cooperation SQLite library (synced live with the Web Cooperation Panel).",
+    "Create or update a reusable prompt in the local ChouChouPaw SQLite library (synced live with the Web Cooperation Panel).",
     {
       id: z.string().optional().describe("Existing prompt ID to update"),
       slug: z.string().optional().describe("Short identifier / MCP Prompt slug (auto-generated from title if omitted)"),
@@ -78,7 +78,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "prompt_list",
-    "Search and list saved prompts from the local Gemini Cooperation library (paginated; returns title/preview by default to save tokens).",
+    "Search and list saved prompts from the local ChouChouPaw library (paginated; returns title/preview by default to save tokens).",
     {
       query: z.string().optional().default("").describe("Keyword search across title, tags, category, and content"),
       category: z.string().optional().default("").describe("Filter by exact category"),
@@ -126,7 +126,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "prompt_delete",
-    "Delete a prompt from the local Gemini Cooperation library by id or slug.",
+    "Delete a prompt from the local ChouChouPaw library by id or slug.",
     {
       id_or_slug: z.string().min(1).describe("Prompt ID or slug"),
     },
@@ -139,7 +139,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "folder_upsert",
-    "Create or update a conversation folder (supports nested subfolders via parent_id or parent_name) in the local Gemini Cooperation database.",
+    "Create or update a conversation folder (supports nested subfolders via parent_id or parent_name) in the local ChouChouPaw database.",
     {
       id: z.string().optional().describe("Optional existing folder ID"),
       name: z.string().min(1).describe("Folder name"),
@@ -275,7 +275,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "conv_delete",
-    "Remove a conversation metadata record from the local Gemini Cooperation database (does not delete the conversation in Gemini).",
+    "Remove a conversation metadata record from the local ChouChouPaw database (does not delete the conversation in Gemini).",
     {
       id_or_gemini_id: z.string().min(1).describe("Local record ID or gemini_conv_id"),
     },
@@ -333,7 +333,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "cooperation_sync",
-    "Check status, push a JSON backup snapshot, or pull/merge from iCloud Drive (or custom local path) for Gemini Cooperation data.",
+    "Check status, push a JSON backup snapshot, or pull/merge from iCloud Drive (or custom local path) for ChouChouPaw data.",
     {
       action: z.enum(["status", "push", "pull"]).default("status").describe("Sync action"),
       path: z.string().optional().describe("Optional custom JSON snapshot path (defaults to iCloud Drive if available)"),
@@ -356,7 +356,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "queue_list",
-    "List tasks in the local Gemini Cooperation shared task queue (paginated; returns title/preview + status by default to save tokens). Syncs live with the Cooperation floating panel.",
+    "List tasks in the local ChouChouPaw shared task queue (paginated; returns title/preview + status by default to save tokens). Syncs live with the Cooperation floating panel.",
     {
       status: z
         .enum(["all", "pending", "in_progress", "done", "sent", "failed"])
@@ -411,7 +411,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "queue_add",
-    "Add one or more tasks/steps to the local Gemini Cooperation shared task queue so the user can review, edit, reorder, and track progress live in the floating panel.",
+    "Add one or more tasks/steps to the local ChouChouPaw shared task queue so the user can review, edit, reorder, and track progress live in the floating panel.",
     {
       items: z
         .array(z.string().min(1))
@@ -491,7 +491,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "queue_next",
-    "Claim the next pending task from the local Gemini Cooperation shared task queue and mark it 'in_progress' (highlights live in the floating panel).",
+    "Claim the next pending task from the local ChouChouPaw shared task queue and mark it 'in_progress' (highlights live in the floating panel).",
     {},
     WRITE_SAFE,
     async () => {
@@ -527,7 +527,7 @@ export function registerCooperationTools(server) {
 
   server.tool(
     "queue_complete",
-    "Mark a task in the local Gemini Cooperation shared task queue as 'done' (or 'failed') and attach a concise result_summary displayed live in the floating panel.",
+    "Mark a task in the local ChouChouPaw shared task queue as 'done' (or 'failed') and attach a concise result_summary displayed live in the floating panel.",
     {
       id: z.string().min(1).describe("Queue item ID (e.g. que_...)"),
       status: z.enum(["done", "failed"]).optional().default("done").describe("Completion status"),

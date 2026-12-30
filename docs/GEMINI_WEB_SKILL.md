@@ -1,4 +1,4 @@
-# Gemini Cooperation Harness Skill (Lean Cloud Discipline)
+# ChouChouPaw Harness Skill (Lean Cloud Discipline)
 
 ## Role Split
 - **Cloud Gemini**: planning, architecture, code reasoning, safety & final verification.

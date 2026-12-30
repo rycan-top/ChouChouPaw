@@ -1,7 +1,7 @@
 (() => {
-  const DRAFT_LS_PREFIX = "gemini_cooperation_draft_v1_";
+  const DRAFT_LS_PREFIX = "chouchoupaw_draft_v1_";
   const HANDOFF_CAPSULE_LS_KEY = "gc_handoff_capsule_v1";
-  const QUICK_CMDS_KEY = "gemini_cooperation_quick_cmds_v1";
+  const QUICK_CMDS_KEY = "chouchoupaw_quick_cmds_v1";
 
   let activeWorkspace = { active_workspace: null, label: "", git_branch: null, is_git_repo: false, dirty_count: 0, recent_workspaces: [], project_folders: [] };
   let attachedChips = []; // { id, kind, label, text, path }
@@ -1168,26 +1168,26 @@
         H().loadState?.();
         return res;
       }
-      if (res.action === "retry" && res.retry_item) {
-        // Item-scoped gate: fix prompt already inserted at queue head and
-        // will dispatch via the atomic-claim silent path; do not send again.
-        toast("验证失败，第 " + res.retry_count + "/" + res.max_retries + " 次自动修复任务已插到队首");
-        H().loadState?.();
-        return res;
-      }
       if (res.action === "retry" && res.retry_prompt) {
-        toast("验证失败，正在第 " + res.retry_count + "/" + res.max_retries + " 次自动回发报错给 Gemini 修复…");
+        toast("验证失败，正在第 " + res.retry_count + "/" + res.max_retries + " 次原地回发报错给 Gemini 修复…");
         if (H().sendPayloadToGemini) {
-          await H().sendPayloadToGemini({
+          const sendRes = await H().sendPayloadToGemini({
             text: res.retry_prompt,
             auto_send: true,
             targetSessionKey: sKey,
             silentBackground: true,
           });
+          if (queueItemId && sendRes?.pasted) {
+            await api("/api/cooperation/queue/" + encodeURIComponent(queueItemId), {
+              method: "PATCH",
+              body: JSON.stringify({ verify_status: "pending" }),
+            }).catch(() => {});
+          }
         }
+        H().loadState?.();
         return res;
       }
-      toast("自动检查多次没通过，队列已暂停，请查看报错");
+      toast("自动检查多次没通过，已停止自动修复，请查看报错");
       return res;
     } catch (err) {
       toast("自动检查执行失败：" + err.message);
@@ -2532,6 +2532,7 @@
       syncMoreState();
     }
     function setup() {
+      if (document.getElementById("appSidebar")) return;
       const bar = document.querySelector(".tabs");
       const more = document.getElementById("navMoreBtn");
       const sec = document.getElementById("navSecondaryTabs");

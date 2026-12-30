@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Gemini Cooperation 一键安装脚本（自动清除浏览器隔离属性，免进系统设置即可直接打开）
+# ChouChouPaw 一键安装脚本（自动清除浏览器隔离属性，免进系统设置即可直接打开）
 # 用法：
-#   curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/scripts/install-app.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/rycan-top/ChouChouPaw/main/scripts/install-app.sh | bash
 # 可选参数：
 #   --lite        强制下载轻量版（~9.9 MB，复用本机 Node.js >= 22.5）
 #   --standalone  强制下载独立版（~36 MB，内置 Node.js 22 运行时，零依赖）
 set -euo pipefail
 
-REPO="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
+REPO="${COOPERATION_GITHUB_REPO:-rycan-top/ChouChouPaw}"
 VARIANT="${COOPERATION_VARIANT:-auto}"
 INSTALL_DIR="/Applications"
-APP_NAME="Gemini Cooperation.app"
+APP_NAME="ChouChouPaw.app"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -25,7 +25,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "❌ Gemini Cooperation 仅支持 macOS。" >&2
+  echo "❌ ChouChouPaw 仅支持 macOS。" >&2
   exit 1
 fi
 
@@ -83,7 +83,7 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 MOUNT_POINT="${TMP_DIR}/mnt"
-DMG_FILE="${TMP_DIR}/Gemini-Cooperation.dmg"
+DMG_FILE="${TMP_DIR}/ChouChouPaw.dmg"
 mkdir -p "${MOUNT_POINT}"
 
 cleanup() {
@@ -104,7 +104,7 @@ if [[ ! -d "${MOUNT_POINT}/${APP_NAME}" ]]; then
 fi
 
 # Quit running instance cleanly if present
-killall GeminiCooperation 2>/dev/null || true
+killall ChouChouPaw ChouChouPaw 2>/dev/null || true
 sleep 0.4
 
 rm -rf "${INSTALL_DIR}/${APP_NAME}"
@@ -115,5 +115,5 @@ xattr -dr com.apple.quarantine "${INSTALL_DIR}/${APP_NAME}" 2>/dev/null || true
 touch "${INSTALL_DIR}/${APP_NAME}"
 
 echo "✓ 安装完成：${INSTALL_DIR}/${APP_NAME}"
-echo "→ 正在启动 Gemini Cooperation..."
+echo "→ 正在启动 ChouChouPaw..."
 open "${INSTALL_DIR}/${APP_NAME}"

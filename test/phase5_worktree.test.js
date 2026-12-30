@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-phase5-"));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "chouchoupaw-phase5-"));
 process.env.MAC_MCP_WORKTREE_ROOT = path.join(tmpRoot, "worktrees");
 process.env.MAC_MCP_AGY_TASKS_ROOT = path.join(tmpRoot, "agy-tasks");
 process.env.MAC_MCP_WORKSPACE_STATE_PATH = path.join(tmpRoot, "workspace.json");

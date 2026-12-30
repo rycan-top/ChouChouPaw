@@ -325,7 +325,7 @@ export async function manageTaskWorktree({ meta, action, confirmed = false, isRu
         const email = await gitResult(worktreePath, ["config", "user.email"]);
         const identity = email.code === 0 && email.stdout
           ? []
-          : ["-c", "user.name=Gemini Cooperation", "-c", "user.email=gemini-cooperation@localhost"];
+          : ["-c", "user.name=ChouChouPaw", "-c", "user.email=chouchoupaw@localhost"];
         const msg = `agy task ${meta.task_id || branch}: worktree changes`;
         await gitOrThrow(worktreePath, [...identity, "commit", "-m", msg], "git commit (worktree)");
         const sha = await gitResult(worktreePath, ["rev-parse", "HEAD"]);

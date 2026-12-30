@@ -29,7 +29,7 @@ function readPackageVersion() {
 
 function readSavedTunnelSummary(home) {
   try {
-    const statePath = path.join(home, ".gemini-cooperation", "tunnel-state.json");
+    const statePath = path.join(home, ".chouchoupaw", "tunnel-state.json");
     const raw = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : null;
     const urlFile = path.join(home, ".gemini", "mac-mcp-run", "public-url.txt");
     const publicUrl = fs.existsSync(urlFile) ? fs.readFileSync(urlFile, "utf8").trim() : "";

@@ -4,8 +4,8 @@
 
 ## 采集项
 
-- **冷启动耗时**：从启动 `Gemini Cooperation.app` 到 `/api/cooperation/state` 首次返回 200 的耗时
-- **空闲内存（RSS）**：无活跃任务静默 60s 后的 `GeminiCooperation` 与内嵌 `node` 进程 RSS
+- **冷启动耗时**：从启动 `ChouChouPaw.app` 到 `/api/cooperation/state` 首次返回 200 的耗时
+- **空闲内存（RSS）**：无活跃任务静默 60s 后的 `ChouChouPaw` 与内嵌 `node` 进程 RSS
 - **空闲 CPU 占用**：无活跃任务静默 60s 后的平均 CPU%
 - **轮询与抓取频率**：额度轮询间隔、热点信源后台抓取间隔（关闭热点模块时应为 0）
 

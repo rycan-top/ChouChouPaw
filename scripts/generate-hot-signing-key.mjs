@@ -3,7 +3,7 @@
  * Generate an Ed25519 keypair for hot-bundle signing.
  * - Put the PRIVATE key PEM into the GitHub Secret HOT_BUNDLE_SIGNING_KEY.
  * - Put the PUBLIC key (base64, raw 32 bytes) into HOT_BUNDLE_PUBLIC_KEY_B64
- *   in apps/gemini-cooperation-menubar/main.swift, then ship a new shell.
+ *   in apps/chouchoupaw-menubar/main.swift, then ship a new shell.
  * Never commit the private key.
  */
 import crypto from "node:crypto";

@@ -135,9 +135,9 @@ assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
   const { createMacMcpServer } = await import("../src/server.js");
   const swDir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-profile-switch-"));
   const swEnv = path.join(swDir, ".env");
-  const prevEnvFile = process.env.GEMINI_COOPERATION_ENV_FILE;
+  const prevEnvFile = process.env.CHOUCHOUPAW_ENV_FILE;
   const prevProfile = process.env.MAC_MCP_TOOL_PROFILE;
-  process.env.GEMINI_COOPERATION_ENV_FILE = swEnv;
+  process.env.CHOUCHOUPAW_ENV_FILE = swEnv;
   process.env.MAC_MCP_TOOL_PROFILE = "coding";
   try {
     let observedProfile = null;
@@ -203,8 +203,8 @@ assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
     assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
     assert.equal(enabledNames().length, 76);
   } finally {
-    if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
-    else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;
+    if (prevEnvFile === undefined) delete process.env.CHOUCHOUPAW_ENV_FILE;
+    else process.env.CHOUCHOUPAW_ENV_FILE = prevEnvFile;
     if (prevProfile === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
     else process.env.MAC_MCP_TOOL_PROFILE = prevProfile;
     try { fs.rmSync(swDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}

@@ -616,6 +616,7 @@ function createComposerStateHelpers() {
       skipMcp: Boolean(s.skipMcp),
       channel: s.channel === "web" ? "web" : "app",
       timingMode: s.timingMode === "scheduled" ? "scheduled" : "now",
+      scheduledAt: String(s.scheduledAt || ""),
     };
   }
 
@@ -677,7 +678,8 @@ function createComposerStateHelpers() {
       target,
       skipMcp: Boolean(task.skip_mcp),
       channel: String(task.target_channel || "").toLowerCase() === "web" ? "web" : "app",
-      timingMode: "now",
+      timingMode: task.scheduled_at && (task.schedule_status === "scheduled" || task.schedule_status === "due" || task.schedule_status === "failed" || task.schedule_status === "expired") ? "scheduled" : "now",
+      scheduledAt: String(task.scheduled_at || ""),
     };
   }
 
@@ -715,6 +717,8 @@ function createComposerStateHelpers() {
     if (attachmentSignature(cur.files, "file") !== attachmentSignature(init.files, "file")) return true;
     if (cur.skipMcp !== init.skipMcp) return true;
     if (cur.channel !== init.channel) return true;
+    if (cur.timingMode !== init.timingMode) return true;
+    if (cur.timingMode === "scheduled" && cur.scheduledAt !== init.scheduledAt) return true;
     if (cur.target.mode !== init.target.mode || cur.target.session_key !== init.target.session_key) return true;
     return false;
   }
@@ -805,6 +809,8 @@ function createComposerStateHelpers() {
         target: cur.target,
         skipMcp: cur.skipMcp,
         channel: cur.channel,
+        timingMode: cur.timingMode,
+        scheduledAt: cur.scheduledAt,
       },
       nextState,
       restoreComposer,

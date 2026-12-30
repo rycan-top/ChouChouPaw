@@ -117,8 +117,8 @@ assert.match(hudCss, /\.tool-drawer\.tool-inspector\.tool-modal\s*\{[^}]*pointer
 
   const agyCli = getQuotaSummaryForProvider("gemini", "agy");
   const agyDesk = getQuotaSummaryForProvider("gemini", "antigravity-desktop");
-  assert.equal(agyCli.text, "Claude 7d 剩 50%", "Antigravity must name the tightest weekly pool (Claude 7d)");
-  assert.equal(agyDesk.text, "Claude 7d 剩 50%", "Antigravity CLI and Desktop must share exact same source/calculation");
+  assert.equal(agyCli.text, "Gem 7d 60.5% · Claude 7d 50%", "Antigravity must show all weekly pools together (Gem 7d & Claude 7d)");
+  assert.equal(agyDesk.text, "Gem 7d 60.5% · Claude 7d 50%", "Antigravity CLI and Desktop must share exact same source/calculation");
   assert.equal(agyCli.sharedGroup, "builtin_antigravity");
   assert.equal(agyDesk.sharedGroup, "builtin_antigravity");
   assert.ok(agyCli.detail.includes("Gemini 7d 剩 60.5%") && agyCli.detail.includes("Claude 7d 剩 50%"), "Detail tooltip must show all pools matching Quota page");

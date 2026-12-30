@@ -153,7 +153,7 @@ extension AppDelegate {
 
     func logPaste(_ msg: String) {
         let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
-        let path = "/tmp/gemini-cooperation-paste.log"
+        let path = "/tmp/chouchoupaw-paste.log"
         if let data = line.data(using: .utf8) {
             if FileManager.default.fileExists(atPath: path),
                let fh = FileHandle(forWritingAtPath: path) {

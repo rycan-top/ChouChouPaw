@@ -7,14 +7,14 @@ import os from "node:os";
 import path from "node:path";
 
 const groups = {
-  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","quota_refresh_interval","feedback","queue_features","harness","tool_profile","response_guard","schema_lock","ui_assertions","phase4","phase5_worktree","queue_automation","providers","entitlement_telemetry","local_agents","hosts","windows_compat","i18n","tunnel_watchdog_b1","quota_unified_b2","b3_deletions_migration","b4_existing_auto_providers","b5_manual_to_auto","b6_official_cli_group","b7_bailian_grok","b8_optin_zen","b9_networking_options","batch_wait_tools","unofficial_channel_switch","zcode_quota_auth","speech_bridge","composer_state","handoff_capsule","queue_scheduler","security_residual_7","tool_budget_hardening","opt_567_audit_budget_batch","quota_saver_p012"],
+  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","quota_refresh_interval","feedback","queue_features","harness","tool_profile","response_guard","schema_lock","ui_assertions","phase4","phase5_worktree","queue_automation","providers","entitlement_telemetry","local_agents","hosts","windows_compat","i18n","tunnel_watchdog_b1","quota_unified_b2","b3_deletions_migration","b4_existing_auto_providers","b5_manual_to_auto","b6_official_cli_group","b7_bailian_grok","b8_optin_zen","b9_networking_options","embedded_tailscale","batch_wait_tools","unofficial_channel_switch","zcode_quota_auth","speech_bridge","composer_state","handoff_capsule","queue_scheduler","security_residual_7","tool_budget_hardening","opt_567_audit_budget_batch","quota_saver_p012","mobile_remote"],
   mac: ["smoke","oauth","tunnel_pin_research","coding_tools","control_profile_trace"],
 };
 const group = process.argv[2] || "core";
 const files = (groups[group] || []).map((n) => `test/${n}.test.js`);
 if (!files.length) { console.error(`unknown test group: ${group}`); process.exit(2); }
 
-// Hermetic sandbox dir so NO test can ever pollute the user's real ~/.gemini-cooperation/.env or audit.jsonl!
+// Hermetic sandbox dir so NO test can ever pollute the user's real ~/.chouchoupaw/.env or audit.jsonl!
 const testSandbox = fs.mkdtempSync(path.join(os.tmpdir(), "gc-test-runner-"));
 let failed = [];
 try {
@@ -22,7 +22,7 @@ try {
     console.log(`\n=== ${file} ===`);
     const childEnv = {
       ...process.env,
-      GEMINI_COOPERATION_ENV_FILE: path.join(testSandbox, "env"),
+      CHOUCHOUPAW_ENV_FILE: path.join(testSandbox, "env"),
       MAC_MCP_AUDIT_LOG: path.join(testSandbox, "audit.jsonl"),
       MAC_MCP_BUDGET_STATE_PATH: path.join(testSandbox, "session-budget.json"),
       GC_DISABLE_HOST_KEYCHAIN: "1",

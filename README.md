@@ -1,6 +1,6 @@
-# Gemini Cooperation（Gemini 协作桌面应用）
+# ChouChouPaw（原 ChouChouPaw）
 
-一个面向 macOS 的原生桌面应用（**`Gemini Cooperation.app`**）与本地智能工作台——内置自包含 Node.js 引擎与 `WKWebView` 原生浮窗，**拖入 `/Applications` 双击即用**，所有数据保存在本机 `~/.gemini-cooperation/data.db`（SQLite WAL）。
+一个面向 macOS 的原生桌面应用（**`ChouChouPaw.app`**）与本地智能工作台——内置自包含 Node.js 引擎与 `WKWebView` 原生浮窗，**拖入 `/Applications` 双击即用**，所有数据保存在本机 `~/.chouchoupaw/data.db`（SQLite WAL）。
 
 > **美学设计**：内置 **「宋韵工笔」**（暖米白宣纸 / 黑底描金 + 复古金箔 + 矿物质石青 + 四角梅兰竹菊工笔留白）与 **「水墨风」**（纯墨五色 + 烟波素宣 / 玄墨朱砂双态山水画卷）两套纯净东方主题，顶栏一键实时切换，原生窗口底色同步联动。
 
@@ -14,7 +14,7 @@
 ### ⚡ 推荐：终端一行命令直接安装（免进系统设置弹窗，装完自动打开）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/scripts/install-app.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rycan-top/ChouChouPaw/main/scripts/install-app.sh | bash
 ```
 
 > 自动检测本机环境：已有 Node.js ≥ 22.5 时自动下载 **12 MB 轻量版**，否则自动下载 **40 MB 独立版**；也可在末尾加 `-s -- --lite` 或 `-s -- --standalone` 手动指定。
@@ -23,10 +23,10 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 
 | 版本 | 体积 | 直接下载链接 | 说明 |
 | --- | ---: | --- | --- |
-| **轻量版（Lite）** | **12 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
-| **独立版（Standalone）** | **40 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **轻量版（Lite）** | **12 MB** | [点击下载 ChouChouPaw-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
+| **独立版（Standalone）** | **40 MB** | [点击下载 ChouChouPaw-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
 
-> *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/Gemini Cooperation.app"` 即可直接双击启动（无需进入系统设置）。*
+> *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/ChouChouPaw.app"` 即可直接双击启动（无需进入系统设置）。*
 
 ---
 
@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 
 - **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启、**4 步首次启动引导向导**与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
 - **双层自动更新（免换包热更新 + 原生壳升级）**：
-  - **免换包热更新（默认开启）**：每次向 `main` 推送前端/服务端改动时，GitHub Actions 自动打包约 **400 KB** 的 `hot-bundle.tar.gz` + SHA256 清单至滚动通道 `hot-latest`；App 启动自动校验并热切换至 `~/.gemini-cooperation/hot-server/`，**不替换 `.app`、不触发 Gatekeeper 拦截、不丢失辅助功能权限**，启动异常自动回退内置版本。
+  - **免换包热更新（默认开启）**：每次向 `main` 推送前端/服务端改动时，GitHub Actions 自动打包约 **400 KB** 的 `hot-bundle.tar.gz` + SHA256 清单至滚动通道 `hot-latest`；App 启动自动校验并热切换至 `~/.chouchoupaw/hot-server/`，**不替换 `.app`、不触发 Gatekeeper 拦截、不丢失辅助功能权限**，启动异常自动回退内置版本。
   - **原生壳升级**：仅在 Swift 原生壳变更时通过 GitHub Releases `.dmg` / Sparkle 2 升级。
 - **双美学风格 & 四态主题**：顶栏一键切换「宋代美学 / 水墨风」，设置内自由切换浅色 / 深色与背景意境画卷（宋代月洞框景 / 墨韵双态山水画卷）。
 - **多平台额度监控 & 精细化用量告警（额度 Tab）**：
@@ -49,31 +49,31 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 
 ## 安装与启动（App 形态优先）
 
-### 方式一：安装独立 `Gemini Cooperation.app` / `.dmg`（推荐，双击即用）
+### 方式一：安装独立 `ChouChouPaw.app` / `.dmg`（推荐，双击即用）
 
 1. **直接安装打包好的 `.dmg` 或源码一键构建安装**：
-   - 直接点击上方表格中的 **轻量版（12 MB）** 或 **独立版（40 MB）** 链接下载 `.dmg`，打开后将 **`Gemini Cooperation.app`** 拖入 **`Applications`（应用程序）** 文件夹；
+   - 直接点击上方表格中的 **轻量版（12 MB）** 或 **独立版（40 MB）** 链接下载 `.dmg`，打开后将 **`ChouChouPaw.app`** 拖入 **`Applications`（应用程序）** 文件夹；
    - 或在本地仓库中一行命令打包安装：
      ```bash
-     git clone https://github.com/rycan-top/gemini-cooperation.git gemini-cooperation
-     cd gemini-cooperation
+     git clone https://github.com/rycan-top/ChouChouPaw.git chouchoupaw
+     cd chouchoupaw
      npm install
-     npm run install:app    # 构建独立版 Gemini Cooperation.app 并安装到 /Applications
+     npm run install:app    # 构建独立版 ChouChouPaw.app 并安装到 /Applications
      npm run build:dmg:lite # 生成 ~12 MB 轻量版 .dmg
      npm run build:dmg:all  # 同时生成 lite + standalone 双版本 .dmg 与 SHA256SUMS
      ```
 2. **双击启动（首次打开解除安全拦截提示）**：
-   - 在启动台或 `/Applications` 中双击 **`Gemini Cooperation`** 即可自动拉起内置协作服务并打开桌面面板；
+   - 在启动台或 `/Applications` 中双击 **`ChouChouPaw`** 即可自动拉起内置协作服务并打开桌面面板；
    - **社区构建版首次打开提示**：若未经过 Apple Developer ID 公证，macOS Gatekeeper 首次可能会提示「无法验证开发者」或「已损坏」，只需放行一次即可正常双击使用：
      - 打开 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
-     - 或在终端执行一次：`xattr -cr "/Applications/Gemini Cooperation.app"`
+     - 或在终端执行一次：`xattr -cr "/Applications/ChouChouPaw.app"`
    - *平台说明*：Releases 预编译 `.dmg` 默认面向 **Apple Silicon（M 系列芯片）+ macOS 13+**；
      **Intel Mac** 可本地构建 Universal / x86_64 版（见下方「系统要求与平台支持」），
      **Windows** 以浏览器纯协作模式运行（见 [`docs/windows.md`](docs/windows.md)）。
      两者均已完成代码适配，但**尚未真机验证**。
    - 右键菜单栏图标可直接切换「在 Dock 中显示图标」「开机自动启动」「纯协作模式 / 完整协作 + Mac MCP 模式」。
 3. **首次启动权限引导向导（Onboarding）**：
-   - 首次打开 `Gemini Cooperation.app` 会弹出 **4 步引导向导**（概览 → 辅助功能 → 额度通道 A/B 说明 → 系统通知与合规提示），提供一键跳转开启「辅助功能」与「系统通知」授权、一键复制 Chrome 扩展目录路径并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
+   - 首次打开 `ChouChouPaw.app` 会弹出 **4 步引导向导**（概览 → 辅助功能 → 额度通道 A/B 说明 → 系统通知与合规提示），提供一键跳转开启「辅助功能」与「系统通知」授权、一键复制 Chrome 扩展目录路径并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
    - **（开发者提示）**：若需频繁自行重新编译源码，建议在「钥匙串访问」创建并始终信任自签名代码签名证书，然后通过 `COOPERATION_SIGN_IDENTITY="你的证书名称" npm run install:app` 构建，重编译后无需重新授予辅助功能权限。
 4. **正式发布、Developer ID 公证与 Sparkle 2 自动更新**：
    - 本仓库已内置 Hardened Runtime 权限配置（`entitlements.plist` / `entitlements-node.plist`）、`xcrun notarytool` 公证装订脚本、`scripts/generate-appcast.mjs` 与 GitHub Actions 自动构建发布工作流（`.github/workflows/release.yml`）。
@@ -84,8 +84,8 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 如果你习惯使用命令行或仅需 Web 面板（`http://127.0.0.1:3848/cooperation`），支持 Node.js `>= 22.5.0`（使用内置 `node:sqlite`，零 C++ 原生编译依赖）：
 
 ```bash
-git clone https://github.com/rycan-top/gemini-cooperation.git gemini-cooperation
-cd gemini-cooperation
+git clone https://github.com/rycan-top/ChouChouPaw.git chouchoupaw
+cd chouchoupaw
 bash scripts/setup.sh
 ```
 
@@ -118,7 +118,7 @@ COOPERATION_NODE_BIN_X86_64=/path/to/node-v22.x-darwin-x64/bin/node \
 ARCHS=universal npm run build:dmg:lite
 ```
 
-产物命名：`Gemini-Cooperation-<版本>-<arm64|x86_64|universal>-<lite|standalone>.dmg`。
+产物命名：`ChouChouPaw-<版本>-<arm64|x86_64|universal>-<lite|standalone>.dmg`。
 
 **Windows 启动**：双击 `start-windows.bat` 或运行 `.\start-windows.ps1`
 （自动检查 Node ≥ 22.5、装依赖、启动纯协作模式并打开浏览器）。
@@ -130,7 +130,7 @@ ARCHS=universal npm run build:dmg:lite
 
 ### 1. 开启 Mac MCP Server 扩展（默认关闭）
 
-默认情况下，`Gemini Cooperation.app` 以纯净协作模式运行，顶部导航栏不显示 `MCP` 标签页。如需让 AI 读写本机工作区、执行终端或控制桌面：
+默认情况下，`ChouChouPaw.app` 以纯净协作模式运行，顶部导航栏不显示 `MCP` 标签页。如需让 AI 读写本机工作区、执行终端或控制桌面：
 
 1. 点击右上角 **设置（齿轮图标）**，打开 **「Mac MCP 扩展能力（可选） → 启用 Mac MCP Server 扩展」** 开关；
 2. 弹窗会展示两项关键使用须知及 **3 条可直接复制 / 填入队列发给 AI 的配置提示词**：
@@ -144,7 +144,7 @@ ARCHS=universal npm run build:dmg:lite
 
 - **通道 A（推荐 · Chrome 扩展无感同步）**：
   - **扩展目录位置**：
-    - 通过 `.dmg` / 一键脚本安装：`/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge`（可在引导页或设置中一键复制）
+    - 通过 `.dmg` / 一键脚本安装：`/Applications/ChouChouPaw.app/Contents/Resources/extensions/gemini-web-bridge`（可在引导页或设置中一键复制）
     - 通过 `git clone` 源码运行：项目根目录下的 `extensions/gemini-web-bridge`
   - **加载方法**：打开 Chrome 访问 `chrome://extensions/` → 开启右上角 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** 并选中上述目录 → 保持任意一个已登录 `https://gemini.google.com/app` 标签页即可自动同步。
 - **通道 B（原生客户端后台只读）及注意点**：
@@ -154,11 +154,11 @@ ARCHS=universal npm run build:dmg:lite
 
 ### 3. 外部账号与 API 配置（可选）
 
-所有配置保存在 `~/.gemini-cooperation/.env`（独立 `.app` 首次启动时自动初始化）或界面弹窗中，不填不影响核心功能：
+所有配置保存在 `~/.chouchoupaw/.env`（独立 `.app` 首次启动时自动初始化）或界面弹窗中，不填不影响核心功能：
 
 | 配置项 | 配置位置 | 作用 |
 |---|---|---|
-| `MAC_MCP_GITHUB_TOKEN` | `~/.gemini-cooperation/.env` | 提升热点中 GitHub 仓库/Release 抓取额度（无 Token 60 次/小时，配置后 5000 次/小时） |
+| `MAC_MCP_GITHUB_TOKEN` | `~/.chouchoupaw/.env` | 提升热点中 GitHub 仓库/Release 抓取额度（无 Token 60 次/小时，配置后 5000 次/小时） |
 | `DEEPSEEK_API_KEY` | 页面「额度」页卡片或 `secrets.env` | 实时展示 DeepSeek 官方 API 账户余额 |
 | Gemini API Key（中文摘要） | 页面「热点 → 信源健康抽屉」 | 为英文开源/论坛资讯生成一句话中文摘要 |
 | Git 跨设备快照仓库 | 页面「设置 → 高级与数据维护」 | 填写私有 GitHub / Gitee 仓库地址，一键 Push / Pull 提示词与文件夹快照 |
@@ -167,7 +167,7 @@ ARCHS=universal npm run build:dmg:lite
 
 ## 安全与隐私设计
 
-- **数据完全本地化**：SQLite 数据库、审批密钥、操作日志全部存储在用户本机目录（`~/.gemini-cooperation/` 与 `~/.gemini/`），不上传任何第三方统计。
+- **数据完全本地化**：SQLite 数据库、审批密钥、操作日志全部存储在用户本机目录（`~/.chouchoupaw/` 与 `~/.gemini/`），不上传任何第三方统计。
 - **防跨站请求保护**：所有协作写接口同时校验 `isLoopback ∧ validOrigin ∧ X-Cooperation-Token`（动态内存随机令牌）。
 - **双端口物理隔离**：开启公网隧道时，协作 UI 与审计面板仅绑定 `127.0.0.1:3848`，与公网 MCP 端口彻底隔离。
 - **Secret Shield 脱敏**：MCP 工具输出层自动掩码常见私钥块与 API Key 前缀，防止凭据意外泄漏。
@@ -176,7 +176,7 @@ ARCHS=universal npm run build:dmg:lite
 
 - 本项目定位为**个人本地效率辅助工具**（提示词管理、本地会话归档、官方界面只读额度观测与人工队列编排），遵循 Google 服务条款中关于个人合理使用的边界；
 - **请勿将本项目用于**：多账号矩阵批量刷量、无人值守高频并发循环请求、自动化绕过平台限流，或将个人订阅账号二次封装转售/中转给第三方；
-- 队列发送请按正常人工问答节奏使用，所有本地状态与数据仅保存在 `~/.gemini-cooperation/`，绝不上传任何第三方服务器。
+- 队列发送请按正常人工问答节奏使用，所有本地状态与数据仅保存在 `~/.chouchoupaw/`，绝不上传任何第三方服务器。
 
 ---
 
@@ -199,7 +199,7 @@ npm run doctor
 
 ```text
 ├── .github/workflows/release.yml       # GitHub Actions 自动构建 Release DMG & appcast.xml
-├── apps/gemini-cooperation-menubar/    # macOS 原生 App（Swift）、entitlements 与签名公证脚本
+├── apps/chouchoupaw-menubar/    # macOS 原生 App（Swift）、entitlements 与签名公证脚本
 ├── docs/RELEASE_GUIDE.md               # Developer ID 签名公证与 Sparkle 2 自动更新指南
 ├── scripts/
 │   ├── setup.sh                        # CLI 一键安装与配置向导
