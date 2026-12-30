@@ -251,7 +251,6 @@
 
   // ===== 2. CONTEXT CHIPS, UNIFIED HANDOFF CAPSULE, @FILE AUTOCOMPLETE, DRAFT & HISTORY =====
   let previewingChipId = "";
-  let handoffRawEditMode = false;
 
   function persistHandoffCapsule() {
     try {
@@ -289,7 +288,6 @@
     attachedChips.unshift(entry);
     if (autoExpand) {
       previewingChipId = entry.id;
-      handoffRawEditMode = false;
     }
     persistHandoffCapsule();
     renderAttachedChips();
@@ -318,15 +316,6 @@
   }
 
   function renderHandoffCapsulePreview(box, chip) {
-    const helper = window.__gcHandoffCapsule;
-    const fields = helper?.STRUCTURED_FIELDS || [
-      { key: "goal", label: "目标", placeholder: "" },
-      { key: "completed", label: "已完成", placeholder: "" },
-      { key: "in_progress", label: "进行中", placeholder: "" },
-      { key: "key_files_decisions", label: "关键文件与决策", placeholder: "" },
-      { key: "errors", label: "报错", placeholder: "" },
-      { key: "next_steps", label: "下一步", placeholder: "" },
-    ];
     const st = chip.status || "ready";
     const statusLabel = st === "summarizing" ? "总结中…" : st === "failed" ? "总结失败" : "已回显 · 可编辑";
     const statusCls = st === "summarizing" ? "is-summarizing" : st === "failed" ? "is-failed" : "is-ready";
@@ -354,24 +343,12 @@
             '<button type="button" class="btn xs" data-hc-fallback-assemble>改用现有记录拼装（0 额度）</button>' +
           '</div>' +
         '</div>';
-    } else if (handoffRawEditMode) {
+    } else {
       bodyHtml =
         '<div class="handoff-raw-wrap">' +
-          '<textarea class="handoff-raw-textarea" data-hc-raw-text rows="8" aria-label="续接胶囊完整文本">' + esc(chip.text || "") + '</textarea>' +
+          '<textarea class="handoff-raw-textarea" data-hc-raw-text rows="9" aria-label="续接胶囊完整文本">' + esc(chip.text || "") + '</textarea>' +
           '<div class="card-meta" style="margin-top:4px;">发送时将把上述完整内容附带在消息前（随目标会话切换一并携带）。</div>' +
         '</div>';
-    } else {
-      const s = chip.structured || {};
-      bodyHtml =
-        '<div class="handoff-fields-grid">' +
-          fields.map((f) => (
-            '<label class="handoff-field-row">' +
-              '<span class="handoff-field-label">' + esc(f.label) + '</span>' +
-              '<textarea class="handoff-field-input" rows="2" data-hc-field="' + esc(f.key) + '" placeholder="' + esc(f.placeholder || "") + '">' + esc(s[f.key] || "") + '</textarea>' +
-            '</label>'
-          )).join("") +
-        '</div>' +
-        '<div class="card-meta" style="margin-top:6px;">发送时将附带完整结构化正文（而非仅标题标签）；切换新会话或其他会话时自动携带。</div>';
     }
 
     box.style.display = "block";
@@ -383,7 +360,6 @@
           '<span class="handoff-status-pill ' + statusCls + '">' + esc(statusLabel) + '</span>' +
         '</div>' +
         '<div class="chip-preview-actions">' +
-          (st === "ready" ? '<button type="button" class="btn xs" data-hc-toggle-raw>' + (handoffRawEditMode ? "结构化视图" : "全文预览") + '</button>' : '') +
           (st === "ready" ? '<button type="button" class="btn xs primary" data-hc-carry-new title="保持携带此续接胶囊并切换到新建独立会话">带去新会话</button>' : '') +
           '<button type="button" class="btn xs" data-chip-preview-close>收起</button>' +
           '<button type="button" class="btn xs danger" data-chip-preview-rm>移除</button>' +
@@ -399,10 +375,6 @@
       window.__cancelUnifiedHandoffSummarize?.();
       removeHandoffCapsule();
     });
-    box.querySelector("[data-hc-toggle-raw]")?.addEventListener("click", () => {
-      handoffRawEditMode = !handoffRawEditMode;
-      renderChipPreview();
-    });
     box.querySelector("[data-hc-carry-new]")?.addEventListener("click", () => {
       H().selectNewChatTarget?.({ toggle: false, focusInput: true, silent: true });
       toast("✓ 已切到新会话并携带续接胶囊「" + (chip.title || "历史会话") + "」");
@@ -416,24 +388,6 @@
     box.querySelector("[data-hc-cancel-summarize]")?.addEventListener("click", () => {
       window.__cancelUnifiedHandoffSummarize?.();
       removeHandoffCapsule();
-    });
-
-    box.querySelectorAll("[data-hc-field]").forEach((ta) => {
-      ta.addEventListener("input", () => {
-        const key = ta.getAttribute("data-hc-field");
-        if (!key) return;
-        const cur = getHandoffCapsule();
-        if (!cur) return;
-        const helper2 = window.__gcHandoffCapsule;
-        const nextStructured = { ...(cur.structured || {}), [key]: ta.value };
-        const updated = helper2?.updateHandoffCapsuleContent
-          ? helper2.updateHandoffCapsuleContent(cur, { structured: nextStructured })
-          : { ...cur, structured: nextStructured };
-        const idx = attachedChips.findIndex((x) => x.id === cur.id);
-        if (idx >= 0) attachedChips[idx] = updated;
-        persistHandoffCapsule();
-        scheduleDraftSave();
-      });
     });
 
     const rawTa = box.querySelector("[data-hc-raw-text]");

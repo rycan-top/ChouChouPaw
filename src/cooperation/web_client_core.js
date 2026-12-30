@@ -1038,6 +1038,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
         loadState();
       };
     });
+    window.__gcRefreshComposerPlaceholder?.();
   }
 
   function openPromptDialog(item) {

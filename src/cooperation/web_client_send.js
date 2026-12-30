@@ -9,6 +9,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     sent: { label: "已发送", icon: "✓" },
     failed: { label: "失败", icon: "!" },
   };
+  const Q_COPY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="11" height="12" rx="2.5"/><path d="M8 8V6.5A2.5 2.5 0 0 1 10.5 4h7A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H15"/></svg>';
+  const Q_ARROW_UP_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>';
+  const Q_ARROW_DOWN_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="18 13 12 19 6 13"/></svg>';
+  const Q_PAUSE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  const Q_PLAY_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  const Q_SEND_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+  const Q_CANCEL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const Q_CLOCK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>';
+  const Q_REQUEUE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
 
   let pendingImageAttachments = []; // Array<{ name, base64, dataUrl }>
   const activeDispatchingIds = new Set(); // queue item IDs actively in-flight in sendPayloadToGemini
@@ -187,9 +196,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         });
         if (r?.ok) {
           if (mode === "images") {
-            toast(imgPaths.length > 1 ? ("✓ 已复制全部 " + imgPaths.length + " 张图片（⌘V 可一次粘贴）") : "✓ 已复制图片（可直接 ⌘V 粘贴）");
+            toast(imgPaths.length > 1
+              ? (r.smartPasteArmed ? ("✓ 已复制全部 " + imgPaths.length + " 张图片（⌘V 无感一次粘贴全部）") : ("✓ 已复制全部 " + imgPaths.length + " 张图片（⌘V 可一次粘贴）"))
+              : "✓ 已复制图片（可直接 ⌘V 粘贴）");
           } else if (mode === "mixed") {
-            toast("✓ 已复制文字与 " + imgPaths.length + " 张图片（聊天框若仅支持单类型，可在 ⋯ 分别复制文字或全部图片）");
+            toast(r.smartPasteArmed
+              ? ("✓ 已复制全部文字与 " + imgPaths.length + " 张图片（⌘V 无感一次粘贴全部）")
+              : ("✓ 已复制文字与 " + imgPaths.length + " 张图片（授予辅助功能权限可 ⌘V 无感一次全贴，或在 ⋯ 分别复制）"));
           } else {
             toast(res.attachmentCount > 0 ? ("✓ 已复制文字及 " + res.attachmentCount + " 个文本附件") : "✓ 已复制文字");
           }
@@ -394,7 +407,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     bar.style.display = "flex";
     bar.innerHTML = pendingImageAttachments.map((img, idx) => (
       '<div class="unified-img-tile" data-preview-pending-img="' + idx + '" title="' + esc(img.name) + '（点击查看大图）">' +
-        '<img src="' + img.dataUrl + '" alt="' + esc(img.name) + '" />' +
+        '<img src="' + esc(img.dataUrl || img.url || "") + '" alt="' + esc(img.name) + '" />' +
         '<button class="unified-img-rm" type="button" data-rm-img="' + idx + '" aria-label="移除此图">×</button>' +
       '</div>'
     )).join("") + pendingFileAttachments.map((f, idx) => (
@@ -408,7 +421,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       tile.onclick = (e) => {
         if (e.target.closest("button")) return;
         const idx = Number(tile.dataset.previewPendingImg);
-        openQueueImagePreview(pendingImageAttachments.map((im) => ({ url: im.dataUrl, name: im.name })), idx);
+        openQueueImagePreview(pendingImageAttachments.map((im) => ({ url: im.dataUrl || im.url || "", name: im.name })), idx);
       };
     });
     bar.querySelectorAll("[data-preview-pending-file]").forEach((chip) => {
@@ -416,7 +429,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (e.target.closest("button")) return;
         const idx = Number(chip.dataset.previewPendingFile);
         const f = pendingFileAttachments[idx];
-        if (f) openQueueFilePreview({ name: f.name, size: f.size, text: f.text });
+        if (f) {
+          if (f.isExisting && f.url) openQueueFilePreview({ name: f.name, size: f.size, url: f.url });
+          else openQueueFilePreview({ name: f.name, size: f.size, text: f.text });
+        }
       };
     });
     bar.querySelectorAll("[data-rm-file]").forEach((btn) => {
@@ -994,26 +1010,38 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     stepSel.style.display = "none";
     stepChoice.style.display = "block";
 
-    const freshnessTitle = data.freshness === "stale" ? "本地总结已过期" : "本地暂无总结";
-    const freshnessReason = data.freshness_label || (data.freshness === "stale" ? "该会话已有较新对话或总结时间较久" : "该会话尚未保存过结构化总结");
+    const isFresh = data.freshness === "fresh";
+    const freshnessTitle = isFresh ? "本地已有新鲜总结" : (data.freshness === "stale" ? "本地总结已过期" : "本地暂无总结");
+    const freshnessPillCls = isFresh ? "is-ready" : "is-warn";
+    const freshnessReason = data.freshness_label || (
+      isFresh
+        ? "可直接 0 额度复用已有总结，也可再花 1 轮向旧会话重新现总结"
+        : (data.freshness === "stale" ? "该会话已有较新对话或总结时间较久" : "该会话尚未保存过结构化总结")
+    );
     const previewBits = [];
-    if (data.has_summary) previewBits.push("已有旧总结");
+    if (data.has_summary) previewBits.push(isFresh ? "本地新鲜总结" : "已有旧总结");
     if (data.prompt_count > 0) previewBits.push(data.prompt_count + " 条近期提问");
     if (data.has_git) previewBits.push("当前工作区 Git 状态");
+
+    const zeroQuotaTitle = isFresh ? "复用本地新鲜总结（立即生成）" : "用现有记录拼装（立即生成）";
+    const zeroQuotaDesc = isFresh
+      ? "不向旧会话发消息，直接复用本地已保存的新鲜总结，生成可编辑续接全文。"
+      : ("不向旧会话发消息，直接拼装本地记录" + (previewBits.length ? ("（" + esc(previewBits.join("、")) + "、HANDOFF.md）") : "（已有总结、备注、HANDOFF、近期提问与 Git 状态）") + "生成可编辑续接全文。");
+    const liveTitle = isFresh ? "重新现总结（再花 1 轮刷新）" : "现总结（推荐，结构化完整）";
 
     body.innerHTML =
       '<div class="handoff-choice-banner">' +
         '<div class="handoff-choice-source-title">来源会话：<strong>' + esc(data.title || source.title || "历史会话") + '</strong></div>' +
-        '<div class="handoff-choice-reason"><span class="handoff-status-pill is-warn">' + esc(freshnessTitle) + '</span> ' + esc(freshnessReason) + '</div>' +
+        '<div class="handoff-choice-reason"><span class="handoff-status-pill ' + freshnessPillCls + '">' + esc(freshnessTitle) + '</span> ' + esc(freshnessReason) + '</div>' +
       '</div>' +
       '<div class="handoff-choice-grid">' +
-        '<button type="button" class="handoff-choice-card is-primary" id="btnHandoffChooseLive">' +
-          '<div class="handoff-choice-card-head"><strong>现总结（推荐，结构化完整）</strong><span class="handoff-meta-pill">花 1 轮</span></div>' +
-          '<div class="card-meta">向旧会话发送结构化总结命令（目标 / 已完成 / 进行中 / 关键文件与决策 / 报错 / 下一步），完成后自动回显到队列胶囊，可预览编辑后再发新会话。</div>' +
+        '<button type="button" class="handoff-choice-card' + (isFresh ? '' : ' is-primary') + '" id="btnHandoffChooseLive">' +
+          '<div class="handoff-choice-card-head"><strong>' + liveTitle + '</strong><span class="handoff-meta-pill">花 1 轮</span></div>' +
+          '<div class="card-meta">向旧会话发送结构化总结命令（目标 / 已完成 / 进行中 / 关键文件与决策 / 报错 / 下一步），完成后自动回显全文到队列胶囊，可预览编辑后再发新会话。</div>' +
         '</button>' +
-        '<button type="button" class="handoff-choice-card" id="btnHandoffChooseAssemble">' +
-          '<div class="handoff-choice-card-head"><strong>用现有记录拼装（立即生成）</strong><span class="handoff-meta-pill">0 额度</span></div>' +
-          '<div class="card-meta">不向旧会话发消息，直接拼装本地记录' + (previewBits.length ? ('（' + esc(previewBits.join("、")) + '、HANDOFF.md）') : '（已有总结、备注、HANDOFF、近期提问与 Git 状态）') + '生成可编辑续接胶囊。</div>' +
+        '<button type="button" class="handoff-choice-card' + (isFresh ? ' is-primary' : '') + '" id="btnHandoffChooseAssemble">' +
+          '<div class="handoff-choice-card-head"><strong>' + zeroQuotaTitle + '</strong><span class="handoff-meta-pill">0 额度</span></div>' +
+          '<div class="card-meta">' + zeroQuotaDesc + '</div>' +
         '</button>' +
       '</div>' +
       '<div class="handoff-choice-foot">' +
@@ -1025,10 +1053,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       stepSel.style.display = "block";
     });
     document.getElementById("btnHandoffChooseAssemble")?.addEventListener("click", () => {
-      const cap = buildCapsuleFromServerData(data, "assembled_local");
+      const cap = buildCapsuleFromServerData(data, isFresh ? "fresh_summary" : "assembled_local");
       closeHandoffPickerDialog();
       window.__COOPERATION_HUD__?.setHandoffCapsule?.(cap, { autoExpand: true });
-      toast("✓ 已用现有记录拼装续接胶囊（0 额度，可展开编辑）");
+      toast(isFresh
+        ? ("✓ 已复用「" + cap.title + "」本地新鲜总结（0 额度，可直接编辑）")
+        : "✓ 已用现有记录拼装续接胶囊（0 额度，可直接编辑）");
       document.getElementById("queueInput")?.focus();
     });
     document.getElementById("btnHandoffChooseLive")?.addEventListener("click", () => {
@@ -1063,16 +1093,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         return cap;
       }
 
-      if (data.freshness === "fresh") {
-        const cap = buildCapsuleFromServerData(data, "fresh_summary");
-        closeHandoffPickerDialog();
-        window.__COOPERATION_HUD__?.setHandoffCapsule?.(cap, { autoExpand: true });
-        toast("✓ 已复用「" + cap.title + "」本地新鲜总结（未发消息、不花额度）");
-        document.getElementById("queueInput")?.focus();
-        return cap;
-      }
-
-      // Missing or stale summary -> explicitly show freshness status and let user pick Live vs Assemble
+      // Always let the user choose between 0-quota (reuse/assemble) and 1-turn live summarize
+      // so switching strategy on a repeated /handoff is always possible.
       renderHandoffSourceChoiceStep(source, data);
       return data;
     } catch (err) {
@@ -1151,7 +1173,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           return;
         }
       } else {
-        const sendRes = await sendPayloadToGemini({
+        let sendRes = await sendPayloadToGemini({
           text: summarizePrompt,
           auto_send: true,
           targetSessionKey: srcKey,
@@ -1159,7 +1181,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           targetConvId: srcGeminiConvId,
           checkBusyAfterSwitch: false,
           silentBackground: true,
+          bypassIdleGate: true,
         });
+        if (!sendRes?.pasted && (sendRes?.waiting_user_idle || sendRes?.background_deferred)) {
+          window.__COOPERATION_HUD__?.updateHandoffCapsule?.({
+            status: "summarizing",
+            progress_text: "正在切往「" + safeTitle + "」发送结构化总结命令…",
+          }, { autoExpand: true });
+          sendRes = await sendPayloadToGemini({
+            text: summarizePrompt,
+            auto_send: true,
+            targetSessionKey: srcKey,
+            targetSessionTitle: safeTitle,
+            targetConvId: srcGeminiConvId,
+            checkBusyAfterSwitch: false,
+            silentBackground: false,
+            bypassIdleGate: true,
+          });
+        }
         sendOk = Boolean(sendRes?.pasted);
         if (!sendOk) {
           markFailed(sendRes?.hint || "未能将总结命令发到旧会话（请确认 Gemini.app 已打开或改用现有记录拼装）");
@@ -1289,7 +1328,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         conv_id: conv_id || "",
         gemini_conv_id: gemini_conv_id || "",
         title: t,
-        label: "&" + t,
+        label: t,
         freshness: freshInfo.freshness,
         desc: summary ? String(summary).replace(/\\s+/g, " ").slice(0, 68) : (folder_name ? ("目录：" + folder_name) : "点击选择「现总结」或「现有记录拼装」"),
         kind: kindLabel,
@@ -1500,9 +1539,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 3a15 15 0 0 1 4 9 15 15 0 0 1-4 9 15 15 0 0 1-4-9 15 15 0 0 1 4-9z"/></svg></span>';
     }
-    if (trigger === "&") {
-      return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>';
-    }
     return '<span class="composer-cmd-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>';
   }
 
@@ -1541,9 +1577,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }).join("");
     const footLeft = trigger === "@"
       ? "@ 输入内容即可搜索更多"
-      : trigger === "&"
-        ? "& 续接历史会话上下文"
-        : "/ 模板与快捷指令";
+      : "/ 模板与快捷指令";
     composerCmdPopEl.innerHTML =
       '<div class="composer-cmd-list">' + bodyHtml + '</div>' +
       '<div class="composer-cmd-foot"><span>' + esc(footLeft) + '</span><span class="composer-cmd-foot-keys">↑↓ 选择 · ↵/Tab 填入 · Esc 关闭</span></div>';
@@ -1638,9 +1672,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           kind: "自定义",
         });
       }
-    } else if (trigger === "&") {
-      const candidates = collectHandoffCandidateSessions(qLow);
-      for (const c of candidates) rawItems.push(c);
     } else if (trigger === "/") {
       const builtins = [
         { action: "handoff_summarize", label: "/handoff", desc: "续接历史会话（统一入口：选来源会话生成可编辑续接胶囊）", kind: "续接" },
@@ -1683,6 +1714,38 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     };
     renderComposerCmdPopover();
   }
+
+  function buildComposerShortcutPlaceholder() {
+    const customShortcuts = [...(state.prompts || [])]
+      .sort((a, b) => {
+        if (Boolean(b.is_pinned) !== Boolean(a.is_pinned)) return b.is_pinned ? 1 : -1;
+        const uDiff = Number(b.usage_count || 0) - Number(a.usage_count || 0);
+        if (uDiff !== 0) return uDiff;
+        return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+      })
+      .map((p) => String(p?.title || "").trim())
+      .filter(Boolean);
+    const previewNames = customShortcuts.slice(0, 4).map((t) => "/" + t);
+    const moreCount = Math.max(0, customShortcuts.length - previewNames.length);
+    const isEn = window.__gcI18n?.getLang?.() === "en";
+    if (isEn) {
+      const customPart = previewNames.length
+        ? (" · Custom: " + previewNames.join(", ") + (moreCount > 0 ? (" +" + moreCount) : ""))
+        : "";
+      return "Message Gemini… / shortcuts (/handoff, /new, /clear" + customPart + "), @ mention, ⌘V paste image (↵ send, ⇧↵ newline)";
+    }
+    const customPart = previewNames.length
+      ? (" · 自定义：" + previewNames.join("、") + (moreCount > 0 ? (" 等" + customShortcuts.length + "项") : ""))
+      : "";
+    return "输入消息，输入 / 唤起快捷指令（/handoff 续接、/new 新会话、/clear 清空" + customPart + "），@ 提及扩展/MCP，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）";
+  }
+
+  function refreshComposerShortcutPlaceholder() {
+    if (!queueInputEl) return;
+    queueInputEl.placeholder = buildComposerShortcutPlaceholder();
+  }
+  window.__gcRefreshComposerPlaceholder = refreshComposerShortcutPlaceholder;
+  refreshComposerShortcutPlaceholder();
 
   let _composerInputRaf = 0;
   function scheduleComposerCmdCheck() {
@@ -1759,6 +1822,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         return;
       }
     }
+    if (e.key === "Escape" && queueEditState.mode === "edit_queue") {
+      e.preventDefault();
+      cancelQueueItemEdit({ hasOpenPopup: false });
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229) {
       if (document.getElementById("atFilePopover")?.classList.contains("open")) return;
       e.preventDefault();
@@ -1786,6 +1854,183 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   const sessionDrainState = new Map(); // session_key -> { lastSentAt, seenBusyAfterSend, consecutiveIdle, nextCheckAt }
   let editingQueueItemId = null;
   let editingQueueDraft = null;
+  let queueEditState = __gcComposerState.createQueueEditComposerState();
+  let isSavingQueueEdit = false;
+
+  function captureMainComposerSnapshot() {
+    const inputEl = document.getElementById("queueInput");
+    const skipMcpEl = document.getElementById("chkQueueSkipMcp");
+    return {
+      text: String(inputEl?.value || ""),
+      images: pendingImageAttachments.map((im) => ({ ...im })),
+      files: pendingFileAttachments.map((f) => ({ ...f })),
+      target: { ...selectedQueueTarget },
+      skipMcp: Boolean(skipMcpEl?.checked),
+      channel: queueSendChannel === "web" ? "web" : "app",
+      timingMode: queueSendTimingMode === "scheduled" ? "scheduled" : "now",
+    };
+  }
+
+  function applyComposerSnapshotToUi(snap, { focus = false } = {}) {
+    if (!snap) return;
+    const inputEl = document.getElementById("queueInput");
+    const skipMcpEl = document.getElementById("chkQueueSkipMcp");
+    if (inputEl) {
+      inputEl.value = String(snap.text || "");
+      if (queueEditState.mode === "compose") {
+        window.__gcSaveQueueDraft?.(inputEl.value);
+      }
+    }
+    pendingImageAttachments = Array.isArray(snap.images) ? snap.images.map((im) => ({ ...im })) : [];
+    pendingFileAttachments = Array.isArray(snap.files) ? snap.files.map((f) => ({ ...f })) : [];
+    renderQueueImagesBar();
+    if (skipMcpEl) skipMcpEl.checked = Boolean(snap.skipMcp);
+    if (snap.target && typeof snap.target === "object") {
+      selectedQueueTarget = {
+        mode: snap.target.mode || "auto",
+        session_key: snap.target.session_key || "",
+        session_title: snap.target.session_title || "",
+        gemini_conv_id: snap.target.gemini_conv_id || "",
+      };
+    }
+    const nextCh = snap.channel === "web" ? "web" : "app";
+    if (queueSendChannel !== nextCh) {
+      queueSendChannel = nextCh;
+      try { applyQueueChannelUi(); } catch {}
+    }
+    renderQueueTargetSelect(true);
+    updateSendButtonLabel();
+    if (focus && inputEl) {
+      inputEl.focus();
+      try { inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length); } catch {}
+    }
+  }
+
+  function syncQueueEditModeBarUi(task = null) {
+    const bar = document.getElementById("queueEditModeBar");
+    const textEl = document.getElementById("queueEditModeText");
+    const box = document.getElementById("unifiedComposerBox");
+    const isEd = queueEditState.mode === "edit_queue" && Boolean(queueEditState.editingTaskId);
+    editingQueueItemId = isEd ? queueEditState.editingTaskId : null;
+    if (box) box.classList.toggle("is-editing-queue", isEd);
+    if (bar) bar.style.display = isEd ? "flex" : "none";
+    if (isEd && textEl) {
+      const targetItem = task || (state.queue || []).find((x) => x.id === queueEditState.editingTaskId);
+      const preview = String(targetItem?.content || "").replace(/\\s+/g, " ").trim();
+      const shortPreview = preview.length > 26 ? preview.slice(0, 26) + "…" : preview;
+      textEl.textContent = shortPreview
+        ? ("正在编辑待发送消息：「" + shortPreview + "」")
+        : "正在编辑待发送消息";
+    }
+    updateSendButtonLabel();
+  }
+
+  function openQueueItemInMainComposer(id) {
+    const targetItem = (state.queue || []).find((x) => x.id === id);
+    if (!targetItem) return;
+    const res = __gcComposerState.enterQueueEditState(queueEditState, {
+      currentComposer: captureMainComposerSnapshot(),
+      task: targetItem,
+    });
+    if (!res.ok) {
+      toast("该消息已开始发送或已完成，无法编辑");
+      return;
+    }
+    window.__gcStopVoiceInputIfActive?.();
+    composerCmdDismissed = null;
+    closeComposerCmdPopover();
+    queueEditState = res.nextState;
+    editingQueueDraft = null;
+    applyComposerSnapshotToUi(res.editorState, { focus: true });
+    syncQueueEditModeBarUi(targetItem);
+    renderQueue(true);
+    try {
+      document.getElementById("unifiedComposerBox")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch {}
+  }
+
+  function cancelQueueItemEdit({ hasOpenPopup = false, silent = false } = {}) {
+    const res = __gcComposerState.cancelQueueEditState(queueEditState, { hasOpenPopup });
+    if (res.effects?.closePopups) {
+      composerCmdDismissed = null;
+      closeComposerCmdPopover();
+    }
+    if (!res.exited) return;
+    window.__gcStopVoiceInputIfActive?.();
+    queueEditState = res.nextState;
+    editingQueueDraft = null;
+    applyComposerSnapshotToUi(res.restoreComposer, { focus: true });
+    syncQueueEditModeBarUi();
+    renderQueue(true);
+    if (!silent) toast("已取消编辑，原草稿已还原");
+    if (res.effects?.scheduleDrain && autoDrainEnabled) autoDrainStep();
+  }
+
+  async function saveQueueItemEdit() {
+    if (isSavingQueueEdit) return;
+    const res = __gcComposerState.commitQueueEditState(queueEditState, captureMainComposerSnapshot());
+    if (!res.ok) {
+      if (res.reason === "EMPTY_CONTENT") toast("内容、图片和附件不能同时为空");
+      return;
+    }
+    window.__gcStopVoiceInputIfActive?.();
+    composerCmdDismissed = null;
+    closeComposerCmdPopover();
+    const { payload } = res;
+    const origItem = (state.queue || []).find((x) => x.id === payload.taskId);
+    const body = {
+      content: payload.content,
+      updated_by: "User",
+      keep_image_indices: payload.keep_image_indices,
+      images: payload.images,
+      keep_attachment_indices: payload.keep_attachment_indices,
+      attachments: payload.attachments,
+      skip_mcp: Boolean(payload.skipMcp),
+      target_channel: payload.channel === "web" ? "web" : "app",
+    };
+    let sessionChanged = false;
+    if (payload.target) {
+      let nextSessKey = origItem?.session_key || "sess_default";
+      let nextSessTitle = origItem?.session_title || "默认会话";
+      let nextConvId = origItem?.gemini_conv_id || "";
+      if (payload.target.mode === "new") {
+        nextSessKey = "sess_new_" + Date.now();
+        nextSessTitle = "新会话";
+        nextConvId = "";
+      } else if (payload.target.mode === "session" || payload.target.mode === "web_session") {
+        nextSessKey = payload.target.session_key || nextSessKey;
+        nextSessTitle = payload.target.session_title || nextSessTitle;
+        nextConvId = payload.target.gemini_conv_id || "";
+      }
+      sessionChanged = nextSessKey !== (origItem?.session_key || "sess_default");
+      body.session_key = nextSessKey;
+      body.session_title = nextSessTitle;
+      body.gemini_conv_id = nextConvId;
+      if (sessionChanged) body.append_to_tail = true;
+    }
+    isSavingQueueEdit = true;
+    try {
+      await api("/api/cooperation/queue/" + encodeURIComponent(payload.taskId), {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      queueEditState = res.nextState;
+      editingQueueDraft = null;
+      applyComposerSnapshotToUi(res.restoreComposer, { focus: true });
+      syncQueueEditModeBarUi();
+      toast(sessionChanged ? ("已保存并移至「" + body.session_title + "」队列") : "已更新待发送消息（顺序不变）");
+      await loadState();
+      if (autoDrainEnabled) autoDrainStep();
+    } catch (err) {
+      toast("保存失败：" + (err?.message || err));
+    } finally {
+      isSavingQueueEdit = false;
+    }
+  }
+
+  document.getElementById("btnCancelQueueEditMode")?.addEventListener("click", () => {
+    cancelQueueItemEdit({ hasOpenPopup: false });
+  });
   let isSubmittingQueue = false;
   let inFlightNewChatPromise = null;
   let _staleInProgressNotified = false;
@@ -2108,6 +2353,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   function updateSendButtonLabel() {
     const labelEl = document.getElementById("btnAddQueueLabel");
     if (!labelEl) return;
+    if (queueEditState.mode === "edit_queue") {
+      labelEl.textContent = "保存修改 · ↵";
+      return;
+    }
     if (queueSendTimingMode === "scheduled") {
       labelEl.textContent = "加入定时队列 · ↵";
       return;
@@ -2776,7 +3025,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   window.__refreshScheduleStatusSummary = refreshScheduleStatusSummary;
 
   function updateQueueScheduleBarUi() {
-    const pickerRow = document.getElementById("queueSchedulePickerRow");
     const limitHint = document.getElementById("queueScheduleLimitHint");
     const btnNow = document.getElementById("btnScheduleModeNow");
     const btnLater = document.getElementById("btnScheduleModeLater");
@@ -2790,17 +3038,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       btnLater.classList.toggle("active", isSched);
       btnLater.setAttribute("aria-checked", isSched ? "true" : "false");
     }
-    if (pickerRow) pickerRow.style.display = isSched ? "flex" : "none";
-    if (isSched && input && !input.value) {
-      input.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+    if (input) {
+      input.style.display = isSched ? "inline-flex" : "none";
+      if (isSched && !input.value) {
+        input.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
+      }
     }
     if (limitHint) {
       if (isSched) {
         const cnt = Number(latestScheduleSummary?.today_count || 0);
-        const lim = Number(latestScheduleSummary?.daily_limit || state?.settings?.scheduled_daily_limit || 10);
-        limitHint.textContent = "今日定时 " + cnt + "/" + lim;
+        limitHint.textContent = "今日定时 " + cnt;
         limitHint.style.display = "inline";
-        limitHint.classList.toggle("is-warn", cnt >= lim);
+        limitHint.classList.remove("is-warn");
       } else {
         limitHint.style.display = "none";
       }
@@ -2866,14 +3115,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     queueSendTimingMode = "scheduled";
     await refreshScheduleStatusSummary();
     updateQueueScheduleBarUi();
-  });
-  document.getElementById("btnSchedQuick1h")?.addEventListener("click", () => {
-    const inp = document.getElementById("queueScheduleInput");
-    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("1h"));
-  });
-  document.getElementById("btnSchedQuickTom8")?.addEventListener("click", () => {
-    const inp = document.getElementById("queueScheduleInput");
-    if (inp) inp.value = toLocalDatetimeInputValue(computeQuickScheduleDate("tomorrow_8am"));
   });
   document.getElementById("btnReschedQuick1h")?.addEventListener("click", () => {
     const inp = document.getElementById("rescheduleDatetimeInput");
@@ -3281,19 +3522,35 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const clearDoneBtn = document.getElementById("btnClearSentQueue");
     if (clearDoneBtn) clearDoneBtn.style.display = queueSubTab === "done" ? "" : "none";
     const container = document.getElementById("queueList");
-    // Preserve active inline editor, drag-and-drop, or open overflow menu when background refreshes arrive
+    // Preserve drag-and-drop or open overflow menu when background refreshes arrive
     if (!forceRender && (
       queueDragActive ||
-      (editingQueueItemId && container.contains(document.activeElement)) ||
       container.querySelector("details.more-menu[open]")
     )) {
       queueRenderDeferredWhileInteracting = true;
       return;
     }
     queueRenderDeferredWhileInteracting = false;
-    if (editingQueueItemId && !items.some((x) => x.id === editingQueueItemId)) {
-      editingQueueItemId = null;
-      editingQueueDraft = null;
+    if (queueEditState.mode === "edit_queue") {
+      const recon = __gcComposerState.reconcileQueueEditState(
+        queueEditState,
+        captureMainComposerSnapshot(),
+        items,
+      );
+      if (recon.changed) {
+        if (recon.effects?.stopSpeech) window.__gcStopVoiceInputIfActive?.();
+        queueEditState = recon.nextState;
+        editingQueueDraft = null;
+        if (!recon.keptEdits && recon.restoreComposer) {
+          applyComposerSnapshotToUi(recon.restoreComposer, { focus: false });
+        }
+        syncQueueEditModeBarUi();
+        if (recon.effects?.notifyRemoved) {
+          toast(recon.keptEdits
+            ? "该待发送消息已被移除或开始发送，你的修改已保留在输入框"
+            : "该待发送消息已被移除或开始发送，已退出编辑");
+        }
+      }
     }
 
     // Fast signature diff: split structural queue signature from volatile session badge state
@@ -3449,40 +3706,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           : (item.has_image ? [{ url: "/api/cooperation/queue/" + encodeURIComponent(item.id) + "/image", name: "附带图片" }] : []);
         const thumbHtml = imgList.length
           ? '<div class="queue-thumbs-row">' +
-              imgList.slice(0, 4).map((im, idx) => '<img class="queue-thumb" data-q-preview-img-item="' + esc(item.id) + '" data-q-preview-img-idx="' + idx + '" src="' + esc(im.url) + '" alt="' + esc(im.name || "附带图片") + '" title="' + esc(im.name || "附带图片") + '（点击查看大图）" />').join("") +
+              imgList.slice(0, 4).map((im, idx) => '<img class="queue-thumb" data-q-preview-img-item="' + esc(item.id) + '" data-q-preview-img-idx="' + idx + '" src="' + esc(im.url) + '" alt="' + esc(im.name || "附带图片") + '" title="' + esc(im.name || "附带图片") + '（点击查看大图，右键复制图片）" />').join("") +
               (imgList.length > 4 ? '<span class="tag-quiet" data-q-preview-img-item="' + esc(item.id) + '" data-q-preview-img-idx="4" style="cursor:pointer;" title="点击查看全部图片">+' + (imgList.length - 4) + '</span>' : '') +
             '</div>'
           : "";
 
-        if (isEditing) {
-          const editTargetTitle = (editingQueueDraft && editingQueueDraft.id === item.id && editingQueueDraft.targetSession?.session_title)
-            || item.session_title || "默认会话";
-          return \`
-            <div class="queue-item \${esc(st)}">
-              <span class="queue-num">\${badgeNum}</span>
-              <div class="queue-edit-box" data-q-edit-box="\${esc(item.id)}">
-                <textarea class="queue-edit-textarea" data-q-edit-input="\${esc(item.id)}" placeholder="编辑排队内容，或直接 ⌘V 粘贴 / 拖入图片与文件…" aria-label="编辑排队内容">\${esc(item.content)}</textarea>
-                <div class="unified-img-strip" data-q-edit-imgs="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
-                <div class="queue-file-chips" data-q-edit-files="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
-                <div class="queue-edit-target-row">
-                  <span>发送会话：</span>
-                  <button class="btn xs" type="button" data-q-edit-sess="\${esc(item.id)}" title="变更此条消息要发送到的目标会话">⇄ \${esc(editTargetTitle)}</button>
-                </div>
-                <div class="queue-edit-actions" style="justify-content:space-between;align-items:center;gap:8px;">
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button class="btn xs" type="button" data-q-edit-add-img="\${esc(item.id)}" title="选择或追加图片与文本类文件（txt/md/json/csv/代码等）">+ 附件</button>
-                    <input type="file" multiple data-q-edit-file="\${esc(item.id)}" style="display:none;" />
-                    <span class="card-meta" data-q-edit-img-hint="\${esc(item.id)}" style="display:none;"></span>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button class="btn xs" type="button" data-q-cancel="\${esc(item.id)}">取消 (Esc)</button>
-                    <button class="btn xs primary" type="button" data-q-save="\${esc(item.id)}">保存 (↵)</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          \`;
-        }
+        const editingBadgeHtml = isEditing
+          ? '<span class="queue-editing-pill">正在主输入框编辑</span>'
+          : '';
 
         const canDrag = isPending && pendingInGroup > 1;
         const isActivelySending = st === "in_progress" && activeDispatchingIds.has(item.id);
@@ -3513,9 +3744,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             '</div>'
           : '';
         return \`
-          <div class="queue-item \${esc(st)}\${pauseCls}\${isScheduledItem ? ' is-scheduled-card' : ''}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击直接编辑"' : ''}>
+          <div class="queue-item \${esc(st)}\${pauseCls}\${isScheduledItem ? ' is-scheduled-card' : ''}\${isEditing ? ' is-being-edited' : ''}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击在主输入框编辑"' : ''}>
             <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isScheduledItem ? "⏰" : (isPausedSelf ? "⏸" : badgeNum)}</span>
             <div class="queue-body">
+              \${editingBadgeHtml}
               \${schedStripHtml}
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" title="\${isEditable ? '点击展开/收起，双击编辑' : '点击展开/收起全文'}">\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
@@ -3536,36 +3768,35 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             </div>
             <div class="queue-row-actions">
               \${itemChPill}
-              <button class="btn xs" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" title="\${imgList.length ? '一键复制文字与图片（可在 ⋯ 分别复制文字或全部图片）' : '一键复制消息与文本附件'}">复制</button>
+              \${isPending && pendingInGroup > 1 ? '<button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="up" aria-label="上移" title="上移"' + (pendingIdx <= 1 ? ' disabled' : '') + '>' + Q_ARROW_UP_SVG + '</button><button class="btn xs q-icon-btn" type="button" data-q-move="' + esc(item.id) + '" data-dir="down" aria-label="下移" title="下移"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>' + Q_ARROW_DOWN_SVG + '</button>' : ''}
+              <button class="btn xs q-icon-btn" type="button" data-q-copy="\${esc(item.id)}" data-q-copy-mode="auto" aria-label="复制" title="\${imgList.length ? '一键全部复制（文字与图片）' : '一键复制'}">\${Q_COPY_SVG}</button>
               \${isScheduledItem && (item.schedule_status === "scheduled" || item.schedule_status === "due") ? (
-                '<button class="btn xs" type="button" data-q-sched-resched="' + esc(item.id) + '" title="修改定时发送时间">改期</button>' +
+                '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="改期" title="修改定时发送时间">' + Q_CLOCK_SVG + '</button>' +
                 (isPausedSelf
-                  ? '<button class="btn xs primary" type="button" data-q-sched-resume="' + esc(item.id) + '" title="恢复定时发送">恢复</button>'
-                  : '<button class="btn xs" type="button" data-q-sched-pause="' + esc(item.id) + '" title="暂停此定时任务">暂停</button>') +
-                '<button class="btn xs danger" type="button" data-q-sched-cancel="' + esc(item.id) + '" title="取消此定时任务">取消</button>'
+                  ? '<button class="btn xs q-icon-btn primary" type="button" data-q-sched-resume="' + esc(item.id) + '" aria-label="取消暂停" title="取消暂停，恢复定时发送">' + Q_PLAY_SVG + '</button>'
+                  : '<button class="btn xs q-icon-btn" type="button" data-q-sched-pause="' + esc(item.id) + '" aria-label="暂停" title="暂停此定时任务">' + Q_PAUSE_SVG + '</button>') +
+                '<button class="btn xs q-icon-btn danger" type="button" data-q-sched-cancel="' + esc(item.id) + '" aria-label="取消定时" title="取消此定时任务">' + Q_CANCEL_SVG + '</button>'
               ) : ''}
               \${isScheduledItem && (item.schedule_status === "failed" || item.schedule_status === "expired") ? (
                 '<button class="btn xs primary" type="button" data-q-sched-retry="' + esc(item.id) + '" title="手动单次重试发送">手动重试</button>' +
-                '<button class="btn xs" type="button" data-q-sched-resched="' + esc(item.id) + '" title="重新选择定时时间">改期</button>'
+                '<button class="btn xs q-icon-btn" type="button" data-q-sched-resched="' + esc(item.id) + '" aria-label="改期" title="重新选择定时时间">' + Q_CLOCK_SVG + '</button>'
               ) : ''}
               \${!isScheduledItem && isPending && (item.delivery_status === "failed" || item.delivery_status === "delayed") ? '<button class="btn xs primary" type="button" data-q-retry-deliver="' + esc(item.id) + '" title="重新自动投递到 Gemini.app">重新投递</button>' : ''}
               \${!isScheduledItem && isPending ? (isPausedSelf
-                ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
-                : '<button class="btn xs" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" title="暂停此条及后续消息发送">暂停</button>' + (!isBlockedByPause ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : '')
+                ? '<button class="btn xs q-icon-btn primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" aria-label="取消暂停" title="取消暂停，恢复本条及后续消息发送">' + Q_PLAY_SVG + '</button>'
+                : '<button class="btn xs q-icon-btn" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" aria-label="暂停" title="暂停此条及后续消息发送">' + Q_PAUSE_SVG + '</button>' + (!isBlockedByPause ? '<button class="btn xs q-icon-btn primary" type="button" data-q-send-now="' + esc(item.id) + '" aria-label="立即发" title="立即发送此条消息到目标会话">' + Q_SEND_SVG + '</button>' : '')
               ) : ''}
               \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="核对报错后继续发送本会话后面的队列">继续发送</button>' : ''}
               \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并继续发本会话后面的消息">已发出，继续</button>' : ''}
               <details class="more-menu" style="position:relative;">
                 <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
                 <div class="more-popover" style="right:0;min-width:130px;">
-                  \${imgList.length && parsed.displayText ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="text">仅复制文字</button>' : ''}
-                  \${imgList.length ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="images">复制全部图片 (' + imgList.length + ')</button>' : ''}
-                  \${imgList.length ? '<div class="more-sep"></div>' : ''}
+                  \${(parsed.displayText || (item.attachments || []).length) ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="text">复制文字</button>' : ''}
+                  \${imgList.length ? '<button class="more-item" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="images">复制图片' + (imgList.length > 1 ? ' (' + imgList.length + ')' : '') + '</button>' : ''}
+                  \${(parsed.displayText || (item.attachments || []).length || imgList.length) ? '<div class="more-sep"></div>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-switch-ch="' + esc(item.id) + '">' + (itemIsWeb ? '切到 Gemini.app' : '切到网页版') + '</button>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
-                  \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="up"' + (pendingIdx <= 1 ? ' disabled' : '') + '>上移</button>' : ''}
-                  \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="down"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>下移</button>' : ''}
                   <button class="more-item" type="button" data-q-toggle="\${esc(item.id)}">标为完成</button>
                   <div class="more-sep"></div>
                   <button class="more-item danger" type="button" data-q-del="\${esc(item.id)}" title="删除此条消息">删除</button>
@@ -3606,8 +3837,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 ctxTiny +
                 chBadge +
                 '<span class="card-meta" style="flex-shrink:0;">' + esc(stLabel) + (tStr ? ' · ' + esc(tStr) : '') + '</span>' +
-                '<button class="btn xs" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="auto" title="一键复制此条内容" style="flex-shrink:0;padding:2px 7px;font-size:11px;">复制</button>' +
-                '<button class="btn xs" type="button" data-q-requeue="' + esc(item.id) + '" title="重新放回待发队列" style="flex-shrink:0;padding:2px 7px;font-size:11px;">重回队列</button>' +
+                '<button class="btn xs q-icon-btn" type="button" data-q-copy="' + esc(item.id) + '" data-q-copy-mode="auto" aria-label="复制" title="一键全部复制" style="flex-shrink:0;">' + Q_COPY_SVG + '</button>' +
+                '<button class="btn xs q-icon-btn" type="button" data-q-requeue="' + esc(item.id) + '" aria-label="重回队列" title="重新放回待发队列" style="flex-shrink:0;">' + Q_REQUEUE_SVG + '</button>' +
                 '<button class="queue-done-del" type="button" data-q-del="' + esc(item.id) + '" aria-label="删除" title="删除此条">×</button>' +
               '</div>'
             );
@@ -3901,47 +4132,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     };
 
     const openInlineEditor = (id) => {
-      const targetItem = items.find((x) => x.id === id);
-      const existingImgs = Array.isArray(targetItem?.images) && targetItem.images.length
-        ? targetItem.images.map((im, idx) => ({
-            index: Number.isInteger(im.index) ? im.index : idx,
-            url: im.url,
-            name: im.name || ("图片 " + (idx + 1)),
-          }))
-        : (targetItem?.has_image
-            ? [{ index: 0, url: "/api/cooperation/queue/" + encodeURIComponent(id) + "/image", name: "附带图片" }]
-            : []);
-      const existingFiles = (Array.isArray(targetItem?.attachments) ? targetItem.attachments : [])
-        .filter((a) => !a.cleaned)
-        .map((a, idx) => ({
-          index: Number.isInteger(a.index) ? a.index : idx,
-          name: a.name || ("附件 " + (idx + 1)),
-          size: Number(a.size || 0),
-        }));
-      editingQueueItemId = id;
-      editingQueueDraft = {
-        id,
-        existingImages: existingImgs,
-        newImages: [],
-        existingFiles,
-        newFiles: [],
-        targetSession: {
-          session_key: targetItem?.session_key || "sess_default",
-          session_title: targetItem?.session_title || "默认会话",
-          gemini_conv_id: targetItem?.gemini_conv_id || "",
-        },
-      };
-      renderQueue(true);
-      const ta = container.querySelector('[data-q-edit-input="' + CSS.escape(editingQueueItemId) + '"]');
-      if (ta) {
-        ta.focus();
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-      }
+      openQueueItemInMainComposer(id);
     };
-    if (editingQueueItemId) {
-      renderInlineEditImages(editingQueueItemId);
-      renderInlineEditFiles(editingQueueItemId);
-    }
     container.querySelectorAll("[data-q-copy]").forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -3950,16 +4142,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       };
     });
     container.querySelectorAll("[data-q-preview-img-item]").forEach((el) => {
-      el.onclick = (e) => {
-        e.stopPropagation();
+      const resolveImgs = () => {
         const itemId = el.dataset.qPreviewImgItem;
         const idx = Number(el.dataset.qPreviewImgIdx) || 0;
         const item = (state?.queue || []).find((x) => x.id === itemId);
-        if (!item) return;
+        if (!item) return null;
         const imgList = Array.isArray(item.images) && item.images.length
           ? item.images
           : (item.has_image ? [{ url: "/api/cooperation/queue/" + encodeURIComponent(item.id) + "/image", name: "附带图片" }] : []);
-        openQueueImagePreview(imgList, idx);
+        return { imgList, idx };
+      };
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const resolved = resolveImgs();
+        if (resolved) openQueueImagePreview(resolved.imgList, resolved.idx);
+      };
+      el.oncontextmenu = (e) => {
+        const resolved = resolveImgs();
+        const target = resolved?.imgList?.[resolved.idx];
+        if (!target) return;
+        e.preventDefault();
+        e.stopPropagation();
+        copySingleImageToClipboard(target);
       };
     });
     container.querySelectorAll("[data-q-preview-file-item]").forEach((el) => {
@@ -4577,7 +4781,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let cachedSidebarConversations = [];
 
   async function autoDrainStep() {
-    if (!autoDrainEnabled || autoDrainRunning || editingQueueItemId || isSubmittingQueue) return;
+    if (!autoDrainEnabled || autoDrainRunning || isSubmittingQueue) return;
     autoDrainRunning = true;
     autoDrainTurboMode = false;
     try {
@@ -4667,6 +4871,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (!matching.length && !matchingVerify.length) continue;
         if (blockedSessions.has(sKey) && !matchingVerify.length) continue;
         if (matching.length && matching[0].is_paused) continue;
+        if (__gcComposerState.shouldBlockSessionDispatchForEdit(queueEditState, sKey, matching)) continue;
 
         const st = getOrCreateDrainState(sKey);
         if (st.nextCheckAt && now < st.nextCheckAt) continue;
@@ -4804,7 +5009,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           try {
             const vRes = await api("/api/cooperation/verify-gate/run", {
               method: "POST",
-              body: JSON.stringify({ session_key: sKey, queue_item_id: vItem.id }),
+              body: JSON.stringify({ session_key: sKey, queue_item_id: vItem.id, auto: true }),
             });
             if (vRes.action === "retry") toast("自动校验未通过，已安排第 " + vRes.retry_count + "/" + vRes.max_retries + " 次修复");
             else if (!vRes.passed) toast("自动修复已达上限，队列已暂停，请查看报错");
@@ -5098,6 +5303,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         createNewChat: Boolean(opts.createNewChat),
         silentBackground: Boolean(opts.silentBackground),
         allowMediaAutoActivate: Boolean(opts.allowMediaAutoActivate),
+        bypassIdleGate: Boolean(opts.bypassIdleGate),
         clientIdleSeconds: typeof opts.clientIdleSeconds === "number" ? opts.clientIdleSeconds : 999,
         clientComposing: Boolean(opts.clientComposing),
       };
@@ -5165,6 +5371,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
         silentBackground: Boolean(payload.silentBackground),
         allowMediaAutoActivate: Boolean(payload.allowMediaAutoActivate),
+        bypassIdleGate: Boolean(payload.bypassIdleGate),
         clientIdleSeconds: typeof payload.clientIdleSeconds === "number" ? payload.clientIdleSeconds : 999,
         clientComposing: Boolean(payload.clientComposing),
         onLateResult: (item && item.id && claimToken) ? async (lateRes) => {
@@ -5209,6 +5416,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   async function submitQueueInput() {
+    if (queueEditState.mode === "edit_queue") {
+      return saveQueueItemEdit();
+    }
     const inputEl = document.getElementById("queueInput");
     const skipMcpEl = document.getElementById("chkQueueSkipMcp");
     const skipMcpFlag = Boolean(skipMcpEl?.checked);
@@ -5321,39 +5531,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         confirm_over_limit: confirmOverLimit,
       });
       try {
-        let resp = await fetch("/api/cooperation/queue", {
+        const resp = await fetch("/api/cooperation/queue", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Cooperation-Token": window.__COOPERATION_TOKEN__ || "",
           },
-          body: JSON.stringify(buildSchedBody(false)),
+          body: JSON.stringify(buildSchedBody(true)),
         });
-        let data = await resp.json().catch(() => ({}));
-        if (resp.status === 409 && data?.code === "DAILY_LIMIT_EXCEEDED") {
-          const limMsg = data.error || "今日定时发送已达上限，确定要继续添加吗？";
-          const confirmed = typeof showThemeConfirmDialog === "function"
-            ? await showThemeConfirmDialog({
-                title: "今日定时发送已达上限",
-                message: limMsg,
-                confirmLabel: "继续添加",
-                cancelLabel: "取消",
-              })
-            : window.confirm(limMsg);
-          if (!confirmed) {
-            restoreComposer();
-            return;
-          }
-          resp = await fetch("/api/cooperation/queue", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Cooperation-Token": window.__COOPERATION_TOKEN__ || "",
-            },
-            body: JSON.stringify(buildSchedBody(true)),
-          });
-          data = await resp.json().catch(() => ({}));
-        }
+        const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data?.ok) {
           restoreComposer();
           toast("安排定时发送失败：" + (data?.error || ("HTTP " + resp.status)));
@@ -6871,6 +7057,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     let voiceLastLevelAt = 0;
     let voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0);
     let isApplyingVoiceText = false;
+    let isInputComposing = false;
+    let voiceReanchorTimer = null;
+
+    function clearVoiceReanchorTimer() {
+      if (voiceReanchorTimer) {
+        clearTimeout(voiceReanchorTimer);
+        voiceReanchorTimer = null;
+      }
+    }
 
     function saveQueueDraft(val) {
       if (typeof window.__gcSaveQueueDraft === "function") {
@@ -6946,7 +7141,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (w <= 0) return VOICE_WAVE_DEFAULT_BARS;
       const innerW = Math.max(0, w - 4);
       // 2px bar + 2px gap (4px pitch) fills 100% of available width densely without sparse dots
-      return Math.max(16, Math.min(280, Math.floor((innerW + 2) / 4)));
+      return Math.max(4, Math.min(280, Math.floor((innerW + 2) / 4)));
     }
 
     function renderVoiceWaveBars() {
@@ -6960,7 +7155,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           bars[i].style.height = "2px";
           bars[i].style.opacity = "0.45";
         } else {
-          const px = Math.round(3 + amp * 19);
+          const px = Math.round(3 + amp * 15);
           bars[i].style.height = px + "px";
           bars[i].style.opacity = (0.62 + amp * 0.38).toFixed(2);
         }
@@ -7029,6 +7224,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       stopVoiceTimer();
       stopVoiceWaveFallback();
       const res = voiceCtrl.cancelSession();
+      clearVoiceReanchorTimer();
       if (res.restored) {
         const isQueueVisible = Boolean(document.getElementById("view-queue")?.classList.contains("active"));
         isApplyingVoiceText = true;
@@ -7074,12 +7270,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       voiceWaveSamples = new Array(VOICE_WAVE_DEFAULT_BARS).fill(0);
       const barsHtml = Array.from({ length: VOICE_WAVE_DEFAULT_BARS }, () => "<span></span>").join("");
-      const trashSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-      const stopSvg = '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
+      const stopSvg = '<svg width="8" height="8" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/></svg>';
       inlineVoiceBarEl.className = "queue-voice-inline-pill is-listening";
       inlineVoiceBarEl.innerHTML =
         '<span class="voice-pill-meta">' +
-          '<button type="button" class="voice-pill-btn voice-pill-discard" data-voice-discard="1" title="取消并丢弃本次录音" aria-label="取消并丢弃本次录音">' + trashSvg + '</button>' +
+          '<span class="voice-pill-rec-dot" aria-hidden="true"></span>' +
           '<span class="voice-pill-timer" data-voice-timer="1">' + esc(formatVoiceDuration(voiceElapsedSec)) + '</span>' +
         '</span>' +
         '<span class="voice-pill-wave" data-voice-wave="1" aria-hidden="true">' + barsHtml + '</span>' +
@@ -7184,13 +7379,61 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
-    // Persist draft on manual edit & freeze voice anchor so subsequent partial/final events
-    // from the same utterance NEVER splice or repeat already-displayed text.
+    function performVoiceReanchor() {
+      clearVoiceReanchorTimer();
+      if (!voiceListening || isInputComposing) return;
+      const val = String(inputEl.value || "");
+      const hasSel = typeof inputEl.selectionStart === "number" && typeof inputEl.selectionEnd === "number";
+      const start = hasSel ? inputEl.selectionStart : val.length;
+      const end = hasSel ? inputEl.selectionEnd : val.length;
+      const res = voiceCtrl.reanchorSession({
+        currentValue: val,
+        selectionStart: start,
+        selectionEnd: end,
+      });
+      if (!res?.reanchored) return;
+      if (hasMacNativeSpeech()) {
+        window.webkit.messageHandlers.speechBridge.postMessage({
+          action: "rotate",
+          sessionId: res.sessionId,
+        });
+      }
+    }
+
+    function scheduleVoiceReanchor() {
+      clearVoiceReanchorTimer();
+      if (!voiceListening || isInputComposing) return;
+      voiceReanchorTimer = setTimeout(() => {
+        performVoiceReanchor();
+      }, 240);
+    }
+
+    inputEl.addEventListener("compositionstart", () => {
+      isInputComposing = true;
+      clearVoiceReanchorTimer();
+      if (!isApplyingVoiceText && voiceListening) {
+        voiceCtrl.onManualEdit();
+      }
+    });
+
+    inputEl.addEventListener("compositionend", () => {
+      isInputComposing = false;
+      if (!isApplyingVoiceText && voiceListening) {
+        scheduleVoiceReanchor();
+      }
+    });
+
+    // Persist draft on manual edit, freeze current utterance anchor so stale partials
+    // never overwrite/duplicate the edit, then smoothly re-anchor & rotate native task
+    // so the user can keep speaking right after editing.
     inputEl.addEventListener("input", () => {
       const curVal = String(inputEl.value || "");
       saveQueueDraft(curVal);
       if (!isApplyingVoiceText) {
         voiceCtrl.onManualEdit();
+        if (voiceListening && !isInputComposing) {
+          scheduleVoiceReanchor();
+        }
       }
     });
 
@@ -7215,6 +7458,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         await stopVoiceInput();
         return;
       }
+      clearVoiceReanchorTimer();
       voiceStarting = true;
       try {
         const mode = await resolveBackendMode();
@@ -7265,6 +7509,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     async function stopVoiceInput({ force = false, invalidate = false } = {}) {
+      clearVoiceReanchorTimer();
       const snap = voiceCtrl.getSnapshot();
       if (!force && !voiceListening && !voiceStarting && snap.phase === "idle") return;
       if (invalidate) {
@@ -7282,6 +7527,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
 
     window.__gcStopVoiceInputIfActive = () => {
+      clearVoiceReanchorTimer();
       const inv = voiceCtrl.invalidateForSend();
       if (voiceListening || voiceStarting || inv.shouldStopNative) {
         stopVoiceInput({ force: true });
@@ -7312,6 +7558,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           setMicVisualState(true);
           showVoiceListeningBanner();
         } else {
+          clearVoiceReanchorTimer();
           setMicVisualState(false);
           hideVoiceListeningBar();
         }
@@ -7334,12 +7581,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           applyVoiceComposerOutput(res);
         }
         if (res.ended) {
+          clearVoiceReanchorTimer();
           setMicVisualState(false);
           hideVoiceListeningBar();
         }
         return;
       }
       if (t === "error") {
+        clearVoiceReanchorTimer();
         voiceCtrl.resetOnError();
         setMicVisualState(false);
         hideVoiceListeningBar();

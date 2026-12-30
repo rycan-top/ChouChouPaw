@@ -1057,6 +1057,25 @@ extension AppDelegate {
                       sleep 0.1
                       i=$((i + 1))
                     done
+                    find_embedded_nodes() {
+                      /usr/bin/pgrep -f "Gemini Cooperation\\.app/Contents/Resources/server/src/index\\.js|\\.gemini-cooperation/hot-server/src/index\\.js" 2>/dev/null || true
+                    }
+                    NODE_PIDS="$(find_embedded_nodes)"
+                    if [ -n "$NODE_PIDS" ]; then
+                      kill -TERM $NODE_PIDS 2>/dev/null || true
+                      j=0
+                      while [ "$j" -lt 30 ]; do
+                        STILL="$(find_embedded_nodes)"
+                        [ -z "$STILL" ] && break
+                        sleep 0.1
+                        j=$((j + 1))
+                      done
+                      STILL="$(find_embedded_nodes)"
+                      if [ -n "$STILL" ]; then
+                        kill -KILL $STILL 2>/dev/null || true
+                        sleep 0.2
+                      fi
+                    fi
                     rm -rf "$BAK"
                     if [ -e "$TARGET" ]; then
                       mv "$TARGET" "$BAK" || exit 1

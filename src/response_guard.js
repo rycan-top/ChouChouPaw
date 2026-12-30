@@ -12,7 +12,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { redactSecrets } from "./audit.js";
+import { getAuditLogPath, redactSecrets } from "./audit.js";
 import { currentCaller } from "./caller_context.js";
 import { getControlState, getEffectiveBudgetTier } from "./control.js";
 import { getDistilledLogsDir } from "./harness.js";
@@ -159,9 +159,33 @@ export const TOOL_OUTPUT_BUDGETS = {
 };
 
 export const BUDGET_TIER_MULTIPLIERS = {
-  saver: { batchJsonCap: 10_000, invokeJsonCap: 12_000, mcpHubJsonCap: 10_000 },
-  balanced: { batchJsonCap: 14_000, invokeJsonCap: 16_000, mcpHubJsonCap: 14_000 },
-  full: { batchJsonCap: 20_000, invokeJsonCap: 24_000, mcpHubJsonCap: 24_000 },
+  saver: {
+    batchJsonCap: 6_000,
+    invokeJsonCap: 8_000,
+    mcpHubJsonCap: 8_000,
+    readFileCap: 6_000,
+    batchReadCap: 6_000,
+    gitReviewCap: 6_000,
+    waitTaskCap: 4_000,
+  },
+  balanced: {
+    batchJsonCap: 10_000,
+    invokeJsonCap: 12_000,
+    mcpHubJsonCap: 12_000,
+    readFileCap: 10_000,
+    batchReadCap: 10_000,
+    gitReviewCap: 9_000,
+    waitTaskCap: 6_000,
+  },
+  full: {
+    batchJsonCap: 18_000,
+    invokeJsonCap: 24_000,
+    mcpHubJsonCap: 24_000,
+    readFileCap: 20_000,
+    batchReadCap: 20_000,
+    gitReviewCap: 14_000,
+    waitTaskCap: 10_000,
+  },
 };
 
 export function resolveEffectiveToolBudget(toolName, tierOverride = null) {
@@ -176,6 +200,18 @@ export function resolveEffectiveToolBudget(toolName, tierOverride = null) {
   }
   if (toolName === "mcp_hub") {
     return { ...base, maxChars: mult.mcpHubJsonCap, jsonMaxChars: mult.mcpHubJsonCap };
+  }
+  if (toolName === "read_file") {
+    return { ...base, maxChars: mult.readFileCap };
+  }
+  if (toolName === "batch_read_files") {
+    return { ...base, maxChars: mult.batchReadCap };
+  }
+  if (toolName === "get_git_review_summary") {
+    return { ...base, maxChars: mult.gitReviewCap };
+  }
+  if (toolName === "wait_for_task") {
+    return { ...base, maxChars: mult.waitTaskCap, jsonMaxChars: mult.waitTaskCap };
   }
   if (tier === "full") {
     return {
@@ -236,6 +272,27 @@ function resolveClientKey(explicitClientId = "") {
   return "default";
 }
 
+function isTestRuntime() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  const entry = String(process.argv?.[1] || "");
+  if (/(?:^|[\\/])test[\\/].*\.test\.[cm]?js$/i.test(entry)) return true;
+  if (/(?:^|[\\/])run-tests\.mjs$/i.test(entry)) return true;
+  try {
+    if (currentCaller()?.clientId === "local-test") return true;
+  } catch {}
+  return false;
+}
+
+function isLiveDiskBudgetAllowed(now) {
+  if (now < REAL_WALLCLOCK_EPOCH) return false;
+  if (process.env.MAC_MCP_BUDGET_STATE_PATH?.trim()) return true;
+  if (isTestRuntime()) return false;
+  // If audit log is redirected/disabled (typical for spawned test servers), never touch the user's live session-budget.json
+  const customAudit = process.env.MAC_MCP_AUDIT_LOG?.trim();
+  if (customAudit) return false;
+  return true;
+}
+
 function getSessionBudgetPath() {
   return (
     process.env.MAC_MCP_BUDGET_STATE_PATH?.trim() ||
@@ -244,31 +301,89 @@ function getSessionBudgetPath() {
 }
 
 function readDiskBudgetEntries(now) {
-  if (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH) return null;
+  if (!isLiveDiskBudgetAllowed(now)) return null;
   try {
     const raw = JSON.parse(fs.readFileSync(getSessionBudgetPath(), "utf8"));
     const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
+    const resetAt = Number(raw?.reset_at || 0);
+    const floor = Math.max(cutoff, resetAt || 0);
     const entries = Array.isArray(raw?.entries)
-      ? raw.entries.filter((e) => e && Number(e.ts) >= cutoff && Number(e.chars) > 0)
+      ? raw.entries.filter((e) => e && Number(e.ts) >= floor && Number(e.chars) > 0)
       : [];
-    return { entries, resetAt: Number(raw?.reset_at || 0) };
+    return { entries, resetAt };
   } catch {
     return null;
   }
 }
 
 function writeDiskBudgetEntries(entries, now, { resetAt = 0 } = {}) {
-  if (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH) return;
+  if (!isLiveDiskBudgetAllowed(now)) return;
   try {
     const file = getSessionBudgetPath();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const payload = { entries: entries.slice(-200), reset_at: resetAt || 0, updated_at: now };
-    const tmp = `${file}.tmp.${process.pid}`;
+    const tmp = `${file}.tmp.${process.pid}.${crypto.randomBytes(2).toString("hex")}`;
     fs.writeFileSync(tmp, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
     try { fs.chmodSync(tmp, 0o600); } catch {}
     fs.renameSync(tmp, file);
   } catch {
     // non-fatal
+  }
+}
+
+/**
+ * Reconcile 30m context-weight stats directly from append-only audit.jsonl
+ * when running in live mode (no explicit isolated MAC_MCP_BUDGET_STATE_PATH).
+ * Eliminates concurrent read-modify-write lost updates and guarantees exact
+ * 1:1 parity with audit.jsonl since max(now - 30m, reset_at).
+ */
+function readAuditWindowEntries(now, resetAt = 0) {
+  if (!isLiveDiskBudgetAllowed(now)) return null;
+  if (process.env.MAC_MCP_BUDGET_STATE_PATH?.trim() && !process.env.MAC_MCP_AUDIT_LOG?.trim()) {
+    return null;
+  }
+  try {
+    const logPath = getAuditLogPath();
+    if (!logPath || !fs.existsSync(logPath)) return null;
+    const st = fs.statSync(logPath);
+    if (!st.size) return [];
+    const readBytes = Math.min(st.size, 512 * 1024);
+    const fd = fs.openSync(logPath, "r");
+    const buf = Buffer.allocUnsafe(readBytes);
+    try {
+      fs.readSync(fd, buf, 0, readBytes, st.size - readBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const text = buf.toString("utf8");
+    const lines = (st.size > readBytes ? text.slice(text.indexOf("\n") + 1) : text)
+      .split("\n")
+      .filter((l) => l.trim().startsWith("{"));
+    const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
+    const floor = Math.max(cutoff, Number(resetAt) || 0);
+    const out = [];
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      let rec;
+      try { rec = JSON.parse(lines[i]); } catch { continue; }
+      const tsMs = rec.timestamp ? Date.parse(rec.timestamp) : 0;
+      if (!Number.isFinite(tsMs) || tsMs < floor) break;
+      if (tsMs > now + 5_000) continue;
+      if (rec.client_id === "local-test" || String(rec.caller || "").includes("本地测试")) continue;
+      const chars = Number(rec.response_chars || 0);
+      if (!Number.isFinite(chars) || chars <= 0) continue;
+      const cKey = rec.client_id || rec.caller || "default";
+      out.push({
+        ts: tsMs,
+        chars,
+        clientId: String(cKey),
+        caller: String(rec.caller || ""),
+        tool: String(rec.tool || ""),
+      });
+    }
+    out.reverse();
+    return out;
+  } catch {
+    return null;
   }
 }
 
@@ -311,7 +426,12 @@ function notifyBudgetWarnIfNeeded({ clientId, totalChars, callCount, charThresho
 
 function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName = "", suppressRecord = false } = {}) {
   const disk = readDiskBudgetEntries(now);
-  if (disk) {
+  const resetAt = disk?.resetAt || 0;
+  const auditList = readAuditWindowEntries(now, resetAt);
+  if (Array.isArray(auditList) && auditList.length > 0) {
+    recentOutputs.length = 0;
+    for (const e of auditList) recentOutputs.push(e);
+  } else if (disk) {
     recentOutputs.length = 0;
     for (const e of disk.entries) recentOutputs.push(e);
   }
@@ -319,12 +439,12 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
   if (!suppressRecord && chars > 0) {
     recentOutputs.push({ ts: now, chars, clientId: cKey, tool: toolName || "" });
   }
-  const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
+  const cutoff = Math.max(now - GLOBAL_GUARD_LIMITS.windowMs, resetAt);
   while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
     recentOutputs.shift();
   }
   if (!suppressRecord && chars > 0) {
-    writeDiskBudgetEntries(recentOutputs, now, { resetAt: disk?.resetAt || 0 });
+    writeDiskBudgetEntries(recentOutputs, now, { resetAt });
   }
   let totalChars = 0;
   let clientChars = 0;
@@ -339,9 +459,9 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
   }
   const cfg = getEffectiveWarnConfig();
   // In unit-test synthetic timestamps (now < REAL_WALLCLOCK_EPOCH), use GLOBAL_GUARD_LIMITS.windowWarnChars
-  // unless an explicit env budget path is configured, so existing rolling-window threshold tests stay deterministic.
+  // so rolling-window threshold tests stay deterministic regardless of sandbox env paths.
   const effectiveCharThreshold =
-    now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH
+    now < REAL_WALLCLOCK_EPOCH
       ? GLOBAL_GUARD_LIMITS.windowWarnChars
       : cfg.charThreshold;
   const shouldWarnSession = clientChars >= effectiveCharThreshold || clientCalls >= cfg.callThreshold;
@@ -376,9 +496,12 @@ export function resetResponseGuardState(now = Date.now()) {
 
 export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) {
   const disk = readDiskBudgetEntries(now);
-  const list = disk ? disk.entries : recentOutputs;
-  const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
-  if (!disk) {
+  const resetAt = disk?.resetAt || 0;
+  const auditList = readAuditWindowEntries(now, resetAt);
+  const useAudit = Array.isArray(auditList) && (auditList.length > 0 || !(disk && disk.entries.length > 0));
+  const list = useAudit ? auditList : (disk ? disk.entries : recentOutputs);
+  const cutoff = Math.max(now - GLOBAL_GUARD_LIMITS.windowMs, resetAt);
+  if (!auditList && !disk) {
     while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
       recentOutputs.shift();
     }
@@ -394,7 +517,7 @@ export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) 
     totalCalls += 1;
     let b = byClientMap.get(cKey);
     if (!b) {
-      b = { client_id: cKey, calls: 0, total_chars: 0 };
+      b = { client_id: cKey, ...(item.caller ? { caller: item.caller } : {}), calls: 0, total_chars: 0 };
       byClientMap.set(cKey, b);
     }
     b.calls += 1;
@@ -421,6 +544,8 @@ export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) 
     budget_tier: cfg.budgetTier,
     quota_saver_enabled: cfg.quotaSaverEnabled,
     exceeded: clientId ? (totalChars >= cfg.charThreshold || totalCalls >= cfg.callThreshold) : Boolean(maxClient.exceeded),
+    ...(resetAt ? { reset_at: resetAt } : {}),
+    source: useAudit ? "audit.jsonl" : (disk ? "session-budget.json" : "memory"),
     by_client: byClient,
   };
 }
@@ -437,7 +562,12 @@ function tryParseJsonPayload(text) {
 
 export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRecord = false, clientId = "", tier = null } = {}) {
   const text = redactSecrets(String(rawText ?? ""));
-  const budget = resolveEffectiveToolBudget(toolName, tier);
+  const effectiveTier =
+    tier ||
+    (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_TIER
+      ? "balanced"
+      : null);
+  const budget = resolveEffectiveToolBudget(toolName, effectiveTier);
   const originalLen = text.length;
 
   if (originalLen > GLOBAL_GUARD_LIMITS.warnThresholdChars && process.env.MAC_MCP_QUIET_GUARD !== "1") {
@@ -445,7 +575,8 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
   }
 
   // Preserve valid JSON structure: auto-compact pretty-printed JSON to save
-  // tokens, and wrap runaway payloads (>jsonMaxChars) in a valid JSON envelope.
+  // tokens, and wrap runaway payloads (>jsonMaxChars) in a valid JSON envelope
+  // whose serialized length stays strictly within effectiveJsonMax.
   // Invalid JSON starting with '[' or '{' (e.g. "[INFO] ...") falls through to plain-text budgets.
   const parsedJson = tryParseJsonPayload(text);
   if (parsedJson !== null) {
@@ -456,17 +587,24 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
     }
     const effectiveJsonMax = budget.jsonMaxChars || GLOBAL_GUARD_LIMITS.jsonMaxChars;
     if (jsonOut.length > effectiveJsonMax) {
-      const headLen = Math.floor(effectiveJsonMax * 0.3);
-      const tailLen = Math.floor(effectiveJsonMax * 0.2);
       const spillPath = spillOversizedOutput(toolName, jsonOut);
-      jsonOut = JSON.stringify({
+      const baseShell = {
         _truncated: true,
         tool: toolName,
         original_chars: originalLen,
         ...(spillPath ? { full_output_path: spillPath } : {}),
+        head: "",
+        tail: "",
+        hint: budget.hint,
+      };
+      const shellLen = JSON.stringify(baseShell).length;
+      const avail = Math.max(120, Math.floor((effectiveJsonMax - shellLen) * 0.78));
+      const headLen = Math.floor(avail * 0.6);
+      const tailLen = Math.max(40, avail - headLen);
+      jsonOut = JSON.stringify({
+        ...baseShell,
         head: jsonOut.slice(0, headLen),
         tail: jsonOut.slice(-tailLen),
-        hint: budget.hint,
       });
     }
     recordAndCheckWindow(jsonOut.length, { now, clientId, toolName, suppressRecord });
@@ -474,20 +612,27 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
   }
 
   let out = text;
-  if (out.length > budget.maxChars) {
-    const omitted = out.length - budget.maxChars;
+  const wasTruncated = out.length > budget.maxChars;
+  if (wasTruncated) {
     const spillPath = spillOversizedOutput(toolName, out);
-    if (budget.mode === "head-tail") {
-      const headLen = Math.floor(budget.maxChars * 0.25);
-      const tailLen = budget.maxChars - headLen;
-      out = `${out.slice(0, headLen)}\n\n... [omitted ${omitted} chars in middle] ...\n\n${out.slice(-tailLen)}`;
-    } else {
-      out = `${out.slice(0, budget.maxChars)}\n\n... [truncated ${omitted} chars]`;
-    }
     const spillHint = spillPath ? ` Full output saved: ${spillPath} (inspect via read_file start_line/end_line/filter).` : "";
-    out += `\n[MCP-Guard] ${budget.hint}${spillHint}`;
+    const footerTemplate = budget.mode === "head-tail"
+      ? `\n\n... [omitted ${out.length} chars in middle] ...\n\n\n[MCP-Guard] ${budget.hint}${spillHint}`
+      : `\n\n... [truncated ${out.length} chars]\n[MCP-Guard] ${budget.hint}${spillHint}`;
+    const bodyBudget = Math.max(200, budget.maxChars - footerTemplate.length - 4);
+    const omitted = Math.max(0, out.length - bodyBudget);
+    if (budget.mode === "head-tail") {
+      const headLen = Math.floor(bodyBudget * 0.25);
+      const tailLen = Math.max(80, bodyBudget - headLen);
+      out = `${out.slice(0, headLen)}\n\n... [omitted ${omitted} chars in middle] ...\n\n${out.slice(-tailLen)}\n[MCP-Guard] ${budget.hint}${spillHint}`;
+    } else {
+      out = `${out.slice(0, bodyBudget)}\n\n... [truncated ${omitted} chars]\n[MCP-Guard] ${budget.hint}${spillHint}`;
+    }
   } else if (out.length > GLOBAL_GUARD_LIMITS.warnThresholdChars) {
-    out += `\n[Budget: ${(out.length / 1000).toFixed(1)}k chars; pass start_line/end_line or narrower filters on follow-up]`;
+    const budgetNote = `\n[Budget: ${(out.length / 1000).toFixed(1)}k chars; pass start_line/end_line or narrower filters on follow-up]`;
+    if (out.length + budgetNote.length <= budget.maxChars) {
+      out += budgetNote;
+    }
   }
 
   const { clientChars, clientCalls, shouldWarnSession, shouldWarnSoft } = recordAndCheckWindow(out.length, {
@@ -496,10 +641,24 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
     toolName,
     suppressRecord,
   });
+  let tokenGuardNote = "";
   if (!suppressRecord && shouldWarnSession) {
-    out += `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
+    tokenGuardNote = `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
   } else if (!suppressRecord && shouldWarnSoft && out.length > 2000) {
-    out += `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); batch reads/edits or consider delegating >3-file edits to Antigravity Desktop.`;
+    tokenGuardNote = `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); batch reads/edits or consider delegating >3-file edits to Antigravity Desktop.`;
+  }
+  if (tokenGuardNote) {
+    if (out.length + tokenGuardNote.length <= budget.maxChars) {
+      out += tokenGuardNote;
+    } else if (wasTruncated && budget.maxChars > tokenGuardNote.length + 300) {
+      // Keep final response strictly within budget.maxChars while still surfacing the Token-Guard warning
+      const trimTarget = budget.maxChars - tokenGuardNote.length;
+      out = `${out.slice(0, trimTarget)}${tokenGuardNote}`;
+    } else {
+      // Non-truncated response near cap: trim gently only if it would exceed cap
+      const keepLen = Math.max(200, budget.maxChars - tokenGuardNote.length - 16);
+      out = `${out.slice(0, keepLen)}\n...[trimmed]${tokenGuardNote}`;
+    }
   }
   return out;
 }

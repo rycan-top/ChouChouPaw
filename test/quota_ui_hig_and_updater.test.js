@@ -227,6 +227,20 @@ try {
   assert.ok(fullHtml.includes("for (const dotId of [\"gearUpdateDot\", \"settingsAboutUpdateDot\", \"settingsUpdateDot\"])"), "Showing progress capsule must hide all update dots immediately");
   assert.ok(fullHtml.includes("badge: \"热更新已是最新\""), "Manual check when hot-already-at-latest must distinguish hot vs native shell honestly");
 
+  // Scenario E: Google Ecosystem Credits & Perks — subgroup split, allowance tag, action labels & non-wrapping AI Studio header
+  assert.ok(settingsClientSrc.includes('data-ent-group="ai_pro"') && settingsClientSrc.includes('data-ent-group="ecosystem_dev"'), "Google ecosystem section must split AI Pro vs Ecosystem/Dev subgroups");
+  assert.ok(settingsClientSrc.includes("AI Pro 包含") && settingsClientSrc.includes("生态 / 开发者权益"), "Subgroup titles must clearly separate AI Pro Included vs Ecosystem/Developer Perks");
+  assert.ok(settingsClientSrc.includes("ent-acct-chip") && settingsClientSrc.includes("跨账号权益："), "Cross-account cards must render account tail chip with tooltip");
+  assert.ok(settingsClientSrc.includes('<span class="ent-hero-tag">套餐额度</span>'), "Reference allowance hero must display 套餐额度 pill next to big figure");
+  assert.ok(settingsClientSrc.includes('isStorage ? "查看已用" : "查看剩余"'), "Action labels must distinguish 查看已用 (storage) vs 查看剩余 (credits/CU)");
+  assert.ok(settingsClientSrc.includes("官网全部福利 ↗") && !settingsClientSrc.includes(">更多… ↗<"), "External benefits link must explicitly say 官网全部福利 ↗ instead of ambiguous 更多…");
+  assert.ok(settingsClientSrc.includes("项额度与权益") && !settingsClientSrc.includes("项可查余额"), "Summary metadata must say 额度与权益 instead of misleading 可查余额");
+  assert.match(hudCss, /\.ent-card-head\s*\{[^}]*flex-wrap:\s*nowrap;/, "ent-card-head must not wrap title & buttons onto 2 lines");
+  assert.match(hudCss, /\.ent-card-title\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/, "ent-card-title must truncate gracefully with ellipsis");
+  assert.ok(!/\.ent-card-title\s*\{[^}]*flex-shrink:\s*0;/.test(hudCss), "ent-card-title must not lock flex-shrink: 0");
+  assert.match(hudCss, /\.ent-badge-group\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*flex-shrink:\s*0;/, "AI Studio dual buttons group must stay single-line and non-shrinking");
+  assert.match(hudCss, /a\.ent-badge-link\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/, "ent-badge-link pills must never wrap text");
+
   console.log("quota_ui_hig_and_updater.test.js PASS (all checks)");
 } finally {
   for (const [k, v] of Object.entries(savedEnv)) {

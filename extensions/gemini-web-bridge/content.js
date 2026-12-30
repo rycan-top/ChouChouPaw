@@ -268,12 +268,26 @@
     }
   });
 
+  let webQuotaEnabled = true;
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "gwb_ping") {
       sendResponse({ ok: true, hasComposer: Boolean(findComposer()) });
       return false;
     }
+    if (msg?.type === "gwb_set_quota_enabled") {
+      webQuotaEnabled = Boolean(msg.enabled);
+      try {
+        window.postMessage({ source: "macmcp-quota-cmd", type: "set-quota-enabled", enabled: webQuotaEnabled }, location.origin);
+      } catch {}
+      sendResponse({ ok: true, enabled: webQuotaEnabled });
+      return false;
+    }
     if (msg?.type === "gwb_refresh_gemini_quota") {
+      if (!webQuotaEnabled) {
+        sendResponse({ ok: true, skipped: "channel_disabled" });
+        return false;
+      }
       window.postMessage({ source: "macmcp-quota-cmd", type: "refresh-usage" }, location.origin);
       sendResponse({ ok: true });
       return false;
@@ -290,7 +304,9 @@
           }
           // Trigger fresh usage RPC right after a reply finishes
           setTimeout(() => {
-            window.postMessage({ source: "macmcp-quota-cmd", type: "refresh-usage" }, location.origin);
+            if (webQuotaEnabled) {
+              window.postMessage({ source: "macmcp-quota-cmd", type: "refresh-usage" }, location.origin);
+            }
           }, 3000);
           sendResponse(res);
         })

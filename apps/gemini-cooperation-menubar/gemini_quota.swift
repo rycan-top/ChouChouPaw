@@ -1183,6 +1183,11 @@ extension AppDelegate {
             return
         }
         let prevFrontApp = NSWorkspace.shared.frontmostApplication
+        // If this is a background running-only sync and the user is actively interacting with Muse.app, skip to avoid interrupting them.
+        if onlyIfRunning && museApp.isActive {
+            completion(["ok": false, "silent_skip": true, "reason": "muse_active", "hint": "正在使用 Muse.app，暂不自动打开设置页打断"])
+            return
+        }
 
         // Record current window/focus state, read fast via AX, close overlay, and restore immediately
         let wasMuseHidden = museApp.isHidden

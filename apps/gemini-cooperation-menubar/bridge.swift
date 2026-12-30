@@ -198,143 +198,30 @@ extension AppDelegate {
             let imageBase64List = (body["imageBase64List"] as? [String]) ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                self.disarmSmartPaste()
                 let pb = NSPasteboard.general
-                pb.clearContents()
-
-                func loadImageData(path: String) -> (nsImg: NSImage, pngData: Data)? {
-                    guard !path.isEmpty, FileManager.default.fileExists(atPath: path),
-                          let raw = try? Data(contentsOf: URL(fileURLWithPath: path)),
-                          let img = NSImage(data: raw) else { return nil }
-                    if let tiff = img.tiffRepresentation,
-                       let rep = NSBitmapImageRep(data: tiff),
-                       let png = rep.representation(using: .png, properties: [:]) {
-                        return (img, png)
-                    }
-                    return (img, raw)
-                }
-
-                func loadBase64Image(_ b64: String) -> (nsImg: NSImage, pngData: Data)? {
-                    let clean = b64.contains(",") ? String(b64.split(separator: ",", maxSplits: 1).last ?? "") : b64
-                    guard let raw = Data(base64Encoded: clean, options: .ignoreUnknownCharacters),
-                          let img = NSImage(data: raw) else { return nil }
-                    if let tiff = img.tiffRepresentation,
-                       let rep = NSBitmapImageRep(data: tiff),
-                       let png = rep.representation(using: .png, properties: [:]) {
-                        return (img, png)
-                    }
-                    return (img, raw)
-                }
-
                 let validPaths = imagePaths.filter { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) }
-                let fnType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
-                var copiedOk = false
-                var copiedImageCount = 0
+                let (copiedOk, copiedImageCount) = self.writeClipboardPayload(
+                    pb,
+                    mode: mode,
+                    text: text,
+                    validPaths: validPaths,
+                    imageBase64List: imageBase64List
+                )
 
-                if mode == "images" {
-                    if validPaths.count > 1 {
-                        // Multiple images: write one NSPasteboardItem per fileURL + NSFilenamesPboardType
-                        // (deliberately omit single raw .png bitmap so apps don't stop at image #1!)
-                        let items: [NSPasteboardItem] = validPaths.map { p in
-                            let it = NSPasteboardItem()
-                            it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
-                            return it
-                        }
-                        copiedOk = pb.writeObjects(items)
-                        if copiedOk {
-                            pb.addTypes([fnType], owner: nil)
-                            pb.setPropertyList(validPaths, forType: fnType)
-                        }
-                        copiedImageCount = copiedOk ? validPaths.count : 0
-                    } else if let firstPath = validPaths.first {
-                        let item = NSPasteboardItem()
-                        let fileUrl = URL(fileURLWithPath: firstPath)
-                        item.setString(fileUrl.absoluteString, forType: .fileURL)
-                        if let loaded = loadImageData(path: firstPath) {
-                            item.setData(loaded.pngData, forType: .png)
-                            if let tiff = loaded.nsImg.tiffRepresentation {
-                                item.setData(tiff, forType: .tiff)
-                            }
-                        }
-                        copiedOk = pb.writeObjects([item])
-                        if copiedOk {
-                            pb.addTypes([fnType], owner: nil)
-                            pb.setPropertyList([firstPath], forType: fnType)
-                        }
-                        copiedImageCount = copiedOk ? 1 : 0
-                    } else if let firstB64 = imageBase64List.first, let loaded = loadBase64Image(firstB64) {
-                        let item = NSPasteboardItem()
-                        item.setData(loaded.pngData, forType: .png)
-                        if let tiff = loaded.nsImg.tiffRepresentation {
-                            item.setData(tiff, forType: .tiff)
-                        }
-                        copiedOk = pb.writeObjects([item])
-                        copiedImageCount = copiedOk ? 1 : 0
-                    }
-                } else if mode == "mixed" {
-                    let escHtml = text
-                        .replacingOccurrences(of: "&", with: "&amp;")
-                        .replacingOccurrences(of: "<", with: "&lt;")
-                        .replacingOccurrences(of: ">", with: "&gt;")
-                        .replacingOccurrences(of: "\n", with: "<br>")
-                    var htmlParts: [String] = []
-                    if !escHtml.isEmpty {
-                        htmlParts.append("<div>\(escHtml)</div>")
-                    }
-                    var firstLoaded: (nsImg: NSImage, pngData: Data)? = nil
-                    for p in validPaths {
-                        if let loaded = loadImageData(path: p) {
-                            if firstLoaded == nil { firstLoaded = loaded }
-                            let b64 = loaded.pngData.base64EncodedString()
-                            htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
-                            copiedImageCount += 1
-                        }
-                    }
-                    if copiedImageCount == 0 {
-                        for b64Raw in imageBase64List {
-                            if let loaded = loadBase64Image(b64Raw) {
-                                if firstLoaded == nil { firstLoaded = loaded }
-                                let b64 = loaded.pngData.base64EncodedString()
-                                htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
-                                copiedImageCount += 1
-                            }
-                        }
-                    }
-                    let htmlDoc = htmlParts.isEmpty
-                        ? ""
-                        : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>\(htmlParts.joined())</body></html>"
-
-                    if !validPaths.isEmpty {
-                        var items: [NSPasteboardItem] = []
-                        for (idx, p) in validPaths.enumerated() {
-                            let it = NSPasteboardItem()
-                            it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
-                            if idx == 0 {
-                                if !text.isEmpty { it.setString(text, forType: .string) }
-                                if !htmlDoc.isEmpty { it.setString(htmlDoc, forType: .html) }
-                                // Only attach raw .png bitmap when there is a single image;
-                                // for multiple images, raw .png causes apps to paste only 1 image instead of all fileURLs.
-                                if validPaths.count == 1, let first = firstLoaded {
-                                    it.setData(first.pngData, forType: .png)
-                                }
-                            }
-                            items.append(it)
-                        }
-                        copiedOk = pb.writeObjects(items)
-                        if copiedOk {
-                            pb.addTypes([fnType], owner: nil)
-                            pb.setPropertyList(validPaths, forType: fnType)
-                        }
-                    } else {
-                        let item = NSPasteboardItem()
-                        if !text.isEmpty { item.setString(text, forType: .string) }
-                        if !htmlDoc.isEmpty { item.setString(htmlDoc, forType: .html) }
-                        if let first = firstLoaded {
-                            item.setData(first.pngData, forType: .png)
-                        }
-                        copiedOk = pb.writeObjects([item])
-                    }
-                } else {
-                    copiedOk = pb.setString(text, forType: .string)
+                var smartPasteArmed = false
+                let needsSmartPaste = copiedOk && (
+                    (mode == "mixed" && !text.isEmpty && copiedImageCount >= 1) ||
+                    (mode == "images" && copiedImageCount > 1)
+                )
+                if needsSmartPaste {
+                    smartPasteArmed = self.armSmartPaste(
+                        mode: mode,
+                        text: mode == "mixed" ? text : "",
+                        imagePaths: validPaths,
+                        imageBase64List: validPaths.isEmpty ? imageBase64List : [],
+                        changeCount: pb.changeCount
+                    )
                 }
 
                 self.sendNativeBridgeResult(callbackName: "__onNativeCopyResult", reqId: reqId, payload: [
@@ -342,6 +229,7 @@ extension AppDelegate {
                     "mode": mode,
                     "imageCount": copiedImageCount,
                     "hasText": !text.isEmpty,
+                    "smartPasteArmed": smartPasteArmed,
                 ])
             }
             return
@@ -368,7 +256,11 @@ extension AppDelegate {
                     let locale = (body["locale"] as? String) ?? "zh-CN"
                     let silenceMs = (body["silenceTimeoutMs"] as? Int) ?? 0
                     let keepAlive = (body["keepAlive"] as? Bool) ?? (silenceMs <= 0)
-                    mgr.start(localeId: locale, silenceTimeoutMs: silenceMs, keepAlive: keepAlive)
+                    let clientSessionId = (body["sessionId"] as? Int) ?? (body["sessionId"] as? NSNumber)?.intValue
+                    mgr.start(localeId: locale, silenceTimeoutMs: silenceMs, keepAlive: keepAlive, clientSessionId: clientSessionId)
+                } else if action == "rotate" {
+                    let clientSessionId = (body["sessionId"] as? Int) ?? (body["sessionId"] as? NSNumber)?.intValue
+                    mgr.rotate(clientSessionId: clientSessionId)
                 } else if action == "stop" {
                     mgr.stop(reason: "user_stop")
                 }
@@ -955,6 +847,7 @@ extension AppDelegate {
         let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
         let requestedSilent = body["silentBackground"] as? Bool ?? false
         let allowMediaAutoActivate = body["allowMediaAutoActivate"] as? Bool ?? false
+        let bypassIdleGate = body["bypassIdleGate"] as? Bool ?? false
         let clientIdleSeconds = (body["clientIdleSeconds"] as? Double) ?? 999.0
         let clientComposing = (body["clientComposing"] as? Bool) ?? false
         let previousFrontmostApp = NSWorkspace.shared.frontmostApplication
@@ -1926,8 +1819,8 @@ extension AppDelegate {
                     let bgDeferred = outcome["background_deferred"] as? Bool ?? false
                     if bgDeferred && silentBackground {
                         let idleSec = min(self.currentUserInputIdleSeconds(), clientIdleSeconds)
-                        if !clientComposing && idleSec >= 2.5 {
-                            self.logPaste("reqId=\(reqId) bg switch deferred but user idle \(String(format: "%.2f", idleSec))s -> flash-activate retry")
+                        if bypassIdleGate || (!clientComposing && idleSec >= 2.5) {
+                            self.logPaste("reqId=\(reqId) bg switch deferred -> flash-activate retry (bypassIdle=\(bypassIdleGate), idle=\(String(format: "%.2f", idleSec))s)")
                             didActivateGemini = true
                             self.switchToGeminiConversation(
                                 targetKey: targetSessionKey,
@@ -2019,6 +1912,364 @@ extension AppDelegate {
                 )
             }
         }
+    }
+
+    // MARK: - Clipboard & Seamless Multi-Image + Text Smart Paste
+
+    static let smartPasteEventTag: Int64 = 0x47435053 // "GCPS"
+
+    func loadClipboardImageData(path: String) -> (nsImg: NSImage, pngData: Data)? {
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path),
+              let raw = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let img = NSImage(data: raw) else { return nil }
+        if let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            return (img, png)
+        }
+        return (img, raw)
+    }
+
+    func loadClipboardBase64Image(_ b64: String) -> (nsImg: NSImage, pngData: Data)? {
+        let clean = b64.contains(",") ? String(b64.split(separator: ",", maxSplits: 1).last ?? "") : b64
+        guard let raw = Data(base64Encoded: clean, options: .ignoreUnknownCharacters),
+              let img = NSImage(data: raw) else { return nil }
+        if let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            return (img, png)
+        }
+        return (img, raw)
+    }
+
+    func writeClipboardPayload(
+        _ pb: NSPasteboard,
+        mode: String,
+        text: String,
+        validPaths: [String],
+        imageBase64List: [String]
+    ) -> (ok: Bool, imageCount: Int) {
+        pb.clearContents()
+        let fnType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+        var copiedOk = false
+        var copiedImageCount = 0
+
+        if mode == "images" {
+            if validPaths.count > 1 {
+                let items: [NSPasteboardItem] = validPaths.map { p in
+                    let it = NSPasteboardItem()
+                    it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
+                    return it
+                }
+                copiedOk = pb.writeObjects(items)
+                if copiedOk {
+                    pb.addTypes([fnType], owner: nil)
+                    pb.setPropertyList(validPaths, forType: fnType)
+                }
+                copiedImageCount = copiedOk ? validPaths.count : 0
+            } else if let firstPath = validPaths.first {
+                let item = NSPasteboardItem()
+                let fileUrl = URL(fileURLWithPath: firstPath)
+                item.setString(fileUrl.absoluteString, forType: .fileURL)
+                if let loaded = loadClipboardImageData(path: firstPath) {
+                    item.setData(loaded.pngData, forType: .png)
+                    if let tiff = loaded.nsImg.tiffRepresentation {
+                        item.setData(tiff, forType: .tiff)
+                    }
+                }
+                copiedOk = pb.writeObjects([item])
+                if copiedOk {
+                    pb.addTypes([fnType], owner: nil)
+                    pb.setPropertyList([firstPath], forType: fnType)
+                }
+                copiedImageCount = copiedOk ? 1 : 0
+            } else if let firstB64 = imageBase64List.first, let loaded = loadClipboardBase64Image(firstB64) {
+                let item = NSPasteboardItem()
+                item.setData(loaded.pngData, forType: .png)
+                if let tiff = loaded.nsImg.tiffRepresentation {
+                    item.setData(tiff, forType: .tiff)
+                }
+                copiedOk = pb.writeObjects([item])
+                copiedImageCount = copiedOk ? 1 : 0
+            }
+        } else if mode == "mixed" {
+            let escHtml = text
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\n", with: "<br>")
+            var htmlParts: [String] = []
+            if !escHtml.isEmpty {
+                htmlParts.append("<div>\(escHtml)</div>")
+            }
+            var firstLoaded: (nsImg: NSImage, pngData: Data)? = nil
+            for p in validPaths {
+                if let loaded = loadClipboardImageData(path: p) {
+                    if firstLoaded == nil { firstLoaded = loaded }
+                    let b64 = loaded.pngData.base64EncodedString()
+                    htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
+                    copiedImageCount += 1
+                }
+            }
+            if copiedImageCount == 0 {
+                for b64Raw in imageBase64List {
+                    if let loaded = loadClipboardBase64Image(b64Raw) {
+                        if firstLoaded == nil { firstLoaded = loaded }
+                        let b64 = loaded.pngData.base64EncodedString()
+                        htmlParts.append("<p><img src=\"data:image/png;base64,\(b64)\" /></p>")
+                        copiedImageCount += 1
+                    }
+                }
+            }
+            let htmlDoc = htmlParts.isEmpty
+                ? ""
+                : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>\(htmlParts.joined())</body></html>"
+
+            if !validPaths.isEmpty {
+                var items: [NSPasteboardItem] = []
+                for (idx, p) in validPaths.enumerated() {
+                    let it = NSPasteboardItem()
+                    it.setString(URL(fileURLWithPath: p).absoluteString, forType: .fileURL)
+                    if idx == 0 {
+                        if !text.isEmpty { it.setString(text, forType: .string) }
+                        if !htmlDoc.isEmpty { it.setString(htmlDoc, forType: .html) }
+                        if validPaths.count == 1, let first = firstLoaded {
+                            it.setData(first.pngData, forType: .png)
+                        }
+                    }
+                    items.append(it)
+                }
+                copiedOk = pb.writeObjects(items)
+                if copiedOk {
+                    pb.addTypes([fnType], owner: nil)
+                    pb.setPropertyList(validPaths, forType: fnType)
+                }
+            } else {
+                let item = NSPasteboardItem()
+                if !text.isEmpty { item.setString(text, forType: .string) }
+                if !htmlDoc.isEmpty { item.setString(htmlDoc, forType: .html) }
+                if let first = firstLoaded {
+                    item.setData(first.pngData, forType: .png)
+                }
+                copiedOk = pb.writeObjects([item])
+            }
+        } else {
+            copiedOk = pb.setString(text, forType: .string)
+        }
+
+        return (copiedOk, copiedImageCount)
+    }
+
+    func disarmSmartPaste() {
+        smartPasteExpireTimer?.invalidate()
+        smartPasteExpireTimer = nil
+        if let tap = smartPasteTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            smartPasteTap = nil
+        }
+        if let src = smartPasteRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            smartPasteRunLoopSource = nil
+        }
+        smartPasteIsReplaying = false
+        smartPasteArmedChangeCount = -1
+        smartPasteText = ""
+        smartPasteImagePaths = []
+        smartPasteImageBase64List = []
+    }
+
+    func armSmartPaste(
+        mode: String,
+        text: String,
+        imagePaths: [String],
+        imageBase64List: [String],
+        changeCount: Int
+    ) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        disarmSmartPaste()
+
+        smartPasteMode = mode
+        smartPasteText = text
+        smartPasteImagePaths = imagePaths
+        smartPasteImageBase64List = imageBase64List
+        smartPasteArmedChangeCount = changeCount
+        smartPasteIsReplaying = false
+
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        let callback: CGEventTapCallBack = { _, type, event, refcon in
+            guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(refcon).takeUnretainedValue()
+
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = delegate.smartPasteTap {
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                }
+                return Unmanaged.passUnretained(event)
+            }
+            guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+
+            // Never intercept our own synthetic Cmd+V replay events
+            if event.getIntegerValueField(.eventSourceUserData) == AppDelegate.smartPasteEventTag {
+                return Unmanaged.passUnretained(event)
+            }
+
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            guard keyCode == Int64(kVK_ANSI_V) else { return Unmanaged.passUnretained(event) }
+
+            let mods = event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate])
+            guard mods == .maskCommand else { return Unmanaged.passUnretained(event) }
+
+            // Pasting back into Gemini Cooperation itself is already handled natively by readClipboardRich
+            if NSApp.isActive {
+                return Unmanaged.passUnretained(event)
+            }
+
+            // If user copied something else since we armed, disarm immediately and pass through
+            if NSPasteboard.general.changeCount != delegate.smartPasteArmedChangeCount {
+                DispatchQueue.main.async {
+                    delegate.disarmSmartPaste()
+                }
+                return Unmanaged.passUnretained(event)
+            }
+
+            if delegate.smartPasteIsReplaying {
+                return nil
+            }
+
+            delegate.smartPasteIsReplaying = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                delegate.replaySmartPasteToFrontmostApp()
+            }
+            return nil
+        }
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: userInfo
+        ) else {
+            disarmSmartPaste()
+            return false
+        }
+
+        let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+
+        smartPasteTap = tap
+        smartPasteRunLoopSource = runLoopSource
+        smartPasteExpireTimer = Timer.scheduledTimer(withTimeInterval: 180.0, repeats: false) { [weak self] _ in
+            self?.disarmSmartPaste()
+        }
+        return true
+    }
+
+    func postTaggedCmdV() {
+        guard let src = CGEventSource(stateID: .combinedSessionState) else { return }
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true) {
+            down.flags = .maskCommand
+            down.setIntegerValueField(.eventSourceUserData, value: AppDelegate.smartPasteEventTag)
+            down.post(tap: .cghidEventTap)
+        }
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) {
+            up.flags = .maskCommand
+            up.setIntegerValueField(.eventSourceUserData, value: AppDelegate.smartPasteEventTag)
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    func writeSingleImageForSmartPaste(_ pb: NSPasteboard, path: String?, base64: String?) -> Bool {
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        if let p = path, !p.isEmpty, FileManager.default.fileExists(atPath: p) {
+            let fileUrl = URL(fileURLWithPath: p)
+            item.setString(fileUrl.absoluteString, forType: .fileURL)
+            if let loaded = loadClipboardImageData(path: p) {
+                item.setData(loaded.pngData, forType: .png)
+                if let tiff = loaded.nsImg.tiffRepresentation {
+                    item.setData(tiff, forType: .tiff)
+                }
+            }
+            let ok = pb.writeObjects([item])
+            if ok {
+                let fnType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+                pb.addTypes([fnType], owner: nil)
+                pb.setPropertyList([p], forType: fnType)
+            }
+            return ok
+        }
+        if let b64 = base64, !b64.isEmpty, let loaded = loadClipboardBase64Image(b64) {
+            item.setData(loaded.pngData, forType: .png)
+            if let tiff = loaded.nsImg.tiffRepresentation {
+                item.setData(tiff, forType: .tiff)
+            }
+            return pb.writeObjects([item])
+        }
+        return false
+    }
+
+    func replaySmartPasteToFrontmostApp() {
+        let mode = smartPasteMode
+        let text = smartPasteText
+        let paths = smartPasteImagePaths
+        let b64s = smartPasteImageBase64List
+
+        let imageEntries: [(path: String?, base64: String?)] = !paths.isEmpty
+            ? paths.map { ($0, nil) }
+            : b64s.map { (nil, $0) }
+
+        let pb = NSPasteboard.general
+
+        func finishReplay() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self else { return }
+                let _ = self.writeClipboardPayload(
+                    pb,
+                    mode: mode,
+                    text: text,
+                    validPaths: paths,
+                    imageBase64List: b64s
+                )
+                if self.smartPasteTap != nil {
+                    self.smartPasteArmedChangeCount = pb.changeCount
+                }
+                self.smartPasteIsReplaying = false
+            }
+        }
+
+        func pasteTextIfNeeded() {
+            guard !text.isEmpty else {
+                finishReplay()
+                return
+            }
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            postTaggedCmdV()
+            finishReplay()
+        }
+
+        func pasteImageAt(_ idx: Int) {
+            if idx >= imageEntries.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    pasteTextIfNeeded()
+                }
+                return
+            }
+            let entry = imageEntries[idx]
+            if writeSingleImageForSmartPaste(pb, path: entry.path, base64: entry.base64) {
+                postTaggedCmdV()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                pasteImageAt(idx + 1)
+            }
+        }
+
+        pasteImageAt(0)
     }
 
     /// Background zero-focus-steal probe of Gemini.app's live `@` AXPopover (borderlessPopoverWindow).

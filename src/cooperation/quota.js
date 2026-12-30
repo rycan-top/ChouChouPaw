@@ -13,6 +13,7 @@ import {
 } from "./agy_probe.js";
 import { getWebBridgeStatus } from "../research_bridge.js";
 import { normalizeQuotaAlertConfig } from "./quota_alerts.js";
+import { defaultQuotaEngine } from "./quota_model.js";
 import {
   clearAiStudioApiKey,
   getCachedAiStudioProbe,
@@ -50,6 +51,37 @@ export function isChannelASource(source) {
 export function isChannelBSource(source) {
   const s = String(source || "").toLowerCase();
   return s.includes("gemini_app_passive") || s.includes("gemini_app_ax") || s.includes("gemini_app_auto") || s.includes("gemini_app_manual");
+}
+
+export function isWebBridgeQuotaSyncEnabled(accountHint = "") {
+  try {
+    const rawSetting = getSetting("web_quota_sync_enabled", null);
+    if (rawSetting === false || rawSetting === "false" || rawSetting === "0" || rawSetting === 0) {
+      return false;
+    }
+    const accounts = defaultQuotaEngine?.getChannelSwitchesView?.()?.accountSwitches || {};
+    const hint = String(accountHint || "").trim();
+    if (hint) {
+      const exactKey = `gemini-web:${hint}`;
+      if (Object.prototype.hasOwnProperty.call(accounts, exactKey)) {
+        return Boolean(accounts[exactKey]);
+      }
+      const lowerKey = `gemini-web:${hint.toLowerCase()}`;
+      if (Object.prototype.hasOwnProperty.call(accounts, lowerKey)) {
+        return Boolean(accounts[lowerKey]);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(accounts, "gemini-web:default")) {
+      return Boolean(accounts["gemini-web:default"]);
+    }
+    const entries = Object.entries(accounts).filter(([k]) => k.startsWith("gemini-web:"));
+    if (entries.length > 0) {
+      return entries.some(([, v]) => v === true);
+    }
+  } catch {
+    // fallback to enabled
+  }
+  return true;
 }
 
 export function consumeWebQuotaRefreshFlag() {
@@ -1430,14 +1462,27 @@ export function saveWebQuotaTelemetry({
       gemini_app.daily?.percent != null ||
       gemini_app.weekly?.percent != null;
     if (hasMetric) {
-      const savedOfficial = saveGeminiAppOfficialQuota({
-        ...gemini_app,
-        updated_label: gemini_app.updated_label || "更新时间：刚刚（通道 A）",
-        source: gemini_app.source || source || "gemini_web_rpc_auto",
-        account_id: targetId,
-      });
-      updatedAny = true;
-      notifyWebQuotaRefreshWaiters(savedOfficial);
+      const existingOfficial = rec?.official_gemini_quota;
+      const existingAgeMs = existingOfficial?.synced_at ? (Date.now() - Date.parse(existingOfficial.synced_at)) : Infinity;
+      const channelBIsFresh = Boolean(
+        existingOfficial &&
+        isChannelBSource(existingOfficial.source) &&
+        Number.isFinite(existingAgeMs) &&
+        existingAgeMs >= 0 &&
+        existingAgeMs < 10 * 60_000,
+      );
+      if (channelBIsFresh) {
+        notifyWebQuotaRefreshWaiters({ ok: true, skipped: "channel_b_preferred", official_quota: existingOfficial });
+      } else {
+        const savedOfficial = saveGeminiAppOfficialQuota({
+          ...gemini_app,
+          updated_label: gemini_app.updated_label || "更新时间：刚刚（通道 A）",
+          source: gemini_app.source || source || "gemini_web_rpc_auto",
+          account_id: targetId,
+        });
+        updatedAny = true;
+        notifyWebQuotaRefreshWaiters(savedOfficial);
+      }
     }
   }
 
@@ -1486,6 +1531,7 @@ export function saveWebQuotaTelemetry({
         pct: pctNum,
         reset_text: String(v.reset_text || "").trim().slice(0, 80),
         detail: String(v.detail || "").trim(),
+        account_email: String(v.account_email || cleanEmail || freshRec.email || "").trim().toLowerCase(),
         source: String(v.source || source || "web_auto"),
         synced_at: nowIso,
       };
@@ -1790,17 +1836,17 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const channelBOnline = Boolean(
     officialGem && isChannelBSource(officialGem.source) && officialFreshAgeMs < 90_000,
   );
-  const activeSilentChannel = channelAOnline ? "A" : (channelBOnline ? "B" : "none");
-  const silentChannelLabel = activeSilentChannel === "A"
-    ? "通道 A · Chrome 扩展无感同步"
-    : (activeSilentChannel === "B"
-      ? "通道 B · 客户端后台窗口无感同步"
-      : "无感通道待就绪（优先 A: Chrome 扩展 / 备选 B: ⌘M 最小化 Gemini 用量窗）");
-  const gemBadge = activeSilentChannel === "A"
-    ? "🟢 通道 A · Web 扩展"
-    : (activeSilentChannel === "B"
-      ? "🟢 通道 B · 客户端后台"
-      : (hasOfficialGem ? "🟡 缓存快照（A/B 未在线）" : "⚪ 待开启 A/B 无感同步"));
+  const activeSilentChannel = channelBOnline ? "B" : (channelAOnline ? "A" : "none");
+  const silentChannelLabel = activeSilentChannel === "B"
+    ? "通道 B · 客户端后台窗口无感同步"
+    : (activeSilentChannel === "A"
+      ? "通道 A · Chrome 扩展无感同步"
+      : "无感通道待就绪（优先 B: ⌘M 最小化 Gemini 用量窗 / 备选 A: Chrome 扩展）");
+  const gemBadge = activeSilentChannel === "B"
+    ? "🟢 通道 B · 客户端后台"
+    : (activeSilentChannel === "A"
+      ? "🟢 通道 A · Web 扩展"
+      : (hasOfficialGem ? "🟡 缓存快照（B/A 未在线）" : "⚪ 待开启 B/A 无感同步"));
 
   const geminiApp = {
     available: geminiStats.available || hasOfficialGem,
@@ -1809,7 +1855,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     official_synced: hasOfficialGem,
     silent_channel: {
       active: activeSilentChannel,
-      priority: "A -> B",
+      priority: "B -> A",
       channel_a_online: channelAOnline,
       channel_b_online: channelBOnline,
       label: silentChannelLabel,
@@ -1863,13 +1909,67 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const rawStudio = rawPools.find((p) => p?.pool === "ai_studio_daily");
   const rawGcp = rawPools.find((p) => p?.pool === "paid_gemini_api");
 
+  const formatCrossAccountTail = (rawIdentity) => {
+    const raw = String(rawIdentity || "").trim();
+    if (!raw) return "";
+    const atIdx = raw.indexOf("@");
+    if (atIdx > 0) {
+      const local = raw.slice(0, atIdx);
+      const domain = raw.slice(atIdx + 1);
+      const tail = local.length > 4 ? `···${local.slice(-4).replace(/^[._-]+/, "") || local.slice(-4)}` : local;
+      return `${tail}@${domain}`;
+    }
+    return raw.length > 6 ? `···${raw.slice(-4)}` : raw;
+  };
+  const primaryAccountEmail = String(accountEmail || activeRec?.id || "").trim().toLowerCase();
+  const explicitEntAccounts = (activeRec?.entitlement_accounts && typeof activeRec.entitlement_accounts === "object")
+    ? activeRec.entitlement_accounts
+    : {};
   const webEntMap = (activeRec?.web_entitlements && typeof activeRec.web_entitlements === "object")
     ? activeRec.web_entitlements
     : {};
-  const webEnt = (key) => {
-    const rec = webEntMap[key];
-    return rec && typeof rec === "object" ? rec : null;
+  const resolveWebEnt = (key) => {
+    const direct = webEntMap[key];
+    if (direct && typeof direct === "object") {
+      const directOwner = String(direct.account_email || explicitEntAccounts[key] || "").trim().toLowerCase();
+      const isCross = Boolean(directOwner && primaryAccountEmail && directOwner !== primaryAccountEmail);
+      return {
+        record: direct,
+        ownerEmail: isCross ? directOwner : "",
+        accountHint: isCross ? formatCrossAccountTail(directOwner) : "",
+        isCrossAccount: isCross,
+      };
+    }
+    // Check if another saved Google account synced this entitlement (e.g. Colab Pro on a secondary account)
+    let bestOther = null;
+    for (const otherRec of Object.values(store?.accounts || {})) {
+      if (!otherRec || otherRec.id === activeRec?.id) continue;
+      const cand = otherRec?.web_entitlements?.[key];
+      if (!cand || typeof cand !== "object") continue;
+      if (!bestOther || String(cand.synced_at || "").localeCompare(String(bestOther.record.synced_at || "")) > 0) {
+        const otherEmail = String(cand.account_email || otherRec.email || otherRec.label || otherRec.id || "").trim();
+        bestOther = {
+          record: cand,
+          ownerEmail: otherEmail.toLowerCase(),
+          accountHint: formatCrossAccountTail(otherEmail),
+          isCrossAccount: true,
+        };
+      }
+    }
+    if (bestOther) return bestOther;
+    const explicitOwner = String(explicitEntAccounts[key] || "").trim();
+    if (explicitOwner) {
+      const isCross = !primaryAccountEmail || explicitOwner.toLowerCase() !== primaryAccountEmail;
+      return {
+        record: null,
+        ownerEmail: isCross ? explicitOwner.toLowerCase() : "",
+        accountHint: isCross ? formatCrossAccountTail(explicitOwner) : "",
+        isCrossAccount: isCross,
+      };
+    }
+    return { record: null, ownerEmail: "", accountHint: "", isCrossAccount: false };
   };
+  const webEnt = (key) => resolveWebEnt(key).record;
 
   const fmtRemainingCap = (rem, cap, unit) => {
     const r = Math.max(0, Math.round(Number(rem) * 100) / 100);
@@ -1878,7 +1978,8 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   };
 
   // Flow / Whisk / Veo
-  const flowWeb = webEnt("flow_credits");
+  const flowResolved = resolveWebEnt("flow_credits");
+  const flowWeb = flowResolved.record;
   const flowManual = getManualRecordForPeriod(manualMap, "flow_credits", clocks.monthPeriod);
   const flowEffCap = flowWeb?.cap || flowManual?.cap || flowCap;
   const flowLivePct =
@@ -1894,7 +1995,10 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const flowMode = (flowWeb || rawFlow?.pct != null) ? "live" : (flowManual ? "manual" : "reference");
 
   // Colab Compute Units
-  const colabWeb = webEnt("colab_cu");
+  const colabResolved = resolveWebEnt("colab_cu");
+  const colabWeb = colabResolved.record;
+  const storageResolved = resolveWebEnt("google_one_storage");
+  const aiStudioResolved = resolveWebEnt("ai_studio_daily");
   const colabManual = getManualRecordForPeriod(manualMap, "colab_cu", clocks.monthPeriod);
   const colabEffCap = colabWeb?.cap || colabManual?.cap || colabCap;
   const colabLivePct =
@@ -2003,10 +2107,12 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     }
   }
 
-  // 4 balance-visible cards (has_visible_balance: true) + compact list for other benefits (has_visible_balance: false)
+  // 4 balance-visible cards (has_visible_balance: true) split into `ai_pro` vs `ecosystem_dev` groups
+  // + compact list for other plan perks (has_visible_balance: false)
   const commonEntitlements = [
     {
       key: "ai_studio_daily",
+      group: "ecosystem_dev",
       card_kind: "ai_studio",
       has_visible_balance: true,
       data_mode: aiStudioMode,
@@ -2022,6 +2128,8 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       badge: aiStudioBadge,
       reset: aiStudioMonSynced ? "太平洋午夜重置 · 账单按结算周期刷新" : "按订阅 / 结算周期刷新（以账单页为准）",
       detail: aiStudioDetail,
+      account_hint: aiStudioResolved.accountHint || "",
+      is_cross_account: Boolean(aiStudioResolved.isCrossAccount),
       trackable: Boolean(aiStudioMonSynced || aiStudioKeyValid),
       configurable: true,
       url: "https://aistudio.google.com/billing",
@@ -2046,6 +2154,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     },
     {
       key: "flow_credits",
+      group: "ai_pro",
       card_kind: "entitlement",
       has_visible_balance: true,
       data_mode: flowMode,
@@ -2064,15 +2173,18 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
             : `套餐参考：${flowEffCap.toLocaleString()} 积分 / 月`),
       badge: flowWeb
         ? "🟢 网页自动同步"
-        : (rawFlow?.pct != null ? "🟢 官方直连" : "⚪ 官网可看余量"),
+        : (rawFlow?.pct != null ? "🟢 官方直连" : "⚪ 查看剩余"),
       reset: flowWeb?.reset_text || "按订阅账单日每月重置（以 Flow 官网显示为准）",
       reset_custom: flowWeb?.reset_text || "",
       detail: flowWeb?.detail || "前往 Flow 官网查看剩余积分，开启网页扩展后自动同步",
+      account_hint: flowResolved.accountHint || "",
+      is_cross_account: Boolean(flowResolved.isCrossAccount),
       trackable: Boolean(flowWeb || rawFlow?.pct != null),
       url: "https://labs.google/fx/tools/flow",
     },
     {
       key: "colab_cu",
+      group: "ecosystem_dev",
       card_kind: "entitlement",
       has_visible_balance: true,
       data_mode: colabMode,
@@ -2093,15 +2205,18 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
                 : `套餐参考：${colabEffCap} 单元 / 月`)),
       badge: colabWeb
         ? "🟢 网页自动同步"
-        : (rawColab?.pct != null ? "🟢 官方直连" : "⚪ 官网可看余量"),
+        : (rawColab?.pct != null ? "🟢 官方直连" : "⚪ 查看剩余"),
       reset: colabWeb?.reset_text || "按订阅账单日发放（以 Colab 余额页为准）",
       reset_custom: colabWeb?.reset_text || "",
       detail: colabWeb?.detail || "前往 Colab 官网查看剩余算力单元，开启网页扩展后自动同步",
+      account_hint: colabResolved.accountHint || "",
+      is_cross_account: Boolean(colabResolved.isCrossAccount),
       trackable: Boolean(colabWeb || rawColab?.pct != null),
       url: "https://colab.research.google.com/",
     },
     {
       key: "google_one_storage",
+      group: "ai_pro",
       card_kind: "entitlement",
       has_visible_balance: true,
       data_mode: storageMode,
@@ -2116,9 +2231,11 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       primary: storageWeb?.primary
         ? storageWeb.primary
         : `套餐参考：${storageCapLabel} 云存储`,
-      badge: storageWeb ? "🟢 网页自动同步" : "⚪ 官网可看已用",
+      badge: storageWeb ? "🟢 网页自动同步" : "⚪ 查看已用",
       reset: isFree ? "基础云空间" : "Drive / Gmail / 相册共享 · 含 Workspace AI",
       detail: storageWeb?.detail || "前往 one.google.com 查看已用空间，开启网页扩展后自动同步",
+      account_hint: storageResolved.accountHint || "",
+      is_cross_account: Boolean(storageResolved.isCrossAccount),
       trackable: Boolean(storageWeb),
       url: "https://one.google.com/storage",
     },

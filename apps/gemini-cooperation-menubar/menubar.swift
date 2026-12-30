@@ -1202,7 +1202,14 @@ extension AppDelegate {
                       let prevId = prev.bundleIdentifier,
                       !temporaryTargetBundleIds.contains(prevId),
                       prevId != Bundle.main.bundleIdentifier {
-                prev.activate(options: [])
+                prev.activate(options: [.activateIgnoringOtherApps])
+                // Retry once after AppKit finishes closing/minimizing the temporary settings sheet
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    let nowFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                    if !prev.isTerminated && temporaryTargetBundleIds.contains(nowFront) {
+                        prev.activate(options: [.activateIgnoringOtherApps])
+                    }
+                }
             }
         }
     }

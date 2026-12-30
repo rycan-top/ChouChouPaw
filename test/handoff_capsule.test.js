@@ -250,6 +250,17 @@ try {
   assert.ok(!html.includes('id="longSessionBanner"'), "auto long-session banner must be removed");
   assert.ok(!html.includes('id="chkLongSessionRemindEnabled"'), "auto long-session setting must be removed");
   assert.ok(!html.includes("不超过 200 字"), "legacy 200-char summarize prompt must be removed");
+  // Full-text preview directly (no 6-field grid or toggle button), always show choice step even on fresh summary,
+  // and bypassIdleGate wired through JS + Swift for manual live summarize
+  const hudSrc = fs.readFileSync(path.join(process.cwd(), "src/cooperation/hud/hud.js"), "utf8");
+  assert.ok(hudSrc.includes("data-hc-raw-text"), "handoff capsule must render editable full-text preview directly");
+  assert.ok(!hudSrc.includes("handoff-fields-grid"), "6-field split grid must be removed");
+  assert.ok(!hudSrc.includes("data-hc-toggle-raw"), "toggle-raw button must be removed");
+  const sendSrc = fs.readFileSync(path.join(process.cwd(), "src/cooperation/web_client_send.js"), "utf8");
+  assert.ok(sendSrc.includes("bypassIdleGate: true"), "manual live summarize must pass bypassIdleGate: true");
+  assert.ok(!sendSrc.includes('if (data.freshness === "fresh") {'), "inspectAndAttachHandoffSource must not bypass user choice on fresh summary");
+  const swiftBridge = fs.readFileSync(path.join(process.cwd(), "apps/gemini-cooperation-menubar/bridge.swift"), "utf8");
+  assert.ok(swiftBridge.includes('body["bypassIdleGate"]'), "Swift bridge must honor bypassIdleGate for manual handoff");
 
   // Validate inline script syntax compiles cleanly
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);

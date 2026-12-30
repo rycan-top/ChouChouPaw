@@ -23,6 +23,7 @@ final class SpeechBridgeManager {
     private var keepAliveMode = true
     private var sessionSeq: UInt64 = 0
     private var taskSeq: UInt64 = 0
+    private var clientSessionId: Int? = nil
     private var lastTranscript: String = ""
     private var pendingStopReason: String = "user_stop"
     private var hasHeardSpeech = false
@@ -42,9 +43,15 @@ final class SpeechBridgeManager {
         self.emitHandler = emitHandler
     }
 
-    func start(localeId: String = "zh-CN", silenceTimeoutMs: Int = 0, keepAlive: Bool = true) {
+    func start(localeId: String = "zh-CN", silenceTimeoutMs: Int = 0, keepAlive: Bool = true, clientSessionId: Int? = nil) {
         DispatchQueue.main.async { [weak self] in
-            self?.startOnMain(localeId: localeId, silenceTimeoutMs: silenceTimeoutMs, keepAlive: keepAlive)
+            self?.startOnMain(localeId: localeId, silenceTimeoutMs: silenceTimeoutMs, keepAlive: keepAlive, clientSessionId: clientSessionId)
+        }
+    }
+
+    func rotate(clientSessionId: Int? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            self?.rotateOnMain(clientSessionId: clientSessionId)
         }
     }
 
@@ -80,15 +87,12 @@ final class SpeechBridgeManager {
         req?.endAudio()
     }
 
-    private func startOnMain(localeId: String, silenceTimeoutMs: Int, keepAlive: Bool) {
-        if isListening && !isStopping {
-            stopOnMain(reason: "user_stop")
-            return
-        }
+    private func startOnMain(localeId: String, silenceTimeoutMs: Int, keepAlive: Bool, clientSessionId: Int?) {
         teardownOnMain(emitStopped: false)
         sessionSeq &+= 1
         let seq = sessionSeq
         taskSeq = 0
+        self.clientSessionId = clientSessionId
         lastTranscript = ""
         hasHeardSpeech = false
         hasEmittedFinal = false
@@ -406,6 +410,21 @@ final class SpeechBridgeManager {
         }
     }
 
+    private func rotateOnMain(clientSessionId: Int?) {
+        guard isListening, !isStopping else { return }
+        if let sid = clientSessionId {
+            self.clientSessionId = sid
+        }
+        lastTranscript = ""
+        rotateTimer?.invalidate()
+        rotateTimer = nil
+        endActiveRecognitionAudio()
+        setActiveRecognitionRequest(nil)
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        startRecognitionTask(seq: sessionSeq)
+    }
+
     private func scheduleTaskRotation(seq: UInt64, delay: TimeInterval) {
         rotateTimer?.invalidate()
         endActiveRecognitionAudio()
@@ -536,14 +555,52 @@ final class SpeechBridgeManager {
     }
 
     private func emit(_ payload: [String: Any]) {
+        if let sid = clientSessionId, payload["sessionId"] == nil {
+            var enriched = payload
+            enriched["sessionId"] = sid
+            emitHandler(enriched)
+            return
+        }
         emitHandler(payload)
     }
 
+    private static func stripEdgePunctuation(_ str: String) -> String {
+        let punct = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，。！？、；：,.!?;:"))
+        return str.trimmingCharacters(in: punct)
+    }
+
+    private static func longestCommonSubstringInfo(_ a: [Character], _ b: [Character]) -> (length: Int, startA: Int, startB: Int) {
+        let m = a.count
+        let n = b.count
+        if m == 0 || n == 0 { return (0, 0, 0) }
+        var prevRow = Array(repeating: 0, count: n + 1)
+        var bestLen = 0
+        var bestEndA = 0
+        var bestEndB = 0
+        for i in 1...m {
+            var curRow = Array(repeating: 0, count: n + 1)
+            for j in 1...n {
+                if a[i - 1] == b[j - 1] {
+                    let val = prevRow[j - 1] + 1
+                    curRow[j] = val
+                    if val > bestLen {
+                        bestLen = val
+                        bestEndA = i
+                        bestEndB = j
+                    }
+                }
+            }
+            prevRow = curRow
+        }
+        return (bestLen, bestEndA - bestLen, bestEndB - bestLen)
+    }
+
     private static func isLikelySegmentReset(previous: String, next: String) -> Bool {
-        let prev = previous.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cur = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prev = stripEdgePunctuation(previous)
+        let cur = stripEdgePunctuation(next)
         guard prev.count >= 4, !cur.isEmpty else { return false }
         if cur.hasPrefix(prev) || prev.hasPrefix(cur) { return false }
+        if cur.contains(prev) || prev.contains(cur) { return false }
         let prevChars = Array(prev)
         let curChars = Array(cur)
         var commonPrefix = 0
@@ -551,10 +608,16 @@ final class SpeechBridgeManager {
         while commonPrefix < limit && prevChars[commonPrefix] == curChars[commonPrefix] {
             commonPrefix += 1
         }
+        let lcs = longestCommonSubstringInfo(prevChars, curChars)
+        // If ASR revised the beginning of the same utterance (e.g. "为什么是" -> "这是为什么"),
+        // most of the shorter string still matches near the start of `prev` -> NOT a segment reset.
+        if lcs.length >= 2 && lcs.startA < 4 && Double(lcs.length) >= Double(limit) * 0.45 {
+            return false
+        }
         if Double(curChars.count) < Double(prevChars.count) * 0.55 {
             return true
         }
-        if curChars.count >= 2 && commonPrefix < 2 && !prev.contains(cur) {
+        if curChars.count >= 2 && commonPrefix < 2 {
             return true
         }
         return false

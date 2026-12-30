@@ -212,6 +212,57 @@ try {
   const summary = await reqJson("GET", "/api/cooperation/changes/summary");
   assert.ok(Array.isArray(summary.data.workspace_checkpoints));
   assert.ok(summary.data.workspace_checkpoints.length >= 1);
+
+  // Verify Gate concurrency & idempotency: concurrent requests for the same
+  // queue item must NOT enqueue duplicate auto-fix items, and a subsequent call
+  // on an already-verified item must be skipped.
+  fs.writeFileSync(
+    path.join(repoDir, "slow-fail-verify.js"),
+    "setTimeout(() => { console.error('dup_boom'); process.exit(1); }, 120);\n",
+  );
+  const dupTask = addQueueItem({
+    content: "concurrent verify task",
+    session_key: "sess_p4_dup",
+    verify_cmd: "node slow-fail-verify.js",
+    verify_cwd: repoDir,
+    max_retries: 2,
+  });
+  claimQueueItemForDispatch(dupTask.id, "tok_dup");
+  settleQueueItemClaim(dupTask.id, "tok_dup", "sent");
+
+  // Auto-triggered call when auto_verify_gate is OFF must be rejected server-side
+  const autoOff = await reqJson("POST", "/api/cooperation/verify-gate/run", {
+    session_key: "sess_p4_dup",
+    queue_item_id: dupTask.id,
+    auto: true,
+  });
+  assert.equal(autoOff.status, 200);
+  assert.equal(autoOff.data.skipped, true);
+  assert.equal(autoOff.data.reason, "auto_disabled");
+
+  const [c1, c2] = await Promise.all([
+    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id }),
+    reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_p4_dup", queue_item_id: dupTask.id }),
+  ]);
+  const results = [c1.data, c2.data];
+  const retried = results.filter((x) => x.action === "retry");
+  const skipped = results.filter((x) => x.skipped === true && x.reason === "already_running");
+  assert.equal(retried.length, 1, `expected exactly 1 retry, got: ${JSON.stringify(results)}`);
+  assert.equal(skipped.length, 1, `expected exactly 1 already_running skip, got: ${JSON.stringify(results)}`);
+
+  // Calling again after the item is already in "retrying" status must also skip
+  const replay = await reqJson("POST", "/api/cooperation/verify-gate/run", {
+    session_key: "sess_p4_dup",
+    queue_item_id: dupTask.id,
+  });
+  assert.equal(replay.data.skipped, true);
+  assert.equal(replay.data.reason, "already_verified");
+
+  const queueRes = await reqJson("GET", "/api/cooperation/queue");
+  const dupPending = (queueRes.data.items || []).filter(
+    (x) => x.session_key === "sess_p4_dup" && x.status === "pending",
+  );
+  assert.equal(dupPending.length, 1, `expected exactly 1 pending retry item, got ${dupPending.length}`);
 } finally {
   server.close();
 }

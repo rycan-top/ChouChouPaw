@@ -207,50 +207,157 @@ extension AppDelegate {
         }.resume()
     }
 
+    /// Terminate any orphaned/stale embedded or hot-server Node processes still holding
+    /// our local ports (e.g., after an abrupt quit or shell update), while leaving manual
+    /// external developer servers untouched.
+    func cleanupStaleEmbeddedServers(ports: [Int]) {
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        let ownedPid = embeddedServerProcess?.processIdentifier ?? -1
+        var candidatePids = Set<Int32>()
+
+        for port in Set(ports) where port > 0 {
+            let lsof = Process()
+            lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            lsof.arguments = ["-nP", "-t", "-iTCP:\(port)", "-sTCP:LISTEN"]
+            let pipe = Pipe()
+            lsof.standardOutput = pipe
+            lsof.standardError = FileHandle.nullDevice
+            do {
+                try lsof.run()
+                lsof.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                if let out = String(data: data, encoding: .utf8) {
+                    for line in out.split(whereSeparator: \.isNewline) {
+                        if let pid = Int32(line.trimmingCharacters(in: .whitespaces)),
+                           pid > 1, pid != myPid, pid != ownedPid {
+                            candidatePids.insert(pid)
+                        }
+                    }
+                }
+            } catch {
+                continue
+            }
+        }
+
+        var stalePids: [Int32] = []
+        for pid in candidatePids {
+            let ps = Process()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-p", "\(pid)", "-o", "ppid=,command="]
+            let pipe = Pipe()
+            ps.standardOutput = pipe
+            ps.standardError = FileHandle.nullDevice
+            do {
+                try ps.run()
+                ps.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                let raw = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { continue }
+                let isBundledOrHot = raw.contains("Gemini Cooperation.app/Contents/Resources/server/src/index.js")
+                    || raw.contains("/.gemini-cooperation/hot-server/src/index.js")
+                guard isBundledOrHot else { continue }
+
+                // Only clean up if orphaned (ppid == 1) or parent is no longer a live GeminiCooperation instance
+                let parts = raw.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                let ppid = parts.first.flatMap { Int32($0) } ?? 1
+                var ownedByOtherLiveShell = false
+                if ppid > 1 && ppid != myPid && kill(ppid, 0) == 0 {
+                    let pps = Process()
+                    pps.executableURL = URL(fileURLWithPath: "/bin/ps")
+                    pps.arguments = ["-p", "\(ppid)", "-o", "comm="]
+                    let ppipe = Pipe()
+                    pps.standardOutput = ppipe
+                    pps.standardError = FileHandle.nullDevice
+                    if (try? pps.run()) != nil {
+                        pps.waitUntilExit()
+                        let pdata = ppipe.fileHandleForReading.readDataToEndOfFile()
+                        let pcomm = (String(data: pdata, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if pcomm.hasSuffix("GeminiCooperation") {
+                            ownedByOtherLiveShell = true
+                        }
+                    }
+                }
+                if !ownedByOtherLiveShell {
+                    stalePids.append(pid)
+                }
+            } catch {
+                continue
+            }
+        }
+
+        guard !stalePids.isEmpty else { return }
+        for pid in stalePids {
+            kill(pid, SIGTERM)
+        }
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            let anyAlive = stalePids.contains { kill($0, 0) == 0 }
+            if !anyAlive { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        var forced = false
+        for pid in stalePids where kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+            forced = true
+        }
+        if forced {
+            let killDeadline = Date().addingTimeInterval(0.3)
+            while Date() < killDeadline {
+                let anyAlive = stalePids.contains { kill($0, 0) == 0 }
+                if !anyAlive { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+    }
+
     func bootstrapServerAndLoadUI() {
         let primaryPort = Int(cooperationURL.port ?? 3848)
         let fallbackPort = Int(fallbackCooperationURL.port ?? 3847)
 
-        probeHealth(port: primaryPort) { [weak self] primaryAlive in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            if primaryAlive {
-                DispatchQueue.main.async {
-                    self.isEmbeddedServerOwned = false
-                    self.serverStatusText = "外部服务已连接 (:\(primaryPort))"
-                    self.serverReadyLoaded = true
-                    self.webView.load(URLRequest(url: self.cooperationURL))
-                }
-                return
-            }
-
-            self.probeHealth(port: fallbackPort) { [weak self] fallbackAlive in
+            self.cleanupStaleEmbeddedServers(ports: [primaryPort, fallbackPort])
+            self.probeHealth(port: primaryPort) { [weak self] primaryAlive in
                 guard let self else { return }
-                // A live fallback (MCP :3847) may be an older bundled process
-                // without the hot UI; never serve the HUD from it when the
-                // primary cooperation port is down. Start the hot cooperation
-                // server on the primary port instead (cooperation-only when
-                // the MCP port is already taken).
-                let cooperationOnly = fallbackAlive && fallbackPort != primaryPort
-
-                // Resolve Node binary & system CA bundle off the main thread so launch never freezes the UI
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    guard let self else { return }
-                    self.prepareSystemCABundleIfNeeded()
-                    let hasRuntime = self.hasEmbeddedServerRuntime()
+                if primaryAlive {
                     DispatchQueue.main.async {
-                        if hasRuntime {
-                            self.serverRestartAttempts = 0
-                            self.startEmbeddedServer(cooperationOnly: cooperationOnly)
-                            self.pollUntilServerReady(attemptsRemaining: 55)
-                        } else {
-                            self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
-                            self.webView.loadHTMLString(
-                                self.renderBootLoadingHTML(
-                                    subtitle: "轻量版需要本机 Node.js ≥ 22.5（如 brew install node@22），或改用 standalone 独立版安装包。",
-                                    showRetry: true
-                                ),
-                                baseURL: nil
-                            )
+                        self.isEmbeddedServerOwned = false
+                        self.serverStatusText = "外部服务已连接 (:\(primaryPort))"
+                        self.serverReadyLoaded = true
+                        self.webView.load(URLRequest(url: self.cooperationURL))
+                    }
+                    return
+                }
+
+                self.probeHealth(port: fallbackPort) { [weak self] fallbackAlive in
+                    guard let self else { return }
+                    // A live fallback (MCP :3847) may be an older bundled process
+                    // without the hot UI; never serve the HUD from it when the
+                    // primary cooperation port is down. Start the hot cooperation
+                    // server on the primary port instead (cooperation-only when
+                    // the MCP port is already taken).
+                    let cooperationOnly = fallbackAlive && fallbackPort != primaryPort
+
+                    // Resolve Node binary & system CA bundle off the main thread so launch never freezes the UI
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        guard let self else { return }
+                        self.prepareSystemCABundleIfNeeded()
+                        let hasRuntime = self.hasEmbeddedServerRuntime()
+                        DispatchQueue.main.async {
+                            if hasRuntime {
+                                self.serverRestartAttempts = 0
+                                self.startEmbeddedServer(cooperationOnly: cooperationOnly)
+                                self.pollUntilServerReady(attemptsRemaining: 55)
+                            } else {
+                                self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
+                                self.webView.loadHTMLString(
+                                    self.renderBootLoadingHTML(
+                                        subtitle: "轻量版需要本机 Node.js ≥ 22.5（如 brew install node@22），或改用 standalone 独立版安装包。",
+                                        showRetry: true
+                                    ),
+                                    baseURL: nil
+                                )
+                            }
                         }
                     }
                 }
@@ -292,6 +399,7 @@ extension AppDelegate {
         env["LC_CTYPE"] = "UTF-8"
         env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
         env["GEMINI_COOPERATION_SHELL_VERSION"] = appShortVersion()
+        env["GEMINI_COOPERATION_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         if let bundledBuild = Bundle.main.infoDictionary?["GCBundledBuild"] as? String, !bundledBuild.isEmpty {
             env["GEMINI_COOPERATION_BUNDLED_BUILD"] = bundledBuild
         }
@@ -419,12 +527,16 @@ extension AppDelegate {
         isEmbeddedServerOwned = false
         if proc.isRunning {
             proc.terminate()
-            let deadline = Date().addingTimeInterval(0.9)
+            let deadline = Date().addingTimeInterval(1.5)
             while proc.isRunning && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
             }
             if proc.isRunning {
                 kill(proc.processIdentifier, SIGKILL)
+                let killDeadline = Date().addingTimeInterval(0.3)
+                while proc.isRunning && Date() < killDeadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
             }
         }
         try? embeddedServerLogHandle?.close()

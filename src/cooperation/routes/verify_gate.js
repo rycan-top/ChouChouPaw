@@ -25,6 +25,10 @@ import { computeGitSnapshot, errorFingerprint, appendHandoffProgress } from "../
 // on an already-dirty repo never write duplicate HANDOFF.md entries.
 const lastAutoHandoffSnapshot = new Map();
 
+// Process-level mutex for /api/cooperation/verify-gate/run so concurrent HUD /
+// browser tabs can never verify the same queue item twice and enqueue duplicates.
+const activeVerifyLocks = new Set();
+
 async function getGitChangedFilesAndBranch(cwd) {
   let changedFiles = [];
   let branch = "";
@@ -181,6 +185,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
     pathname === "/api/cooperation/control/resume" ||
     pathname === "/api/cooperation/control/server-name" ||
     pathname === "/api/cooperation/control/reply-notify" ||
+    pathname === "/api/cooperation/control/quota-saver" ||
     pathname === "/api/cooperation/terminal/send" ||
     pathname === "/api/cooperation/terminal/quick-run"
   ) {
@@ -247,6 +252,19 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           return true;
         }
         const body = await readJsonBody(req);
+        if (
+          body.auto === true &&
+          (getSetting("auto_verify_gate", "0") !== "1" || getSetting("queue_automation_enabled", "1") === "0")
+        ) {
+          sendJson(res, 200, {
+            ok: true,
+            passed: true,
+            skipped: true,
+            reason: "auto_disabled",
+            action: "noop",
+          });
+          return true;
+        }
         const queueItemId = String(body.queue_item_id || "").trim();
         const queueItem = queueItemId ? getQueueItemById(queueItemId) : null;
         const sKey = String(body.session_key || queueItem?.session_key || "sess_default").trim() || "sess_default";
@@ -275,52 +293,85 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         // Item-scoped only when the item carries its own verify_cmd; a bare
         // queue_item_id with session config keeps legacy session semantics.
         const itemScoped = Boolean(queueItem?.verify_cmd);
+        const lockKey = itemScoped ? `item:${queueItem.id}` : `sess:${sKey}`;
+        if (activeVerifyLocks.has(lockKey)) {
+          sendJson(res, 200, {
+            ok: true,
+            passed: true,
+            skipped: true,
+            reason: "already_running",
+            action: "noop",
+          });
+          return true;
+        }
+        if (itemScoped && queueItem.verify_status && queueItem.verify_status !== "pending") {
+          sendJson(res, 200, {
+            ok: true,
+            passed: true,
+            skipped: true,
+            reason: "already_verified",
+            verify_status: queueItem.verify_status,
+            action: "noop",
+          });
+          return true;
+        }
         const maxRetries = Math.max(0, Math.min(10, Number(
           body.max_retries ?? (itemScoped ? queueItem.max_retries : curRun.max_retries) ?? 3,
         )));
         const timeoutMs = Math.max(2000, Math.min(120_000, Number(body.timeout_ms || 120_000)));
 
-        // Change-aware trigger: snapshot taken before send vs now.
-        // No code change on the original task -> skip the gate entirely.
-        // No code change after a self-heal attempt -> early circuit-break.
-        const currentSnapshot = itemScoped && queueItem.verify_snapshot
-          ? await computeGitSnapshot(verifyCwd)
-          : "";
-        if (itemScoped && queueItem.verify_snapshot && currentSnapshot
-          && currentSnapshot === queueItem.verify_snapshot) {
-          const isRetry = (queueItem.retry_count || 0) > 0;
-          if (isRetry) {
+        activeVerifyLocks.add(lockKey);
+        let markedVerifying = false;
+        try {
+          // Change-aware trigger: snapshot taken before send vs now.
+          // No code change on the original task -> skip the gate entirely.
+          // No code change after a self-heal attempt -> early circuit-break.
+          const currentSnapshot = itemScoped && queueItem.verify_snapshot
+            ? await computeGitSnapshot(verifyCwd)
+            : "";
+          if (itemScoped && queueItem.verify_snapshot && currentSnapshot
+            && currentSnapshot === queueItem.verify_snapshot) {
+            const isRetry = (queueItem.retry_count || 0) > 0;
+            if (isRetry) {
+              updateQueueItem(queueItem.id, {
+                status: "failed",
+                verify_status: "blocked",
+                result_summary: "Verify Gate 提前熔断：自修后零文件改动，队列已暂停",
+                updated_by: "VerifyGate",
+              });
+              const run = upsertQueueRun(sKey, { gate_status: "blocked", last_output: "自修后零文件改动，提前熔断" });
+              ctx.broadcastSse("verify_gate", run);
+              sendMacNotification("Gemini 协作 · Verify Gate 已暂停", "自修后零文件改动，已提前熔断，请人工介入。", "Basso");
+              sendJson(res, 200, { ok: true, passed: false, action: "blocked", early_break: "zero_change", run });
+              return true;
+            }
             updateQueueItem(queueItem.id, {
-              status: "failed",
-              verify_status: "blocked",
-              result_summary: "Verify Gate 提前熔断：自修后零文件改动，队列已暂停",
+              status: "done",
+              verify_status: "skipped",
+              result_summary: "Verify Gate 跳过：回答后无代码变更",
               updated_by: "VerifyGate",
             });
-            const run = upsertQueueRun(sKey, { gate_status: "blocked", last_output: "自修后零文件改动，提前熔断" });
+            const run = upsertQueueRun(sKey, { retry_count: 0, gate_status: "passed", last_output: "无代码变更，跳过 Verify Gate" });
             ctx.broadcastSse("verify_gate", run);
-            sendMacNotification("Gemini 协作 · Verify Gate 已暂停", "自修后零文件改动，已提前熔断，请人工介入。", "Basso");
-            sendJson(res, 200, { ok: true, passed: false, action: "blocked", early_break: "zero_change", run });
+            sendJson(res, 200, { ok: true, passed: true, skipped: true, action: "advance", run });
             return true;
           }
-          updateQueueItem(queueItem.id, {
-            status: "done",
-            verify_status: "skipped",
-            result_summary: "Verify Gate 跳过：回答后无代码变更",
-            updated_by: "VerifyGate",
-          });
-          const run = upsertQueueRun(sKey, { retry_count: 0, gate_status: "passed", last_output: "无代码变更，跳过 Verify Gate" });
-          ctx.broadcastSse("verify_gate", run);
-          sendJson(res, 200, { ok: true, passed: true, skipped: true, action: "advance", run });
-          return true;
-        }
 
-        upsertQueueRun(sKey, {
-          verify_cmd: verifyCmd,
-          verify_cwd: verifyCwd,
-          max_retries: maxRetries,
-          gate_status: "verifying",
-        });
-        ctx.broadcastSse("verify_gate", getQueueRun(sKey));
+          if (itemScoped) {
+            updateQueueItem(queueItem.id, {
+              verify_status: "verifying",
+              updated_by: "VerifyGate",
+            });
+            markedVerifying = true;
+          }
+
+          upsertQueueRun(sKey, {
+            verify_cmd: verifyCmd,
+            verify_cwd: verifyCwd,
+            max_retries: maxRetries,
+            gate_status: "verifying",
+          });
+          ctx.broadcastSse("verify_gate", getQueueRun(sKey));
 
         const start = Date.now();
         const evtId = `vg-${start}`;
@@ -508,19 +559,32 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           `验证命令「${verifyCmd}」已达最大自动修复次数 (${maxRetries})，请人工介入查看报错。`,
           "Basso",
         );
-        sendJson(res, 200, {
-          ok: true,
-          passed: false,
-          action: "blocked",
-          exit_code: execRes.exitCode,
-          elapsed_ms: elapsedMs,
-          retry_count: currentRetries,
-          max_retries: maxRetries,
-          ...(sameFingerprint ? { early_break: "same_fingerprint" } : {}),
-          output_tail: tail80,
-          run,
-        });
-        return true;
+          sendJson(res, 200, {
+            ok: true,
+            passed: false,
+            action: "blocked",
+            exit_code: execRes.exitCode,
+            elapsed_ms: elapsedMs,
+            retry_count: currentRetries,
+            max_retries: maxRetries,
+            ...(sameFingerprint ? { early_break: "same_fingerprint" } : {}),
+            output_tail: tail80,
+            run,
+          });
+          return true;
+        } catch (vgErr) {
+          if (markedVerifying && queueItem?.id) {
+            try {
+              const cur = getQueueItemById(queueItem.id);
+              if (cur?.verify_status === "verifying") {
+                updateQueueItem(queueItem.id, { verify_status: "pending", updated_by: "VerifyGate" });
+              }
+            } catch { /* ignore */ }
+          }
+          throw vgErr;
+        } finally {
+          activeVerifyLocks.delete(lockKey);
+        }
       }
 
       if (pathname === "/api/cooperation/queue/import-plan" && req.method === "POST") {

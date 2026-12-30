@@ -81,6 +81,41 @@ function lookupReadFileStub({ callerKey, fullPath, start, end, tailLines, filter
   return null;
 }
 
+function findPartialOverlapTrim({ callerKey, fullPath, start, end, filter, stat, contentHash, nowMs }) {
+  if (filter || process.env.MAC_MCP_DISABLE_READ_STUB === "1") return null;
+  const fileKey = `${callerKey}|${fullPath}`;
+  const rec = readFileCache.get(fileKey);
+  if (!rec || rec.mtimeMs !== stat.mtimeMs || rec.size !== stat.size || rec.contentHash !== contentHash) {
+    return null;
+  }
+  if (!Array.isArray(rec.ranges) || rec.ranges.length === 0) return null;
+  const MIN_OVERLAP_LINES = 10;
+  for (const r of rec.ranges) {
+    if (nowMs - r.ts > READ_FILE_CACHE_TTL_MS || r.outputChars < READ_FILE_STUB_MIN_CHARS) continue;
+    // Cached range covers prefix [start .. r.end] with >=10 lines overlap, leaving [r.end+1 .. end]
+    if (r.start <= start && r.end >= start + MIN_OVERLAP_LINES - 1 && r.end < end) {
+      r.ts = nowMs;
+      return {
+        trimmedStart: r.end + 1,
+        trimmedEnd: end,
+        skippedNote: `[Skipped unchanged lines ${start}-${r.end} already in conversation history; showing remaining lines ${r.end + 1}-${end}]\n`,
+        position: "prefix",
+      };
+    }
+    // Cached range covers suffix [r.start .. end] with >=10 lines overlap, leaving [start .. r.start-1]
+    if (r.start > start && r.start <= end - MIN_OVERLAP_LINES + 1 && r.end >= end) {
+      r.ts = nowMs;
+      return {
+        trimmedStart: start,
+        trimmedEnd: r.start - 1,
+        skippedNote: `\n[Skipped unchanged lines ${r.start}-${end} already in conversation history]`,
+        position: "suffix",
+      };
+    }
+  }
+  return null;
+}
+
 function recordReadFileCache({ callerKey, fullPath, start, end, tailLines, filter, contextLines, stat, contentHash, totalLines, outputChars, untruncatedRange, nowMs }) {
   if (outputChars < READ_FILE_STUB_MIN_CHARS) return;
   const fileKey = `${callerKey}|${fullPath}`;
@@ -498,13 +533,13 @@ const WRITE_ANNOTATIONS = {
 };
 
 const READ_FILE_CAPS_BY_TIER = {
-  saver: { whole: 6_000, ranged: 10_000 },
-  balanced: { whole: 8_000, ranged: 14_000 },
+  saver: { whole: 5_000, ranged: 6_000 },
+  balanced: { whole: 8_000, ranged: 10_000 },
   full: { whole: 12_000, ranged: 20_000 },
 };
 const BATCH_READ_CAPS_BY_TIER = {
-  saver: { def: 5_000, max: 10_000 },
-  balanced: { def: 7_000, max: 14_000 },
+  saver: { def: 6_000, max: 6_000 },
+  balanced: { def: 7_000, max: 10_000 },
   full: { def: 14_000, max: 20_000 },
 };
 const DEFAULT_BATCH_READ_MAX_CHARS = 7_000;
@@ -607,12 +642,12 @@ export function registerFileTools(server) {
         if (stub) return textResult(stub);
 
         const tierCaps = READ_FILE_CAPS_BY_TIER[getEffectiveBudgetTier()] || READ_FILE_CAPS_BY_TIER.saver;
-        const finishRead = (outText, { untruncatedRange = false } = {}) => {
+        const finishRead = (outText, { untruncatedRange = false, cacheStart = start, cacheEnd = end } = {}) => {
           recordReadFileCache({
             callerKey,
             fullPath,
-            start,
-            end,
+            start: cacheStart,
+            end: cacheEnd,
             tailLines: tail_lines,
             filter,
             contextLines: context_lines,
@@ -679,21 +714,34 @@ export function registerFileTools(server) {
             );
           }
         }
-        const slice = lines.slice(start - 1, end);
-        const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
-        const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
+        const overlapTrim = hasExplicitRange
+          ? findPartialOverlapTrim({ callerKey, fullPath, start, end, filter, stat, contentHash, nowMs })
+          : null;
+        const effStart = overlapTrim ? overlapTrim.trimmedStart : start;
+        const effEnd = overlapTrim ? overlapTrim.trimmedEnd : end;
+        const slice = lines.slice(effStart - 1, effEnd);
+        const numbered = slice.map((line, i) => `${effStart + i}: ${line}`).join("\n");
+        const prefixNote = overlapTrim?.position === "prefix" ? overlapTrim.skippedNote : "";
+        const suffixNote = overlapTrim?.position === "suffix" ? overlapTrim.skippedNote : "";
+        const header = `File: ${fullPath} (lines ${effStart}-${effEnd} of ${lines.length})\n\n${prefixNote}`;
         const cap = hasExplicitRange ? tierCaps.ranged : tierCaps.whole;
-        const fullOut = header + numbered;
-        if (fullOut.length <= cap) return finishRead(fullOut, { untruncatedRange: true });
-        let cut = cap;
-        const lastNl = fullOut.lastIndexOf("\n", cap);
-        if (lastNl > cap * 0.7) cut = lastNl;
+        const fullOut = header + numbered + suffixNote;
+        if (fullOut.length <= cap) {
+          return finishRead(fullOut, { untruncatedRange: true, cacheStart: effStart, cacheEnd: effEnd });
+        }
+        const footerReserve = 160;
+        const bodyCap = Math.max(240, cap - footerReserve);
+        let cut = bodyCap;
+        const lastNl = fullOut.lastIndexOf("\n", bodyCap);
+        if (lastNl > bodyCap * 0.7) cut = lastNl;
         const kept = fullOut.slice(0, cut);
         const lastLineMatch = kept.match(/(?:^|\n)(\d+):[^\n]*$/);
-        const nextLineHint = lastLineMatch ? ` Continue with start_line=${Number(lastLineMatch[1]) + 1}.` : "";
+        const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : effEnd;
+        const nextLineHint = lastLineMatch ? ` Continue with start_line=${actualEnd + 1}.` : "";
         const omitted = fullOut.length - cut;
         return finishRead(
           `${kept}\n\n...[truncated ${omitted} chars (${lines.length} lines).${nextLineHint} Pass start_line/end_line, tail_lines, or filter.]`,
+          { untruncatedRange: Boolean(lastLineMatch && actualEnd >= effStart), cacheStart: effStart, cacheEnd: actualEnd },
         );
       } catch (err) {
         return textResult(`Error reading file: ${err.message}`, true);
@@ -841,7 +889,12 @@ export function registerFileTools(server) {
         }
 
         if (errors.length > 0) {
-          return textResult(`Atomic preflight failed (no files modified):\n- ${errors.join("\n- ")}`, true);
+          const compactErrors = errors.map((e) => (e.length > 320 ? `${e.slice(0, 319)}…` : e));
+          let msg = `Atomic preflight failed (no files modified):\n- ${compactErrors.join("\n- ")}`;
+          if (msg.length > 1_200) {
+            msg = `${msg.slice(0, 1_160)}…\n[${errors.length} error(s) total; read target lines before retrying]`;
+          }
+          return textResult(msg, true);
         }
 
         const summaries = [];
@@ -1344,15 +1397,18 @@ export function registerFileTools(server) {
           });
         }
       }
-      // Max-min water-filling char budget: short files donate surplus to larger files
+      // Max-min water-filling char budget: short files donate surplus to larger files.
+      // Reserve separator + per-file truncation footer overhead inside effectiveMaxTotal so final output never overflows.
       const sepOverhead = Math.max(0, (rawEntries.length - 1) * 2);
+      const footerOverhead = rawEntries.length * 140;
+      const bodyTotalBudget = Math.max(400, effectiveMaxTotal - sepOverhead - footerOverhead);
       const budgets = allocateWaterFillBudgets(
         rawEntries.map((e) => e.body.length),
-        Math.max(1000, effectiveMaxTotal - sepOverhead),
-        effectiveMaxTotal,
+        bodyTotalBudget,
+        bodyTotalBudget,
       );
       const sections = rawEntries.map((entry, idx) => {
-        const cap = Math.max(200, budgets[idx] ?? effectiveMaxTotal);
+        const cap = Math.max(180, budgets[idx] ?? bodyTotalBudget);
         if (entry.body.length <= cap) {
           if (entry.stat && entry.contentHash && entry.path && entry.start && entry.end) {
             recordReadFileCache({
@@ -1378,12 +1434,35 @@ export function registerFileTools(server) {
         if (lastNl > cap * 0.7) cut = lastNl;
         const kept = entry.body.slice(0, cut);
         const lastLineMatch = kept.match(/(?:^|\n)(\d+):[^\n]*$/);
-        const nextLine = lastLineMatch ? Number(lastLineMatch[1]) + 1 : null;
+        const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : null;
+        const nextLine = actualEnd ? actualEnd + 1 : null;
+        if (entry.stat && entry.contentHash && entry.path && entry.start && actualEnd && actualEnd >= entry.start) {
+          recordReadFileCache({
+            callerKey,
+            fullPath: entry.path,
+            start: entry.start,
+            end: actualEnd,
+            tailLines: undefined,
+            filter: undefined,
+            contextLines: 2,
+            stat: entry.stat,
+            contentHash: entry.contentHash,
+            totalLines: entry.totalLines,
+            outputChars: kept.length,
+            untruncatedRange: true,
+            nowMs,
+          });
+        }
         const pathHint = entry.path ? `path="${entry.path}", ` : "";
         const rangeHint = nextLine ? `start_line=${nextLine}` : `start_line=...`;
         return `${kept}\n...[已截断 +${entry.body.length - cut} chars；用 read_file(${pathHint}${rangeHint}) 续读]`;
       });
-      return textResult(sections.join("\n\n"));
+      let joined = sections.join("\n\n");
+      if (joined.length > effectiveMaxTotal) {
+        const tailNote = `\n...[batch capped at ${effectiveMaxTotal} chars; pass tighter start_line/end_line]`;
+        joined = `${joined.slice(0, Math.max(200, effectiveMaxTotal - tailNote.length))}${tailNote}`;
+      }
+      return textResult(joined);
     },
   );
 

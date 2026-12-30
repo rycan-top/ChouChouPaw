@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,7 @@ import { registerPipelineTools } from "../src/tools/pipeline.js";
 import { setActiveWorkspaceDirect } from "../src/tools/workspace.js";
 import { classifyToolOutcome, textResult } from "../src/utils.js";
 import { renderCooperationHtml } from "../src/cooperation/web_html.js";
+import { handleVerifyGateRoutes } from "../src/cooperation/routes/verify_gate.js";
 
 process.env.MAC_MCP_QUIET_GUARD = "1";
 
@@ -29,12 +31,14 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-quota-saver-p012-"));
 const prevControlPath = process.env.MAC_MCP_CONTROL_STATE_PATH;
 const prevWsPath = process.env.MAC_MCP_WORKSPACE_STATE_PATH;
 const prevBudgetPath = process.env.MAC_MCP_BUDGET_STATE_PATH;
+const prevAuditPath = process.env.MAC_MCP_AUDIT_LOG;
 const prevDbPath = process.env.GEMINI_COOPERATION_DB_PATH;
 const prevTierEnv = process.env.MAC_MCP_BUDGET_TIER;
 
 const controlFile = path.join(tmpDir, "control-state.json");
 const wsStateFile = path.join(tmpDir, "workspace.json");
 const budgetFile = path.join(tmpDir, "session-budget.json");
+const auditFile = path.join(tmpDir, "audit.jsonl");
 const dbFile = path.join(tmpDir, "data.db");
 const workspaceDir = path.join(tmpDir, "repo");
 fs.mkdirSync(path.join(workspaceDir, "src"), { recursive: true });
@@ -42,6 +46,7 @@ fs.mkdirSync(path.join(workspaceDir, "src"), { recursive: true });
 process.env.MAC_MCP_CONTROL_STATE_PATH = controlFile;
 process.env.MAC_MCP_WORKSPACE_STATE_PATH = wsStateFile;
 process.env.MAC_MCP_BUDGET_STATE_PATH = budgetFile;
+process.env.MAC_MCP_AUDIT_LOG = auditFile;
 process.env.GEMINI_COOPERATION_DB_PATH = dbFile;
 delete process.env.MAC_MCP_BUDGET_TIER;
 
@@ -319,6 +324,203 @@ try {
     for (let i = 0; i < scripts.length; i += 1) {
       new vm.Script(scripts[i], { filename: `cooperation-p012-${i}.js` });
     }
+
+    // Regression: POST /api/cooperation/control/quota-saver must be whitelisted in verify_gate mutation routes
+    {
+      const makeReq = (bodyObj) => {
+        const req = new EventEmitter();
+        req.method = "POST";
+        req.headers = { "content-type": "application/json" };
+        process.nextTick(() => {
+          req.emit("data", Buffer.from(JSON.stringify(bodyObj), "utf8"));
+          req.emit("end");
+        });
+        return req;
+      };
+      const makeRes = () => ({
+        status: 0,
+        headers: {},
+        body: "",
+        writeHead(s, h = {}) { this.status = s; this.headers = h; },
+        end(chunk = "") { this.body += String(chunk); },
+      });
+
+      const sseEvents = [];
+      const req = makeReq({
+        quota_saver_enabled: true,
+        budget_tier: "balanced",
+        handoff_mode: "auto",
+        context_weight_char_threshold: 100000,
+        context_weight_call_threshold: 150,
+      });
+      const res = makeRes();
+      const handled = await handleVerifyGateRoutes(
+        req,
+        res,
+        "/api/cooperation/control/quota-saver",
+        new URL("http://127.0.0.1:3848/api/cooperation/control/quota-saver"),
+        {
+          verifyMutationAuth: () => true,
+          broadcastSse: (evt, payload) => sseEvents.push({ evt, payload }),
+        },
+      );
+      assert.equal(handled, true, "/api/cooperation/control/quota-saver must be handled by verify_gate routes");
+      assert.equal(res.status, 200, `expected 200, got ${res.status}: ${res.body}`);
+      const json = JSON.parse(res.body);
+      assert.equal(json.ok, true);
+      assert.equal(json.control.quotaSaverEnabled, true);
+      assert.equal(json.control.budgetTier, "balanced");
+      assert.equal(json.control.handoffMode, "auto");
+      assert.equal(json.control.contextWeightCharThreshold, 100000);
+      assert.equal(json.control.contextWeightCallThreshold, 150);
+      assert.equal(sseEvents.length, 1);
+      assert.equal(sseEvents[0].evt, "control_state");
+    }
+  }
+
+  // 11. Hardening regressions (2026-12-30):
+  // (a) Saver tier caps are downward-only & include footer/JSON overhead
+  // (b) session-budget reconciles 1:1 with audit.jsonl (ignoring local-test & respecting reset_at)
+  // (c) do_all_process / batch_invoke / wait_for_task failure responses return concise summaries only
+  // (d) read_file caches truncated actual range & trims >=10-line partial overlaps
+  {
+    setControlQuotaSaver({ quotaSaverEnabled: true, budgetTier: "saver", handoffMode: "remind", contextWeightCharThreshold: 50_000, contextWeightCallThreshold: 15 });
+    resetReadFileCache();
+
+    const bigFile = path.join(workspaceDir, "src", "big_module.js");
+    const bigLines = Array.from({ length: 400 }, (_, i) => `export const entry_${i + 1} = "${"v".repeat(60)}"; // line ${i + 1}`);
+    fs.writeFileSync(bigFile, bigLines.join("\n"), "utf8");
+
+    const server = createMacMcpServer("all");
+    const reg = server._registeredTools;
+
+    // (a1) batch_read_files: caller requesting 20k is clamped to saver 6k INCLUDING truncation footers
+    const brOver = await reg.batch_read_files.handler({
+      files: [
+        { path: "src/big_module.js", start_line: 1, end_line: 120 },
+        { path: "src/big_module.js", start_line: 121, end_line: 240 },
+        { path: "src/big_module.js", start_line: 241, end_line: 360 },
+      ],
+      max_total_chars: 20_000,
+    }, {});
+    assert.ok(brOver.content[0].text.length <= 6_000, `saver batch_read_files must stay <= 6000 chars incl footers, got ${brOver.content[0].text.length}`);
+
+    // (a2) batch_read_files: caller can tighten downward (3000 < 6000)
+    resetReadFileCache();
+    const brTight = await reg.batch_read_files.handler({
+      files: [
+        { path: "src/big_module.js", start_line: 1, end_line: 120 },
+        { path: "src/big_module.js", start_line: 121, end_line: 240 },
+      ],
+      max_total_chars: 3_000,
+    }, {});
+    assert.ok(brTight.content[0].text.length <= 3_000, `downward caller cap 3000 must be respected, got ${brTight.content[0].text.length}`);
+
+    // (a3) read_file: ranged read of 250 lines under saver stays <= 6000 chars incl footer
+    resetReadFileCache();
+    const rfBig = await reg.read_file.handler({ path: "src/big_module.js", start_line: 1, end_line: 250 }, {});
+    const rfBigText = rfBig.content[0].text;
+    assert.ok(rfBigText.length <= 6_000, `saver read_file must stay <= 6000 chars incl footer, got ${rfBigText.length}`);
+    const lastLineMatch = rfBigText.match(/(?:^|\n)(\d+): export const entry_/g);
+    const lastShownLine = lastLineMatch ? Number(lastLineMatch[lastLineMatch.length - 1].match(/(\d+):/)[1]) : 0;
+    assert.ok(lastShownLine > 20, `expected >20 lines returned, got ${lastShownLine}`);
+
+    // (d) Partial overlap deduplication: reading [lastShownLine - 15 .. lastShownLine + 20] skips already-sent prefix
+    const rfOverlap = await reg.read_file.handler({
+      path: "src/big_module.js",
+      start_line: Math.max(1, lastShownLine - 15),
+      end_line: lastShownLine + 20,
+    }, {});
+    assert.ok(
+      rfOverlap.content[0].text.includes("[Skipped unchanged lines"),
+      `overlapping follow-up read should skip unchanged prefix, got: ${rfOverlap.content[0].text.slice(0, 180)}`,
+    );
+
+    // (a4) guardPlainText under saver keeps final length <= 6000 even when [MCP-Guard] + [Token-Guard] apply
+    const nowGuard = Date.now();
+    const guardedBig = guardPlainText("line\n".repeat(4000), "read_file", { now: nowGuard, tier: "saver", suppressRecord: true });
+    assert.ok(guardedBig.length <= 6_000, `guardPlainText saver read_file must stay <= 6000 incl footers, got ${guardedBig.length}`);
+
+    // (b) session-budget 1:1 parity with audit.jsonl (excludes local-test, honors reset_at)
+    const nowAudit = Date.now();
+    resetResponseGuardState(nowAudit - 60_000);
+    const auditRows = [
+      // Before reset_at: must be ignored
+      { timestamp: new Date(nowAudit - 120_000).toISOString(), tool: "read_file", outcome: "ok", response_chars: 9_000, caller: "Gemini", client_id: "cid_gem" },
+      // local-test: must be ignored
+      { timestamp: new Date(nowAudit - 30_000).toISOString(), tool: "read_file", outcome: "ok", response_chars: 8_000, caller: "Gemini · 本地测试", client_id: "local-test" },
+      // Real Gemini calls after reset_at: must be counted identically
+      { timestamp: new Date(nowAudit - 20_000).toISOString(), tool: "batch_invoke", outcome: "ok", response_chars: 30_000, caller: "Gemini", client_id: "cid_gem" },
+      { timestamp: new Date(nowAudit - 10_000).toISOString(), tool: "do_all_process", outcome: "ok", response_chars: 25_000, caller: "Gemini", client_id: "cid_gem" },
+    ];
+    fs.writeFileSync(auditFile, auditRows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+    const syncedStats = getResponseGuardStats(nowAudit);
+    assert.equal(syncedStats.source, "audit.jsonl");
+    assert.equal(syncedStats.call_count, 2, "must match exact post-reset non-test audit count");
+    assert.equal(syncedStats.total_chars, 55_000, "must match exact post-reset non-test audit chars");
+    assert.equal(syncedStats.exceeded, true, "55k >= 50k threshold must mark exceeded=true");
+
+    // (c) Pipeline / batch_invoke / wait_for_task failure summaries stay compact
+    const registered = new Map();
+    const mockServer = {
+      tool(name, _desc, _schema, _opts, handler) {
+        registered.set(name, handler);
+      },
+    };
+    const hugeErr = `Exit code: 1\nCWD: /tmp\n--- OUTPUT ---\n${"noise log line\n".repeat(300)}AssertionError: expected 1 to equal 2\n`;
+    const hugeRead = Array.from({ length: 120 }, (_, i) => `${i + 1}: const row_${i + 1} = "${"q".repeat(40)}";`).join("\n");
+    const handlers = new Map([
+      ["read_file", async () => textResult(hugeRead)],
+      ["run_shell", async () => textResult(hugeErr, true)],
+      ["read_shell_job", async () => textResult(JSON.stringify({ ok: false, status: "failed", exit_code: 1, output_tail: "x".repeat(3200), error: "test failed" }))],
+    ]);
+    registerPipelineTools(mockServer, {
+      hasTool: (n) => handlers.has(n),
+      isToolEnabled: () => true,
+      invokeTool: async (n, a, e) => handlers.get(n)(a, e),
+    });
+
+    const doAll = registered.get("do_all_process");
+    const failPipe = await doAll({
+      parallel: false,
+      max_total_chars: 20_000,
+      steps: [
+        { id: "r1", tool: "read_file", args: {} },
+        { id: "s1", tool: "run_shell", args: {} },
+      ],
+    });
+    assert.equal(failPipe.isError, true);
+    assert.ok(failPipe.content[0].text.length <= 2_400, `failed do_all_process must return concise summary, got ${failPipe.content[0].text.length}`);
+    const failPipeJson = JSON.parse(failPipe.content[0].text);
+    assert.ok(failPipeJson.results[1].output.includes("AssertionError"), "failed step summary must keep key error line");
+    assert.ok(failPipeJson.results[1].full_output_path && fs.existsSync(failPipeJson.results[1].full_output_path), "failed step must spill full output");
+    for (const r of failPipeJson.results) {
+      if (r.full_output_path && fs.existsSync(r.full_output_path)) fs.unlinkSync(r.full_output_path);
+    }
+
+    const batchInvoke = registered.get("batch_invoke");
+    const failBatch = await batchInvoke({
+      max_total_chars: 30_000,
+      calls: [
+        { id: "r1", tool: "read_file", args: {} },
+        { id: "s1", tool: "run_shell", args: {} },
+      ],
+    });
+    assert.equal(failBatch.isError, true);
+    assert.ok(failBatch.content[0].text.length <= 5_000, `partial-fail batch_invoke must stay compact, got ${failBatch.content[0].text.length}`);
+    const failBatchJson = JSON.parse(failBatch.content[0].text);
+    assert.ok(failBatchJson.results[1].output.length <= 850, `failed batch item must be summarized, got ${failBatchJson.results[1].output.length}`);
+    for (const r of failBatchJson.results) {
+      if (r.full_output_path && fs.existsSync(r.full_output_path)) fs.unlinkSync(r.full_output_path);
+    }
+
+    const waitTask = registered.get("wait_for_task");
+    const failWait = await waitTask({ task_id: "job_fail_1", kind: "shell", timeout_seconds: 5, poll_interval_ms: 50 });
+    assert.equal(failWait.isError, true);
+    assert.ok(failWait.content[0].text.length <= 1_400, `failed wait_for_task must return concise summary, got ${failWait.content[0].text.length}`);
+    const failWaitJson = JSON.parse(failWait.content[0].text);
+    assert.equal(failWaitJson.truncated, true);
+    if (failWaitJson.full_output_path && fs.existsSync(failWaitJson.full_output_path)) fs.unlinkSync(failWaitJson.full_output_path);
   }
 } finally {
   if (prevControlPath === undefined) delete process.env.MAC_MCP_CONTROL_STATE_PATH;
@@ -327,6 +529,8 @@ try {
   else process.env.MAC_MCP_WORKSPACE_STATE_PATH = prevWsPath;
   if (prevBudgetPath === undefined) delete process.env.MAC_MCP_BUDGET_STATE_PATH;
   else process.env.MAC_MCP_BUDGET_STATE_PATH = prevBudgetPath;
+  if (prevAuditPath === undefined) delete process.env.MAC_MCP_AUDIT_LOG;
+  else process.env.MAC_MCP_AUDIT_LOG = prevAuditPath;
   if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
   else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
   if (prevTierEnv === undefined) delete process.env.MAC_MCP_BUDGET_TIER;

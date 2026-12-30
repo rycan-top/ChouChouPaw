@@ -490,8 +490,9 @@ async function startHttp({ host, port, oauth, localPort = null }) {
     httpServer.listen(port, host, () => resolve());
   });
 
+  let localHttpServer = null;
   if (dualPortIsolated) {
-    const localHttpServer = http.createServer(async (req, res) => {
+    localHttpServer = http.createServer(async (req, res) => {
       try {
         const url = new URL(req.url || "/", `http://${req.headers.host || `127.0.0.1:${localPort}`}`);
         const pathname = url.pathname;
@@ -560,6 +561,10 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       localHttpServer.listen(localPort, "127.0.0.1", () => resolve());
     });
   }
+
+  // Ensure clean port release on SIGTERM/SIGINT and auto-exit if parent Swift shell dies
+  installGracefulShutdown([httpServer, localHttpServer].filter(Boolean));
+  startParentPidWatchdog();
 
   console.error(`[mac-mcp-server] Streamable HTTP listening on http://${host}:${port}/mcp`);
   if (dualPortIsolated) {
@@ -654,6 +659,10 @@ async function startCooperationOnly({ port }) {
     server.listen(uiPort, "127.0.0.1", () => resolve());
   });
 
+  // Ensure clean port release on SIGTERM/SIGINT and auto-exit if parent Swift shell dies
+  installGracefulShutdown([server]);
+  startParentPidWatchdog();
+
   console.error(`[gemini-cooperation] Cooperation-only mode listening on http://127.0.0.1:${uiPort}/cooperation`);
 
   // Start local one-shot scheduled queue scanner (15s interval, local-only)
@@ -674,6 +683,73 @@ async function startCooperationOnly({ port }) {
       onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
     });
   }
+}
+
+const _managedHttpServers = new Set();
+let _shutdownInstalled = false;
+let _shuttingDown = false;
+let _parentWatchdogTimer = null;
+
+function triggerGracefulShutdown(reason = "SIGTERM") {
+  if (_shuttingDown) return;
+  _shuttingDown = true;
+  if (_parentWatchdogTimer) {
+    clearInterval(_parentWatchdogTimer);
+    _parentWatchdogTimer = null;
+  }
+  console.error(`[mac-mcp-server] Shutting down (${reason})...`);
+  const servers = Array.from(_managedHttpServers);
+  if (servers.length === 0) {
+    process.exit(0);
+    return;
+  }
+  const forceTimer = setTimeout(() => {
+    process.exit(0);
+  }, 1200);
+  forceTimer.unref?.();
+
+  let remaining = servers.length;
+  const doneOne = () => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    }
+  };
+  for (const srv of servers) {
+    try {
+      srv.close(() => doneOne());
+      srv.closeAllConnections?.();
+    } catch {
+      doneOne();
+    }
+  }
+}
+
+function installGracefulShutdown(servers = []) {
+  for (const srv of servers) {
+    if (srv) _managedHttpServers.add(srv);
+  }
+  if (_shutdownInstalled) return;
+  _shutdownInstalled = true;
+  process.on("SIGTERM", () => triggerGracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => triggerGracefulShutdown("SIGINT"));
+}
+
+function startParentPidWatchdog() {
+  if (_parentWatchdogTimer) return;
+  const parentPid = Number(process.env.GEMINI_COOPERATION_PARENT_PID || 0);
+  if (!Number.isInteger(parentPid) || parentPid <= 1) return;
+  _parentWatchdogTimer = setInterval(() => {
+    try {
+      process.kill(parentPid, 0);
+    } catch (err) {
+      if (err && err.code === "ESRCH") {
+        triggerGracefulShutdown(`parent-exited:${parentPid}`);
+      }
+    }
+  }, 5000);
+  _parentWatchdogTimer.unref?.();
 }
 
 const config = parseArgs(process.argv.slice(2));

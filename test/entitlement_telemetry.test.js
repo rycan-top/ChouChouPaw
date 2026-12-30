@@ -27,8 +27,10 @@ const {
   formatQuotaSnapshot,
   getCooperationQuota,
   resetQuotaCache,
+  saveWebQuotaTelemetry,
   updateFleetQuotaConfig,
   updateManualEntitlementUsage,
+  upsertQuotaAccount,
 } = await import("../src/cooperation/quota.js");
 
 test("readGeminiCliLocalStats estimates calls since Pacific midnight & deduplicates logs/chats", () => {
@@ -188,6 +190,13 @@ test("entitlement cards honestly show automatic channels vs static reference wit
   assert.ok(otherBenefits.length >= 6, "other non-balance benefits should include YouTube Premium");
   assert.ok(otherBenefits.some((e) => e.key === "youtube_premium"), "YouTube Premium must be in other benefits");
   assert.equal(q1.benefits_more_url, "https://one.google.com/benefits?g1_landing_page=2");
+  assert.equal(flow1.group, "ai_pro", "Flow credits belong to AI Pro subgroup");
+  assert.equal(storage1.group, "ai_pro", "Google One storage belongs to AI Pro subgroup");
+  assert.equal(ai1.group, "ecosystem_dev", "AI Studio credits belong to ecosystem/developer subgroup");
+  assert.equal(colab1.group, "ecosystem_dev", "Colab CU belongs to ecosystem/developer subgroup");
+  assert.equal(flow1.badge, "⚪ 查看剩余");
+  assert.equal(colab1.badge, "⚪ 查看剩余");
+  assert.equal(storage1.badge, "⚪ 查看已用");
   assert.equal(colab1.cap, 200);
   assert.equal(storage1.cap, 5120);
   assert.equal(flow1.data_mode, "reference");
@@ -216,6 +225,28 @@ test("entitlement cards honestly show automatic channels vs static reference wit
   assert.equal(ultraSnap.account.tier, "Google AI Ultra");
   assert.equal(ultraSnap.entitlements.find((e) => e.key === "flow_credits").cap, 25000);
   assert.equal(ultraSnap.entitlements.find((e) => e.key === "colab_cu").cap, 400);
+
+  // Cross-account entitlement detection: secondary Google account syncs Colab CU -> primary AI Pro view surfaces tail hint
+  upsertQuotaAccount({ id: "main-pro@gmail.com", email: "main-pro@gmail.com", label: "主号", tier_override: "Google AI Pro" });
+  upsertQuotaAccount({ id: "colab-owner-9527@gmail.com", email: "colab-owner-9527@gmail.com", label: "副号" });
+  saveWebQuotaTelemetry({
+    email: "colab-owner-9527@gmail.com",
+    entitlements: {
+      colab_cu: { primary: "剩余 145 / 200 CU", remaining: 145, cap: 200, pct: 72.5 },
+    },
+  });
+  const crossSnap = formatQuotaSnapshot(
+    { account: { email: "main-pro@gmail.com", tier: "Google AI Pro" }, pools: [] },
+    "native",
+    { accountId: "main-pro@gmail.com" },
+  );
+  const crossColab = crossSnap.entitlements.find((e) => e.key === "colab_cu");
+  const sameFlow = crossSnap.entitlements.find((e) => e.key === "flow_credits");
+  assert.equal(crossColab.group, "ecosystem_dev");
+  assert.equal(crossColab.is_cross_account, true, "Colab synced on secondary account must be marked cross-account");
+  assert.equal(crossColab.account_hint, "···9527@gmail.com", "Cross-account tail hint must mask prefix and keep tail");
+  assert.equal(crossColab.primary, "剩余 145 / 200 CU");
+  assert.equal(sameFlow.is_cross_account, false);
 
   try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
 });

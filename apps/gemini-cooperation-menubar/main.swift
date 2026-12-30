@@ -303,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             axApiDistributedObserver = nil
         }
         stopAxGrantWatchTimer()
+        disarmSmartPaste()
         unregisterGlobalHotKeys()
         retryLoadTimer?.invalidate()
         monitorTimer?.invalidate()
@@ -328,6 +329,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var lastPassiveQuotaCheckTime: TimeInterval = 0
     var lastPassiveQuotaRefreshClickTime: TimeInterval = 0
     var pendingQuotaRefreshAfterReply: Bool = false
+
+    // Seamless smart-paste CGEventTap state (for one-shot ⌘V multi-image + text paste into any external app)
+    var smartPasteTap: CFMachPort? = nil
+    var smartPasteRunLoopSource: CFRunLoopSource? = nil
+    var smartPasteExpireTimer: Timer? = nil
+    var smartPasteIsReplaying: Bool = false
+    var smartPasteArmedChangeCount: Int = -1
+    var smartPasteText: String = ""
+    var smartPasteImagePaths: [String] = []
+    var smartPasteImageBase64List: [String] = []
+    var smartPasteMode: String = "mixed"
 
     @objc func quitApp() {
         NSApp.terminate(nil)

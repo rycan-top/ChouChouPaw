@@ -533,6 +533,7 @@
     [/openai|chatgpt|\bgpt\b|codex/i, "openai.svg"],
     [/anthropic|claude/i, "claude-color.svg"],
     [/deepseek/i, "deepseek-color.svg"],
+    [/bailian|百炼/i, "bailian-color.svg"],
     [/qwen|通义|alibaba|阿里/i, "qwen-color.svg"],
     [/zhipu|glm|智谱/i, "zhipu-color.svg"],
     [/kimi|moonshot|月之暗面/i, "kimi.svg"],

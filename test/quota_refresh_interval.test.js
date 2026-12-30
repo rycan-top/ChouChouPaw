@@ -477,6 +477,14 @@ const SAMPLE_PROVIDERS = [
   const validFuture = h.window.__gcProvCountdownText("", "13:55", "后重置", { syncedAt: new Date(ten25Local).toISOString(), maxWindowHours: 5 });
   assert.equal(validFuture, "3小时30分钟后重置", "Valid future 5h reset renders accurate countdown");
 
+  // Date-only weekly reset on reset day with <100% remaining shows 今日重置; past day shows 未重置; 100% shows 已重置
+  const resetDayToday = h.window.__gcProvCountdownText("2026-12-28", "周限额重置时间：12月28日", "后重置", { remainingPercent: 29 });
+  assert.equal(resetDayToday, "今日重置", "Date-only reset on same day with <100% remaining must show 今日重置");
+  const resetDayNotReset = h.window.__gcProvCountdownText("2026-12-27", "周限额重置时间：12月27日", "后重置", { remainingPercent: 29 });
+  assert.equal(resetDayNotReset, "未重置", "Past date-only reset with <100% remaining must show 未重置");
+  const resetDayDone = h.window.__gcProvCountdownText("2026-12-28", "周限额重置时间：12月28日", "后重置", { remainingPercent: 100 });
+  assert.equal(resetDayDone, "已重置", "Reset date with 100% remaining must show 已重置");
+
   // Startup boot auto-refresh hooks exist in Swift & settings
   const menubarSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/menubar.swift"), "utf8");
   const webDelSrc = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/web_delegates.swift"), "utf8");
@@ -531,6 +539,51 @@ const SAMPLE_PROVIDERS = [
   assert.ok(syncRouteSrc.includes("onBackgroundRefreshed"), "sync route must pass onBackgroundRefreshed to broadcast SSE quota_updated");
   assert.ok(SETTINGS_SCRIPT.includes("scheduleBootWakeQuotaFollowups"), "web_client_settings.js must schedule delayed boot/wake follow-up force refreshes");
   assert.ok(SETTINGS_SCRIPT.includes("hasExpiredShortQuotaWindow"), "web_client_settings.js must force-refresh when a 5h window has expired");
+}
+
+// 9. Date-only reset labels (e.g. Muse "周限额重置时间：12月30日" with synthesized ISO resetAt)
+{
+  const dec30Morning = new Date(2026, 11, 30, 10, 30, 0, 0).getTime();
+  const dec30Iso = new Date(2026, 11, 30, 0, 0, 0, 0).toISOString();
+  const jan06Iso = new Date(2027, 0, 6, 0, 0, 0, 0).toISOString();
+  const h = createProvidersHarness({
+    initialNow: dec30Morning,
+    initialStorage: { gc_quota_refresh_sec: "180" },
+    initialProviders: [],
+  });
+  await h.flushMicrotasks();
+
+  // Same day (Dec 30), remaining 29% -> "今日重置" even when resetAt is synthesized ISO with "T..:..:.."
+  assert.equal(
+    h.window.__gcProvCountdownText(dec30Iso, "周限额重置时间：12月30日", "后重置", { usedPercent: 71 }),
+    "今日重置",
+    "Date-only resetLabel on reset day with <100% remaining must show 今日重置",
+  );
+  // Same day, remaining 100% -> "已重置"
+  assert.equal(
+    h.window.__gcProvCountdownText(dec30Iso, "周限额重置时间：12月30日", "后重置", { usedPercent: 0 }),
+    "已重置",
+    "Date-only resetLabel on reset day with 100% remaining must show 已重置",
+  );
+  // Future reset date (Jan 6) -> countdown
+  assert.ok(
+    h.window.__gcProvCountdownText(jan06Iso, "周限额重置时间：1月6日", "后重置", { usedPercent: 10 }).endsWith("后重置"),
+    "Rolled-over future reset date must show countdown",
+  );
+
+  // Next day (Dec 31) still carrying Dec 30 date and <100% remaining -> "未重置"
+  const dec31Morning = new Date(2026, 11, 31, 9, 0, 0, 0).getTime();
+  const h2 = createProvidersHarness({
+    initialNow: dec31Morning,
+    initialStorage: { gc_quota_refresh_sec: "180" },
+    initialProviders: [],
+  });
+  await h2.flushMicrotasks();
+  assert.equal(
+    h2.window.__gcProvCountdownText(dec30Iso, "周限额重置时间：12月30日", "后重置", { usedPercent: 71 }),
+    "未重置",
+    "Past date-only resetLabel with <100% remaining must show 未重置",
+  );
 }
 
 console.log("quota_refresh_interval.test.js passed");

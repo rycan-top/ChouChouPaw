@@ -78,17 +78,79 @@
 
   var lastUsageRpcAt = 0;
   var lastConvsRpcAt = 0;
+  var quotaSyncEnabled = true;
+  var rpcBackoffUntil = 0;
+  var rpcBackoffCount = 0;
+  var USAGE_DEDUP_MS = 60000;
+  var CONVS_DEDUP_MS = 20000;
+  var BACKOFF_BASE_MS = 2 * 60 * 1000;
+  var BACKOFF_MAX_MS = 30 * 60 * 1000;
+  var LS_LAST_USAGE_AT = "gwb_last_usage_rpc_at_v1";
+  var LS_LAST_CONVS_AT = "gwb_last_convs_rpc_at_v1";
+  var LS_BACKOFF_UNTIL = "gwb_rpc_backoff_until_v1";
+  var LS_BACKOFF_COUNT = "gwb_rpc_backoff_count_v1";
+
+  function readLsNum(key) {
+    try {
+      var v = Number(window.localStorage.getItem(key) || "0");
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function writeLsNum(key, val) {
+    try {
+      window.localStorage.setItem(key, String(Math.max(0, Math.floor(Number(val) || 0))));
+    } catch {}
+  }
+
+  function getEffectiveBackoffUntil() {
+    var shared = readLsNum(LS_BACKOFF_UNTIL);
+    if (shared > rpcBackoffUntil) rpcBackoffUntil = shared;
+    return rpcBackoffUntil;
+  }
+
+  function recordRpcRateLimit(res) {
+    var now = Date.now();
+    var prevCount = Math.max(rpcBackoffCount, readLsNum(LS_BACKOFF_COUNT));
+    var nextCount = Math.min(8, prevCount + 1);
+    var retrySec = 0;
+    try {
+      var ra = res && res.headers && typeof res.headers.get === "function" ? res.headers.get("retry-after") : "";
+      if (ra && /^\d+$/.test(String(ra).trim())) retrySec = Number(String(ra).trim());
+    } catch {}
+    var expMs = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, nextCount - 1));
+    var delayMs = retrySec > 0 ? Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_BASE_MS, retrySec * 1000)) : expMs;
+    rpcBackoffCount = nextCount;
+    rpcBackoffUntil = now + delayMs;
+    writeLsNum(LS_BACKOFF_COUNT, rpcBackoffCount);
+    writeLsNum(LS_BACKOFF_UNTIL, rpcBackoffUntil);
+    post("rpc-rate-limited", { status: res ? res.status : 429, retryAfterMs: delayMs });
+  }
+
+  function clearRpcBackoff() {
+    if (rpcBackoffCount > 0 || rpcBackoffUntil > 0 || readLsNum(LS_BACKOFF_UNTIL) > 0) {
+      rpcBackoffCount = 0;
+      rpcBackoffUntil = 0;
+      writeLsNum(LS_BACKOFF_COUNT, 0);
+      writeLsNum(LS_BACKOFF_UNTIL, 0);
+    }
+  }
 
   function replayConversationsRpc(force) {
     try {
       var now = Date.now();
-      if (!force && lastConvsRpcAt > 0 && (now - lastConvsRpcAt) < 15000) return;
+      if (now < getEffectiveBackoffUntil()) return;
+      var sharedConvsAt = Math.max(lastConvsRpcAt, readLsNum(LS_LAST_CONVS_AT));
+      if (!force && sharedConvsAt > 0 && (now - sharedConvsAt) < CONVS_DEDUP_MS) return;
       var wiz = window.WIZ_global_data || {};
       var at = wiz.SNlM0e;
       var bl = wiz.cfb2h;
       var fsid = wiz.FdrFJe;
       if (!at || !origFetch) return;
       lastConvsRpcAt = now;
+      writeLsNum(LS_LAST_CONVS_AT, now);
       var match = location.pathname.match(/^\/u\/\d+(?=\/|$)/);
       var accountPrefix = match ? match[0] : "";
       var sourcePath = accountPrefix + "/app";
@@ -117,8 +179,17 @@
           body: reqBody,
           credentials: "include",
         })
-        .then(function (r) { return r.text(); })
+        .then(function (r) {
+          if (r && (r.status === 429 || r.status === 503 || r.status === 403)) {
+            recordRpcRateLimit(r);
+            return "";
+          }
+          if (!r || !r.ok) return "";
+          clearRpcBackoff();
+          return r.text();
+        })
         .then(function (txt) {
+          if (!txt) return;
           var convs = parseConversationsFromRpc(txt);
           if (convs.length) {
             post("conversations-snapshot", { conversations: convs });
@@ -249,14 +320,18 @@
 
   function replayUsageRpc(force) {
     try {
+      if (!quotaSyncEnabled) return;
       var now = Date.now();
-      if (!force && lastUsageRpcAt > 0 && (now - lastUsageRpcAt) < 45000) return;
+      if (now < getEffectiveBackoffUntil()) return;
+      var sharedUsageAt = Math.max(lastUsageRpcAt, readLsNum(LS_LAST_USAGE_AT));
+      if (!force && sharedUsageAt > 0 && (now - sharedUsageAt) < USAGE_DEDUP_MS) return;
       var wiz = window.WIZ_global_data || {};
       var at = wiz.SNlM0e;
       var bl = wiz.cfb2h;
       var fsid = wiz.FdrFJe;
       if (!at || !origFetch) return;
       lastUsageRpcAt = now;
+      writeLsNum(LS_LAST_USAGE_AT, now);
       var match = location.pathname.match(/^\/u\/\d+(?=\/|$)/);
       var accountPrefix = match ? match[0] : "";
       var sourcePath = accountPrefix + "/usage";
@@ -285,8 +360,17 @@
           body: reqBody,
           credentials: "include",
         })
-        .then(function (r) { return r.text(); })
+        .then(function (r) {
+          if (r && (r.status === 429 || r.status === 503 || r.status === 403)) {
+            recordRpcRateLimit(r);
+            return "";
+          }
+          if (!r || !r.ok) return "";
+          clearRpcBackoff();
+          return r.text();
+        })
         .then(function (txt) {
+          if (!txt) return;
           var usage = parseUsageFromRpc(txt);
           var tier = detectWebTier(txt);
           var email = detectWebEmail();
@@ -309,13 +393,17 @@
       replayUsageRpc(Boolean(ev.data.force));
     } else if (ev.data && ev.data.source === CMD && ev.data.type === "refresh-conversations") {
       replayConversationsRpc(Boolean(ev.data.force));
+    } else if (ev.data && ev.data.source === CMD && ev.data.type === "set-quota-enabled") {
+      quotaSyncEnabled = Boolean(ev.data.enabled);
     }
   });
 
-  // Auto-run once after page bootstrap; background.js drives periodic 3-min single-tab usage sync,
+  // Auto-run once after page bootstrap (non-forced + cross-tab dedup + jitter to avoid multi-tab storms);
+  // background.js drives periodic 3-min single-tab usage sync,
   // and conversations refresh on navigation/completion/visibility-wake (with gentle 2-min visible fallback).
-  setTimeout(function () { replayConversationsRpc(true); }, 2500);
-  setTimeout(function () { replayUsageRpc(true); }, 3500);
+  var bootJitterMs = Math.floor(Math.random() * 1500);
+  setTimeout(function () { replayConversationsRpc(false); }, 2500 + bootJitterMs);
+  setTimeout(function () { replayUsageRpc(false); }, 3500 + bootJitterMs);
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && (Date.now() - lastUsageRpcAt) >= 60000) {
       replayUsageRpc(false);

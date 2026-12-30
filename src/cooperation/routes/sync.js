@@ -19,6 +19,7 @@ import {
 import {
   deleteQuotaAccount,
   getCooperationQuota,
+  isWebBridgeQuotaSyncEnabled,
   refreshAiStudioStatusLive,
   refreshDeepSeekBalanceLive,
   requestWebQuotaRefresh,
@@ -201,11 +202,23 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     if (!isAllowedExt && !ctx.verifyMutationAuth(req, res)) return true;
 
     const body = await readJsonBody(req).catch(() => ({}));
+    const webQuotaHint = String(body?.email || body?.account_id || "").trim();
+    const allowOrigin = isAllowedExt ? origin : "http://127.0.0.1:3848";
+    if (!isWebBridgeQuotaSyncEnabled(webQuotaHint)) {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": allowOrigin,
+        "Access-Control-Allow-Headers": "Content-Type, Accept, X-Cooperation-Token",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+      });
+      res.end(JSON.stringify({ ok: true, updated: false, skipped: "channel_disabled", web_quota_enabled: false }));
+      return true;
+    }
     const saved = saveWebQuotaTelemetry(body || {});
     if (saved.updated) {
       ctx.broadcastSse?.("quota_updated", { account_id: saved.account_id, source: "web_auto" });
     }
-    const allowOrigin = isAllowedExt ? origin : "http://127.0.0.1:3848";
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
@@ -280,25 +293,17 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     const body = await readJsonBody(req).catch(() => ({}));
     const allowOpenChannelB = Boolean(body?.allow_open_channel_b);
 
-    // Priority 1: Channel A (Chrome Web Bridge extension — 100% zero-popup background RPC)
-    const channelARes = await requestWebQuotaRefresh(4500);
-    if (channelARes?.ok) {
-      const refreshed = await getCooperationQuota({ force: false });
-      sendJson(res, 200, { ok: true, channel: "A", official_quota: channelARes.official_quota, quota: refreshed });
-      return true;
-    }
-
-    // Priority 2: Channel B (Gemini.app open/minimized Usage window; only opens once & minimizes on explicit manual click)
+    // Priority 1: Channel B (Gemini.app native AX; silent when open/minimized, only pops on explicit manual click)
     const reqId = `gsync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const waitMs = allowOpenChannelB ? 12000 : 6500;
-    const result = await new Promise((resolve) => {
+    const channelBRes = await new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingGeminiQuotaSyncs.delete(reqId);
         resolve({
           ok: false,
           channel: "none",
           silent_skip: !allowOpenChannelB,
-          hint: "通道 A (Chrome 扩展) 未连接且通道 B 暂未返回，请确认 Gemini.app 与 Gemini Cooperation.app 正在运行",
+          hint: "通道 B 暂未返回，尝试回退通道 A",
         });
       }, waitMs);
       pendingGeminiQuotaSyncs.set(reqId, {
@@ -313,7 +318,25 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
         silent_only: !allowOpenChannelB,
       });
     });
-    sendJson(res, 200, result);
+    if (channelBRes?.ok) {
+      sendJson(res, 200, channelBRes);
+      return true;
+    }
+
+    // Priority 2: Fallback to Channel A (Chrome Web Bridge extension — zero-popup background RPC)
+    const channelARes = await requestWebQuotaRefresh(4500);
+    if (channelARes?.ok) {
+      const refreshed = await getCooperationQuota({ force: false });
+      sendJson(res, 200, { ok: true, channel: "A", official_quota: channelARes.official_quota, quota: refreshed });
+      return true;
+    }
+
+    sendJson(res, 200, {
+      ok: false,
+      channel: "none",
+      silent_skip: !allowOpenChannelB,
+      hint: "通道 B (Gemini.app) 与通道 A (Chrome 扩展) 均暂未返回，请确认 Gemini.app 或 Chrome 扩展正在运行",
+    });
     return true;
   }
 

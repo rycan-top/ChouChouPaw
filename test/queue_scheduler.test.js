@@ -69,11 +69,13 @@ try {
   assert.ok(html.includes(SCHEDULE_WARNING_TEXT), "HTML must contain exact warning dialog copy");
   assert.ok(html.includes(SCHEDULE_WARNING_CONFIRM_LABEL), "HTML must contain exact confirm button label");
   assert.ok(html.includes(SCHEDULE_WARNING_CANCEL_LABEL), "HTML must contain exact cancel button label");
-  assert.ok(html.includes("1 小时后") && html.includes("明天 8:00"), "HTML must include quick presets");
   assert.ok(!html.includes("额度刷新后"), "Phase 2 preset 额度刷新后 must NOT be present");
   const schedBarMatch = html.match(/<div id="queueScheduleBar"[\s\S]*?<div class="unified-composer-footer">/);
   assert.ok(schedBarMatch, "queueScheduleBar must exist in queue composer");
   const schedBarHtml = schedBarMatch[0];
+  assert.ok(schedBarHtml.includes("queueScheduleInput"), "Schedule bar must include custom datetime input");
+  assert.ok(!schedBarHtml.includes("btnSchedQuick1h") && !schedBarHtml.includes("btnSchedQuickTom8"), "Schedule bar must NOT include quick preset buttons");
+  assert.ok(!schedBarHtml.includes("仅支持单次定时"), "Schedule bar must NOT include one-shot hint text");
   assert.ok(!schedBarHtml.includes("每天") && !schedBarHtml.includes("每周") && !schedBarHtml.includes("重复"), "Schedule bar must NOT offer daily/weekly repeat options");
   assert.ok(!schedBarHtml.includes("模型") && !schedBarHtml.includes("思考强度"), "Schedule bar must NOT offer model or thinking-level selectors");
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -96,7 +98,7 @@ try {
   assert.ok(rAck.data.settings.schedule_ack_at, "schedule_ack_at must be persisted");
   assert.equal(rAck.data.settings.scheduled_daily_limit, 2);
 
-  // 3. Daily limit enforcement (limit=2 -> 3rd requires confirm_over_limit: true)
+  // 3. No daily limit enforcement: creating tasks beyond scheduled_daily_limit succeeds directly
   const baseNow = Date.parse("2026-12-29T10:00:00.000Z");
   const t1 = new Date(Date.now() + 3600_000).toISOString();
   const q1 = await reqJson("POST", "/api/cooperation/queue", { content: "定时任务 1", scheduled_at: t1 });
@@ -107,14 +109,9 @@ try {
   const q2 = await reqJson("POST", "/api/cooperation/queue", { content: "定时任务 2", scheduled_at: t1 });
   assert.equal(q2.status, 200);
 
-  const q3Blocked = await reqJson("POST", "/api/cooperation/queue", { content: "定时任务 3", scheduled_at: t1 });
-  assert.equal(q3Blocked.status, 409);
-  assert.equal(q3Blocked.data.code, "DAILY_LIMIT_EXCEEDED");
-
   const q3Confirmed = await reqJson("POST", "/api/cooperation/queue", {
-    content: "定时任务 3（已确认超限）",
+    content: "定时任务 3（不限次数）",
     scheduled_at: t1,
-    confirm_over_limit: true,
   });
   assert.equal(q3Confirmed.status, 200);
 
@@ -303,6 +300,17 @@ try {
   const raceAfterRecover = getQueueItemById(raceItem.id);
   assert.equal(raceAfterRecover.schedule_status, "failed");
   assert.ok(raceAfterRecover.failure_reason.includes("中断"));
+
+  // 11. Cross-day unlimited scheduling: scheduling > limit on a future day (+48h) succeeds without 409
+  {
+    const futureDay = new Date(Date.now() + 48 * 3600_000).toISOString();
+    const f1 = await reqJson("POST", "/api/cooperation/queue", { content: "跨日任务 1", scheduled_at: futureDay });
+    assert.equal(f1.status, 200);
+    const f2 = await reqJson("POST", "/api/cooperation/queue", { content: "跨日任务 2", scheduled_at: futureDay });
+    assert.equal(f2.status, 200);
+    const f3Ok = await reqJson("POST", "/api/cooperation/queue", { content: "跨日任务 3（不限次数）", scheduled_at: futureDay });
+    assert.equal(f3Ok.status, 200);
+  }
 
   // Pure evaluator sanity
   assert.equal(evaluateScheduledItemAt({ scheduled_at: new Date(failTime + 60_000).toISOString(), status: "pending", schedule_status: "scheduled" }, failTime).action, "wait");

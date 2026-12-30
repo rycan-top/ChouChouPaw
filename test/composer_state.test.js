@@ -18,8 +18,17 @@ import {
   isValidCustomMentionQuery,
   resolveComposerCmdState,
   groupComposerCmdItems,
+  isLikelyVoiceSegmentReset,
   dedupeVoiceOverlap,
   createVoiceComposerController,
+  createQueueEditComposerState,
+  isQueueTaskEditable,
+  isQueueEditDirty,
+  enterQueueEditState,
+  commitQueueEditState,
+  cancelQueueEditState,
+  reconcileQueueEditState,
+  shouldBlockSessionDispatchForEdit,
 } from "../src/cooperation/composer_state.js";
 import { renderCooperationHtml } from "../src/cooperation/web_html.js";
 
@@ -337,6 +346,52 @@ const KNOWN_MENTIONS = [
   const pNew = vc.onPartial("继续补充", { sessionId: s2.sessionId, resultIndex: 0 });
   assert.equal(pNew.applied, true);
   assert.equal(pNew.value, "@Jd Mcp Coding 修改后的文字继续补充");
+
+  // 7b. Manual edit during active keepAlive recording -> reanchorSession() resumes speech smoothly
+  {
+    const vc2 = createVoiceComposerController();
+    const first = vc2.beginSession({ currentValue: "", selectionStart: 0, selectionEnd: 0 });
+    vc2.onState("listening", { sessionId: first.sessionId });
+    assert.equal(vc2.onPartial("第一句内容", { sessionId: first.sessionId }).value, "第一句内容");
+
+    // User manually appends "。" while mic is still on
+    assert.equal(vc2.onManualEdit().frozen, true);
+    assert.equal(vc2.onPartial("第一句内容被旧任务追写", { sessionId: first.sessionId }).applied, false);
+
+    // Debounced reanchor rotates sessionId & unfreezes at the latest caret
+    const re = vc2.reanchorSession({ currentValue: "第一句内容。", selectionStart: 6, selectionEnd: 6 });
+    assert.equal(re.reanchored, true);
+    assert.ok(re.sessionId > first.sessionId);
+    assert.equal(vc2.getSnapshot().frozen, false);
+
+    // Stale events from old sessionId are rejected
+    assert.equal(vc2.onPartial("旧会话残留", { sessionId: first.sessionId }).applied, false);
+    assert.equal(vc2.onFinal("旧会话终态", { sessionId: first.sessionId }).applied, false);
+
+    // New speech under rotated sessionId inserts cleanly after the manual edit
+    const resumed = vc2.onPartial("然后继续说第二句", { sessionId: re.sessionId });
+    assert.equal(resumed.applied, true);
+    assert.equal(resumed.value, "第一句内容。然后继续说第二句");
+    assert.equal(resumed.caret, "第一句内容。然后继续说第二句".length);
+  }
+
+  // 7c. In-place ASR beginning revision ("为什么是" -> "这是为什么") must NOT duplicate via segment reset
+  {
+    assert.equal(isLikelyVoiceSegmentReset("为什么是", "这是为什么"), false);
+    assert.equal(isLikelyVoiceSegmentReset("为什么是？", "这是为什么？"), false);
+    assert.equal(isLikelyVoiceSegmentReset("刚才说了一段很长的话需要处理", "另外一件事"), true);
+
+    const vc3 = createVoiceComposerController();
+    const { sessionId: sid3 } = vc3.beginSession({ currentValue: "", selectionStart: 0, selectionEnd: 0 });
+    vc3.onState("listening", { sessionId: sid3 });
+    assert.equal(vc3.onPartial("为什么是", { sessionId: sid3 }).value, "为什么是");
+    const revised = vc3.onPartial("这是为什么", { sessionId: sid3 });
+    assert.equal(revised.applied, true);
+    assert.equal(revised.value, "这是为什么", "in-place ASR revision must replace instead of producing 为什么是这是为什么");
+    const fin = vc3.onFinal("这是为什么", { sessionId: sid3, keepAlive: false });
+    assert.equal(fin.applied, true);
+    assert.equal(fin.value, "这是为什么");
+  }
 }
 
 // =========================================================================
@@ -487,10 +542,31 @@ const KNOWN_MENTIONS = [
   assert.ok(html.includes("composer-cmd-foot"), "HTML includes @ popover footer hint");
   assert.ok(html.includes("__gcClearQueueDraft"), "HTML wires synchronous draft clearing");
   assert.ok(html.includes("voiceCtrl.onManualEdit()"), "Manual edit freezes voice anchor instead of re-splicing prefix");
+  assert.ok(html.includes("voiceCtrl.reanchorSession("), "Manual edit re-anchors voice session after debounce");
+  assert.ok(html.includes('action: "rotate"'), "Mac native bridge rotates recognition task on re-anchor");
   assert.ok(html.includes("width: min(480px, 100%)"), "@ popover has harmonized width instead of full-width floating card");
   assert.ok(html.includes(':root[data-theme="light"] .composer-cmd-popover'), "@ popover has dedicated light theme styling");
   assert.ok(html.includes(':root[data-theme="dark"] .composer-cmd-popover'), "@ popover has dedicated dark theme styling");
   assert.ok(html.includes("dismissCurrent: true"), "Esc / outside click records sticky dismissal for current @");
+
+  // Unified /handoff trigger: & must no longer trigger autocomplete, while / remains active
+  const rAmp = resolveComposerCmdState({
+    text: "&修复阿里云图标",
+    cursorStart: 7,
+    knownMentions: KNOWN_MENTIONS,
+  });
+  assert.equal(rAmp.open, false, "& must no longer trigger composer autocomplete");
+  const rSlash = resolveComposerCmdState({
+    text: "/hand",
+    cursorStart: 5,
+    knownMentions: KNOWN_MENTIONS,
+  });
+  assert.equal(rSlash.open, true, "/ must trigger slash shortcut autocomplete");
+  assert.equal(rSlash.trigger, "/");
+
+  assert.ok(html.includes("__gcRefreshComposerPlaceholder"), "HTML exposes dynamic shortcut placeholder updater");
+  assert.ok(!html.includes("输入 & 续接历史会话"), "queueInput placeholder must not mention removed & shortcut");
+  assert.ok(!html.includes("或 &amp; 快速唤起"), "handoff picker subtitle must not mention removed & shortcut");
 
   // Verify bundled client script syntax compiles cleanly via Function constructor
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -498,6 +574,163 @@ const KNOWN_MENTIONS = [
   for (const code of scripts) {
     assert.doesNotThrow(() => new Function(code), "inline client script must have valid JS syntax");
   }
+
+  // Main-composer queue edit reuse wiring
+  assert.ok(html.includes('id="queueEditModeBar"'), "HTML renders main-composer queue edit banner");
+  assert.ok(html.includes('id="btnCancelQueueEditMode"'), "HTML renders cancel button in queue edit banner");
+  assert.ok(html.includes("openQueueItemInMainComposer"), "Client script wires main-composer queue editing");
+  assert.ok(html.includes("shouldBlockSessionDispatchForEdit"), "Auto-drain uses per-session head edit lock");
 }
 
-console.log("PASS: composer_state.test.js (@ completion/custom/Esc/caret/groups, voice interim/dedup/manual-edit freeze, send no-echo 3 timings, HTML syntax)");
+// =========================================================================
+// 10. Main-composer single-instance queue edit state machine & locking
+// =========================================================================
+{
+  const composeDraft = {
+    text: "主输入框里的半截草稿",
+    images: [{ name: "draft.png", base64: "AAA", dataUrl: "data:image/png;base64,AAA" }],
+    files: [{ name: "note.md", size: 12, text: "# hello" }],
+    target: { mode: "session", session_key: "sess_main", session_title: "主会话", gemini_conv_id: "c1" },
+    skipMcp: true,
+    channel: "app",
+    timingMode: "now",
+  };
+  const taskA = {
+    id: "q_a",
+    status: "pending",
+    content: "待发送任务 A @Jd Mcp Coding",
+    session_key: "sess_1",
+    session_title: "会话一",
+    gemini_conv_id: "conv_1",
+    skip_mcp: false,
+    target_channel: "app",
+    images: [{ index: 0, url: "/api/cooperation/queue/q_a/images/0", name: "a0.png" }],
+    attachments: [{ index: 0, name: "a.txt", size: 20, cleaned: false }],
+  };
+  const taskB = {
+    id: "q_b",
+    status: "pending",
+    content: "待发送任务 B",
+    session_key: "sess_2",
+    session_title: "会话二",
+    gemini_conv_id: "conv_2",
+    skip_mcp: true,
+    target_channel: "web",
+    images: [],
+    attachments: [],
+  };
+
+  // C-01: Enter edit snapshots compose draft and loads taskA
+  let st = createQueueEditComposerState();
+  const enterA = enterQueueEditState(st, { currentComposer: composeDraft, task: taskA });
+  assert.equal(enterA.ok, true);
+  st = enterA.nextState;
+  assert.equal(st.mode, "edit_queue");
+  assert.equal(st.editingTaskId, "q_a");
+  assert.equal(st.speechEpoch, 1);
+  assert.equal(enterA.effects.stopSpeech, true);
+  assert.equal(enterA.effects.closePopups, true);
+  assert.equal(enterA.editorState.text, taskA.content);
+  assert.equal(enterA.editorState.images.length, 1);
+  assert.equal(enterA.editorState.images[0].isExisting, true);
+  assert.equal(enterA.editorState.images[0].existingIndex, 0);
+  assert.equal(enterA.editorState.files.length, 1);
+  assert.equal(st.draftSnapshot.text, "主输入框里的半截草稿");
+  assert.equal(st.draftSnapshot.images.length, 1);
+
+  // C-10: Dirty check precision
+  assert.equal(isQueueEditDirty(st, enterA.editorState), false);
+  const modifiedA = { ...enterA.editorState, text: "修改后的 A" };
+  assert.equal(isQueueEditDirty(st, modifiedA), true);
+  assert.equal(isQueueEditDirty(st, { ...modifiedA, text: taskA.content }), false);
+
+  // C-02: Switching A -> B preserves original composeDraft (NOT overwritten by A)
+  const enterB = enterQueueEditState(st, { currentComposer: modifiedA, task: taskB });
+  assert.equal(enterB.ok, true);
+  assert.equal(enterB.effects.unlockPreviousTaskId, "q_a");
+  st = enterB.nextState;
+  assert.equal(st.editingTaskId, "q_b");
+  assert.equal(st.speechEpoch, 2);
+  assert.equal(st.draftSnapshot.text, "主输入框里的半截草稿");
+  assert.equal(st.draftSnapshot.images.length, 1);
+
+  // C-04: Empty content rejected on commit
+  const emptyCommit = commitQueueEditState(st, { ...enterB.editorState, text: "   ", images: [], files: [] });
+  assert.equal(emptyCommit.ok, false);
+  assert.equal(emptyCommit.reason, "EMPTY_CONTENT");
+  assert.equal(emptyCommit.nextState.mode, "edit_queue");
+
+  // C-05: Esc with open popup only closes popup and stays in edit_queue
+  const escPopup = cancelQueueEditState(st, { hasOpenPopup: true });
+  assert.equal(escPopup.exited, false);
+  assert.equal(escPopup.effects.closePopups, true);
+  assert.equal(escPopup.nextState.mode, "edit_queue");
+
+  // C-06 & C-07: Cancel exits edit_queue, restores original draft, and never mutates original taskA
+  const escExit = cancelQueueEditState(st, { hasOpenPopup: false });
+  assert.equal(escExit.exited, true);
+  assert.equal(escExit.effects.unlockTaskId, "q_b");
+  assert.equal(escExit.effects.scheduleDrain, true);
+  assert.equal(escExit.nextState.mode, "compose");
+  assert.equal(escExit.restoreComposer.text, "主输入框里的半截草稿");
+  assert.equal(escExit.restoreComposer.images.length, 1);
+  assert.equal(escExit.restoreComposer.files.length, 1);
+
+  // C-03: Commit produces keep_image_indices + added images and restores draft
+  const reEnterA = enterQueueEditState(escExit.nextState, { currentComposer: composeDraft, task: taskA });
+  const editedComposer = {
+    ...reEnterA.editorState,
+    text: "更新后的 A",
+    images: [
+      ...reEnterA.editorState.images,
+      { name: "new.png", base64: "BBB", dataUrl: "data:image/png;base64,BBB", isExisting: false },
+    ],
+    files: [
+      { name: "added.js", size: 10, text: "const x=1;", isExisting: false },
+    ],
+  };
+  const committed = commitQueueEditState(reEnterA.nextState, editedComposer);
+  assert.equal(committed.ok, true);
+  assert.deepEqual(committed.payload.keep_image_indices, [0]);
+  assert.equal(committed.payload.images.length, 1);
+  assert.equal(committed.payload.images[0].base64, "BBB");
+  assert.deepEqual(committed.payload.keep_attachment_indices, []);
+  assert.equal(committed.payload.attachments.length, 1);
+  assert.equal(committed.restoreComposer.text, "主输入框里的半截草稿");
+  assert.equal(committed.nextState.mode, "compose");
+
+  // Non-editable task (in_progress / sent) rejected
+  assert.equal(isQueueTaskEditable({ id: "q_s", status: "in_progress" }), false);
+  const rejectBusy = enterQueueEditState(createQueueEditComposerState(), {
+    currentComposer: composeDraft,
+    task: { id: "q_s", status: "in_progress", content: "x" },
+  });
+  assert.equal(rejectBusy.ok, false);
+  assert.equal(rejectBusy.reason, "TASK_NOT_EDITABLE");
+
+  // C-08 & C-09: Reconcile when edited task disappears externally (clean restores draft; dirty keeps edits)
+  const cleanEdit = enterQueueEditState(createQueueEditComposerState(), { currentComposer: composeDraft, task: taskA });
+  const reconClean = reconcileQueueEditState(cleanEdit.nextState, cleanEdit.editorState, [taskB]);
+  assert.equal(reconClean.changed, true);
+  assert.equal(reconClean.keptEdits, false);
+  assert.equal(reconClean.restoreComposer.text, "主输入框里的半截草稿");
+  assert.equal(reconClean.effects.notifyRemoved, true);
+
+  const reconDirty = reconcileQueueEditState(
+    cleanEdit.nextState,
+    { ...cleanEdit.editorState, text: "用户辛辛苦苦改了一大段" },
+    [taskB],
+  );
+  assert.equal(reconDirty.changed, true);
+  assert.equal(reconDirty.keptEdits, true);
+  assert.equal(reconDirty.restoreComposer, null);
+  assert.equal(reconDirty.nextState.mode, "compose");
+
+  // Q-04 / Q-05 / Q-06: Per-session head dispatch lock (ordered within session, never blocks other sessions or items ahead)
+  const lockState = cleanEdit.nextState; // editing q_a
+  assert.equal(shouldBlockSessionDispatchForEdit(lockState, "sess_1", [taskA, { id: "q_a2" }]), true, "head item being edited blocks same session");
+  assert.equal(shouldBlockSessionDispatchForEdit(lockState, "sess_1", [{ id: "q_a0" }, taskA]), false, "editing 2nd item does not block 1st item");
+  assert.equal(shouldBlockSessionDispatchForEdit(lockState, "sess_2", [taskB]), false, "editing sess_1 does not block sess_2");
+}
+
+console.log("PASS: composer_state.test.js (@ completion/custom/Esc/caret/groups, voice interim/dedup/manual-edit freeze, send no-echo 3 timings, queue-edit composer reuse & locking, HTML syntax)");

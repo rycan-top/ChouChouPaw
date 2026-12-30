@@ -86,6 +86,15 @@ const dynamicSamples = [
   ["当前：已开启（点击关闭）", "On (click to hide)"],
   ["当前：卡片模式（切为紧凑）", "Cards (switch to Compact)"],
   ["Google 生态余额与福利（当前：Google AI Pro）", "Google Ecosystem Credits & Perks (Google AI Pro)"],
+  ["4 项额度与权益 · 6 项其他福利", "4 allowances & perks · 6 other perks"],
+  ["4 项额度与权益（已接 1 项） · 6 项其他福利", "4 allowances & perks (1 linked) · 6 other perks"],
+  ["AI Pro 包含", "Included in AI Pro"],
+  ["生态 / 开发者权益", "Ecosystem & Developer Perks"],
+  ["套餐额度", "Plan Allowance"],
+  ["查看剩余", "Check Remaining"],
+  ["查看已用", "Check Used"],
+  ["官网全部福利 ↗", "All Perks on Web ↗"],
+  ["账号 ···9527@gmail.com", "Account ···9527@gmail.com"],
   ["已勾选 2 个模型 · 本机检测到 5 个软件/配置", "2 selected · 5 detected locally"],
   ["本地 MCP 服务 (127.0.0.1:3847) · 在线", "Local MCP (127.0.0.1:3847) · Online"],
   ["检查时间 01:37:04 · 密钥 已填私钥", "Checked 01:37:04 · Auth: Inline Key"],
@@ -183,7 +192,7 @@ function makeText(val) {
   const inputEl = makeEl("input", { placeholder: "搜索会话…" });
   const textareaUserText = makeText("用户输入不翻译");
   const textareaEl = makeEl("textarea", {
-    placeholder: "输入消息，输入 & 续接历史会话，@ 提及扩展/MCP，/ 调用模板或 /handoff，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）",
+    placeholder: "输入消息，输入 / 调用快捷指令（/handoff 续接、/new 新会话、/clear 清空）或自定义模板，@ 提及扩展/MCP，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）",
   }, [textareaUserText]);
   const syncDialog = makeEl("dialog", { id: "syncDialog", "aria-label": "设置与同步" }, [settingsTitle, langBtnZhText, inputEl, textareaEl]);
   const bodyEl = makeEl("body", {}, [navEl, syncDialog]);
@@ -241,7 +250,7 @@ function makeText(val) {
   assert.equal(settingsTitle.nodeValue, "Settings & Sync");
   assert.equal(langBtnZhText.nodeValue, "中文");
   assert.equal(inputEl.getAttribute("placeholder"), "Search chats…");
-  assert.equal(textareaEl.getAttribute("placeholder"), "Message Gemini… (& resume chat, @ mention, / templates or /handoff, ⌘V paste image)");
+  assert.equal(textareaEl.getAttribute("placeholder"), "Message Gemini… / shortcuts (/handoff, /new, /clear) or templates, @ mention, ⌘V paste image (↵ send, ⇧↵ newline)");
   assert.equal(textareaUserText.nodeValue, "用户输入不翻译");
   assert.equal(syncDialog.getAttribute("aria-label"), "Settings & Sync");
   assert.equal(persistedLang, "en");

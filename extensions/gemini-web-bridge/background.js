@@ -19,13 +19,37 @@ function computeBackoffDelayMs(failCount) {
   return Math.min(STREAM_BACKOFF_MAX_MS, base + jitter);
 }
 
+let webQuotaSyncEnabled = true;
+
+async function syncQuotaEnabledToTabs(enabled) {
+  const next = Boolean(enabled);
+  webQuotaSyncEnabled = next;
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+    for (const tab of tabs) {
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, { type: "gwb_set_quota_enabled", enabled: next }).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
 async function pushWebQuotaUpdate(payload) {
+  if (!webQuotaSyncEnabled) return;
   if (!payload || typeof payload !== "object") return;
-  await fetch(QUOTA_WEB_SYNC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).catch(() => {});
+  try {
+    const res = await fetch(QUOTA_WEB_SYNC_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.web_quota_enabled === false || data?.skipped === "channel_disabled") {
+        syncQuotaEnabledToTabs(false);
+      }
+    }
+  } catch {}
 }
 
 async function pushWebSessions(payload) {
@@ -48,6 +72,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 });
 
 async function triggerSilentGeminiQuotaRefresh() {
+  if (!webQuotaSyncEnabled) return;
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
     const bestTab = await pickBestGeminiTab(tabs);
@@ -147,7 +172,10 @@ async function pollOnce({ force = false } = {}) {
     pollFailCount = 0;
     nextPollRetryAt = 0;
     const data = await res.json();
-    if (data?.refresh_quota) {
+    if (typeof data?.web_quota_enabled === "boolean" && data.web_quota_enabled !== webQuotaSyncEnabled) {
+      syncQuotaEnabledToTabs(data.web_quota_enabled);
+    }
+    if (data?.refresh_quota && webQuotaSyncEnabled) {
       triggerSilentGeminiQuotaRefresh();
     }
     if (!data?.ok || !data.job) return;

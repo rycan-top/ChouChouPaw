@@ -1,56 +1,56 @@
 // Cooperation Panel inline stylesheet (extracted from web_html.js, P1-2).
 export const COOPERATION_STYLE = `  :root {
     color-scheme: dark light;
-    /* ===== 极简纯色深色 ===== */
-    --bg: #121316;
-    --panel: #1A1B1F;
-    --panel-solid: #1A1B1F;
-    --panel-2: #22242A;
-    --panel-hover: #2A2D35;
+    /* ===== 纯黑深色（去蓝偏与褐偏，纯中性黑底 + 矿物五色） ===== */
+    --bg: #000000;
+    --panel: #121212;
+    --panel-solid: #121212;
+    --panel-2: #1C1C1C;
+    --panel-hover: #262626;
     --seg-track: transparent;
-    --seg-active: #272930;
+    --seg-active: #242424;
     --border: rgba(255, 255, 255, 0.09);
     --border-strong: rgba(255, 255, 255, 0.16);
     --inner-glow: none;
     --card-glaze: none;
-    --text: #F3F4F6;
-    --muted: #A1A7B3;
-    --tertiary: #7B8290;
-    --ink-solid: #F3F4F6;
-    --ink-on: #121316;
-    --seal: #EF4444;
-    --seal-soft: rgba(239, 68, 68, 0.14);
-    --seal-border: rgba(239, 68, 68, 0.42);
+    --text: #F5F5F5;
+    --muted: #A3A3A3;
+    --tertiary: #737373;
+    --ink-solid: #F5F5F5;
+    --ink-on: #000000;
+    --seal: #E06C65;
+    --seal-soft: rgba(224, 108, 101, 0.14);
+    --seal-border: rgba(224, 108, 101, 0.42);
     --accent: #60A5FA;
-    --accent-soft: rgba(96, 165, 250, 0.12);
-    --accent-border: rgba(96, 165, 250, 0.34);
+    --accent-soft: rgba(96, 165, 250, 0.14);
+    --accent-border: rgba(96, 165, 250, 0.36);
     --accent-2: #A78BFA;
-    --ok: #4ADE80;
-    --ok-soft: rgba(74, 222, 128, 0.12);
-    --ok-border: rgba(74, 222, 128, 0.30);
-    --warn: #FBBF24;
-    --warn-soft: rgba(251, 191, 36, 0.12);
-    --warn-border: rgba(251, 191, 36, 0.30);
-    --danger: #F87171;
-    --danger-soft: rgba(248, 113, 113, 0.14);
-    --danger-border: rgba(248, 113, 113, 0.42);
-    /* 额度专用浅色冰晶语义色（水墨暗色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
-    --q-track: rgba(243, 244, 246, 0.11);
-    --q-ok: #A6CCF0;
-    --q-ok-grad: linear-gradient(90deg, #8AB8E4, #B6D7F5);
-    --q-ok-glow: 0 0 8px rgba(166, 204, 240, 0.22);
-    --q-purple: #CBB8F2;
-    --q-purple-grad: linear-gradient(90deg, #B29AE4, #D8C9F6);
-    --q-purple-glow: 0 0 8px rgba(203, 184, 242, 0.22);
-    --q-green: #B4DBA0;
-    --q-green-grad: linear-gradient(90deg, #98C782, #C5E4B4);
-    --q-green-glow: 0 0 8px rgba(180, 219, 160, 0.22);
-    --q-warn: #EEB27E;
-    --q-warn-grad: linear-gradient(90deg, #DDA06A, #F3C498);
-    --q-warn-glow: 0 0 8px rgba(238, 178, 126, 0.24);
-    --q-danger: #E89494;
-    --q-danger-grad: linear-gradient(90deg, #D47A7A, #EEA9A9);
-    --q-danger-glow: 0 0 8px rgba(232, 148, 148, 0.26);
+    --ok: #60A5FA;
+    --ok-soft: rgba(96, 165, 250, 0.14);
+    --ok-border: rgba(96, 165, 250, 0.34);
+    --warn: #A78BFA;
+    --warn-soft: rgba(167, 139, 250, 0.14);
+    --warn-border: rgba(167, 139, 250, 0.36);
+    --danger: #E06C65;
+    --danger-soft: rgba(224, 108, 101, 0.14);
+    --danger-border: rgba(224, 108, 101, 0.42);
+    /* 额度专用深色蓝紫体系（纯黑底无黄无绿：蓝 / 亮蓝 / 紫 / 深紫 / 朱红） */
+    --q-track: rgba(255, 255, 255, 0.13);
+    --q-ok: #60A5FA;
+    --q-ok-grad: linear-gradient(90deg, #3B82F6, #60A5FA);
+    --q-ok-glow: none;
+    --q-purple: #A78BFA;
+    --q-purple-grad: linear-gradient(90deg, #8B5CF6, #A78BFA);
+    --q-purple-glow: none;
+    --q-green: #3B82F6;
+    --q-green-grad: linear-gradient(90deg, #2563EB, #60A5FA);
+    --q-green-glow: none;
+    --q-warn: #8B5CF6;
+    --q-warn-grad: linear-gradient(90deg, #6D28D9, #A78BFA);
+    --q-warn-glow: none;
+    --q-danger: #E06C65;
+    --q-danger-grad: linear-gradient(90deg, #C8524B, #EB847E);
+    --q-danger-glow: none;
     --q-danger-track: rgba(200, 40, 43, 0.22);
     --q-danger-border: rgba(240, 82, 85, 0.48);
     --src-official: #F3F4F6;
@@ -70,15 +70,15 @@ export const COOPERATION_STYLE = `  :root {
     --fs-md: 13px;
     --fs-lg: 15px;
     --fs-xl: 18px;
-    --header-bg: rgba(18, 19, 22, 0.92);
-    --code-bg: #16181D;
+    --header-bg: rgba(0, 0, 0, 0.90);
+    --code-bg: #141414;
     --preview-sub: rgba(243, 244, 246, 0.86);
     --shadow: 0 2px 10px rgba(0, 0, 0, 0.36);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.56);
     --focus-ring: 0 0 0 2.5px rgba(96, 165, 250, 0.34);
     --ink-painting: url("/cooperation/hud/assets/ink-bg-dark.jpg");
     --ink-art-op: 0.44;
-    --ink-veil: linear-gradient(90deg, rgba(18, 19, 22, 0.22) 0%, rgba(18, 19, 22, 0.66) 18%, rgba(18, 19, 22, 0.84) 34%, rgba(18, 19, 22, 0.84) 66%, rgba(18, 19, 22, 0.66) 82%, rgba(18, 19, 22, 0.22) 100%);
+    --ink-veil: linear-gradient(90deg, rgba(0, 0, 0, 0.30) 0%, rgba(0, 0, 0, 0.78) 12%, rgba(0, 0, 0, 0.88) 24%, rgba(0, 0, 0, 0.88) 76%, rgba(0, 0, 0, 0.78) 88%, rgba(0, 0, 0, 0.30) 100%);
     --feibai-h: linear-gradient(90deg, transparent, rgba(243, 244, 246, 0.28) 16%, rgba(243, 244, 246, 0.75) 50%, rgba(243, 244, 246, 0.24) 84%, transparent);
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
     --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -154,58 +154,58 @@ export const COOPERATION_STYLE = `  :root {
     --focus-ring: 0 0 0 2.5px rgba(37, 99, 235, 0.25);
     --ink-painting: url("/cooperation/hud/assets/ink-bg-light.jpg");
     --ink-art-op: 0.42;
-    --ink-veil: linear-gradient(90deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.56) 16%, rgba(255, 255, 255, 0.80) 32%, rgba(255, 255, 255, 0.80) 68%, rgba(255, 255, 255, 0.56) 84%, rgba(255, 255, 255, 0.12) 100%);
+    --ink-veil: linear-gradient(90deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.76) 12%, rgba(255, 255, 255, 0.88) 24%, rgba(255, 255, 255, 0.88) 76%, rgba(255, 255, 255, 0.76) 88%, rgba(255, 255, 255, 0.22) 100%);
     --feibai-h: linear-gradient(90deg, transparent, rgba(15, 23, 42, 0.14) 20%, rgba(15, 23, 42, 0.24) 50%, rgba(15, 23, 42, 0.14) 80%, transparent);
   }
   :root[data-style="song"] {
-    /* ===== 极简纯色深色（去黄棕底色与纹理） ===== */
-    --bg: #121316;
-    --panel: #1A1B1F;
-    --panel-solid: #1A1B1F;
-    --panel-2: #22242A;
-    --panel-hover: #2A2D35;
-    --seg-active: #272930;
+    /* ===== 宋韵暗色（纯中性黑底 + 描金点缀 + 矿物五色） ===== */
+    --bg: #000000;
+    --panel: #121212;
+    --panel-solid: #121212;
+    --panel-2: #1C1C1C;
+    --panel-hover: #262626;
+    --seg-active: #242424;
     --border: rgba(255, 255, 255, 0.09);
     --border-strong: rgba(255, 255, 255, 0.16);
     --card-glaze: none;
-    --text: #F3F4F6;
-    --muted: #A1A7B3;
-    --tertiary: #7B8290;
-    --ink-solid: #F3F4F6;
-    --ink-on: #121316;
-    --seal: #EF4444;
-    --seal-soft: rgba(239, 68, 68, 0.14);
-    --seal-border: rgba(239, 68, 68, 0.42);
+    --text: #F5F5F5;
+    --muted: #A3A3A3;
+    --tertiary: #737373;
+    --ink-solid: #F5F5F5;
+    --ink-on: #000000;
+    --seal: #E06C65;
+    --seal-soft: rgba(224, 108, 101, 0.14);
+    --seal-border: rgba(224, 108, 101, 0.42);
     --accent: #60A5FA;
-    --accent-soft: rgba(96, 165, 250, 0.12);
-    --accent-border: rgba(96, 165, 250, 0.34);
+    --accent-soft: rgba(96, 165, 250, 0.14);
+    --accent-border: rgba(96, 165, 250, 0.36);
     --accent-2: #A78BFA;
-    --ok: #4ADE80;
-    --ok-soft: rgba(74, 222, 128, 0.12);
-    --ok-border: rgba(74, 222, 128, 0.30);
-    --warn: #FBBF24;
-    --warn-soft: rgba(251, 191, 36, 0.12);
-    --warn-border: rgba(251, 191, 36, 0.30);
-    --danger: #F87171;
-    --danger-soft: rgba(248, 113, 113, 0.14);
-    --danger-border: rgba(248, 113, 113, 0.42);
-    /* 额度专用浅色冰晶语义色（宋韵暗色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
-    --q-track: rgba(212, 176, 98, 0.12);
-    --q-ok: #A6CCF0;
-    --q-ok-grad: linear-gradient(90deg, #8AB8E4, #B6D7F5);
-    --q-ok-glow: 0 0 8px rgba(166, 204, 240, 0.22);
-    --q-purple: #CBB8F2;
-    --q-purple-grad: linear-gradient(90deg, #B29AE4, #D8C9F6);
-    --q-purple-glow: 0 0 8px rgba(203, 184, 242, 0.22);
-    --q-green: #B4DBA0;
-    --q-green-grad: linear-gradient(90deg, #98C782, #C5E4B4);
-    --q-green-glow: 0 0 8px rgba(180, 219, 160, 0.22);
-    --q-warn: #EEB27E;
-    --q-warn-grad: linear-gradient(90deg, #DDA06A, #F3C498);
-    --q-warn-glow: 0 0 8px rgba(238, 178, 126, 0.24);
-    --q-danger: #E89494;
-    --q-danger-grad: linear-gradient(90deg, #D47A7A, #EEA9A9);
-    --q-danger-glow: 0 0 8px rgba(232, 148, 148, 0.26);
+    --ok: #60A5FA;
+    --ok-soft: rgba(96, 165, 250, 0.14);
+    --ok-border: rgba(96, 165, 250, 0.34);
+    --warn: #A78BFA;
+    --warn-soft: rgba(167, 139, 250, 0.14);
+    --warn-border: rgba(167, 139, 250, 0.36);
+    --danger: #E06C65;
+    --danger-soft: rgba(224, 108, 101, 0.14);
+    --danger-border: rgba(224, 108, 101, 0.42);
+    /* 额度专用深色蓝紫体系（宋韵暗色纯黑底无黄无绿） */
+    --q-track: rgba(255, 255, 255, 0.13);
+    --q-ok: #60A5FA;
+    --q-ok-grad: linear-gradient(90deg, #3B82F6, #60A5FA);
+    --q-ok-glow: none;
+    --q-purple: #A78BFA;
+    --q-purple-grad: linear-gradient(90deg, #8B5CF6, #A78BFA);
+    --q-purple-glow: none;
+    --q-green: #3B82F6;
+    --q-green-grad: linear-gradient(90deg, #2563EB, #60A5FA);
+    --q-green-glow: none;
+    --q-warn: #8B5CF6;
+    --q-warn-grad: linear-gradient(90deg, #6D28D9, #A78BFA);
+    --q-warn-glow: none;
+    --q-danger: #E06C65;
+    --q-danger-grad: linear-gradient(90deg, #C8524B, #EB847E);
+    --q-danger-glow: none;
     --q-danger-track: rgba(217, 99, 91, 0.22);
     --q-danger-border: rgba(238, 106, 98, 0.46);
     --src-official: #7CA4B8;
@@ -217,15 +217,15 @@ export const COOPERATION_STYLE = `  :root {
     --r-md: 8px;
     --r-lg: 12px;
     --radius: 12px;
-    --header-bg: rgba(18, 19, 22, 0.92);
-    --code-bg: #16181D;
+    --header-bg: rgba(0, 0, 0, 0.90);
+    --code-bg: #141414;
     --preview-sub: rgba(243, 244, 246, 0.86);
     --shadow: 0 3px 14px rgba(0, 0, 0, 0.30);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.50);
     --focus-ring: 0 0 0 2.5px rgba(96, 165, 250, 0.32);
     --song-painting: url("/cooperation/hud/assets/song-bg-dark.jpg");
     --song-art-op: 0.42;
-    --song-veil: radial-gradient(ellipse 68% 68% at 50% 50%, rgba(18, 19, 22, 0.76), rgba(18, 19, 22, 0.28) 88%);
+    --song-veil: radial-gradient(ellipse 78% 78% at 50% 50%, rgba(0, 0, 0, 0.86), rgba(0, 0, 0, 0.42) 88%);
   }
   :root[data-style="song"][data-theme="light"] {
     /* ===== 浅色纯白（去宣纸底纹 · 高对比度语义色） ===== */
@@ -291,7 +291,7 @@ export const COOPERATION_STYLE = `  :root {
     --focus-ring: 0 0 0 2.5px rgba(37, 99, 235, 0.25);
     --song-painting: url("/cooperation/hud/assets/song-bg-light.jpg");
     --song-art-op: 0.45;
-    --song-veil: radial-gradient(ellipse 68% 68% at 50% 50%, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.20) 88%);
+    --song-veil: radial-gradient(ellipse 78% 78% at 50% 50%, rgba(255, 255, 255, 0.84), rgba(255, 255, 255, 0.34) 88%);
   }
   ::selection { background: var(--accent-soft); color: var(--text); }
   * { box-sizing: border-box; }
@@ -933,7 +933,24 @@ export const COOPERATION_STYLE = `  :root {
     background: transparent;
   }
   button.btn.danger:hover { border-color: var(--danger); background: var(--danger-soft); }
-  button.btn.xs { padding: 3px 8px; font-size: var(--fs-xs); border-radius: var(--r-md); }
+  button.btn.xs, label.btn.xs { padding: 3px 8px; font-size: var(--fs-xs); border-radius: var(--r-md); }
+  button.btn.xs.q-icon-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  button.btn.xs.q-icon-btn:disabled {
+    opacity: 0.36;
+    cursor: not-allowed;
+  }
+  button.btn.xs.q-icon-btn svg {
+    display: block;
+    pointer-events: none;
+  }
   .icon-btn {
     position: relative;
     display: inline-flex;
@@ -1352,6 +1369,55 @@ export const COOPERATION_STYLE = `  :root {
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+  .unified-input-box.is-editing-queue {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .queue-edit-mode-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    margin: -2px -2px 6px -2px;
+    border-radius: var(--r-md) var(--r-md) 0 0;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    font-size: var(--fs-xs);
+    color: var(--text);
+  }
+  .queue-edit-mode-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .queue-edit-mode-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .queue-item.is-being-edited {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  }
+  .queue-editing-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
   }
   .queue-num {
     min-width: 22px;
@@ -2934,12 +3000,14 @@ export const COOPERATION_STYLE = `  :root {
   }
   .queue-schedule-dt-input {
     font-size: 12px;
-    padding: 4px 8px;
+    height: 26px;
+    padding: 2px 8px;
     border-radius: 7px;
     border: 1px solid var(--border-strong, var(--border));
     background: var(--panel);
     color: var(--text);
     font-family: inherit;
+    box-sizing: border-box;
   }
   .q-sched-strip {
     display: flex;

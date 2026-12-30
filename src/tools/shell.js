@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { getEffectiveBudgetTier } from "../control.js";
 import { distillAndPersistLog, escapeRegExp, persistFullLog, stripAnsiAndProgress } from "../harness.js";
 import { currentCaller } from "../caller_context.js";
 import { readWorkspaceStateSync } from "./workspace.js";
@@ -238,7 +239,26 @@ function formatShellOutputByMode(fullText, { ok = true, output_mode = "auto", fi
   const cleanFilter = String(filter || "").trim();
   const mode = cleanFilter && output_mode === "auto" ? "filter" : (output_mode || "auto");
   if (mode === "auto") {
-    return distillAndPersistLog(fullText, { label, compactSuccess: ok }).text;
+    const distilled = distillAndPersistLog(fullText, { label, compactSuccess: ok });
+    if (!ok && getEffectiveBudgetTier() === "saver" && distilled.text.length > 1_400) {
+      const cleaned = stripAnsiAndProgress(fullText);
+      const rawLines = cleaned.split("\n").filter((l) => l.trim() !== "");
+      const header = rawLines.filter((l) => /^(Exit code:|CWD:)/.test(l)).slice(0, 2);
+      const errLines = rawLines.filter((l) => /(?:Error|AssertionError|TypeError|SyntaxError|FAIL|failed|✗|✖|not ok|ENOENT|EACCES)/i.test(l) && !header.includes(l));
+      const tailLines = rawLines.slice(-10).filter((l) => !header.includes(l));
+      const picked = [...header, ...errLines.slice(-6)];
+      for (const l of tailLines) {
+        if (picked.length >= 16) break;
+        if (!picked.includes(l)) picked.push(l);
+      }
+      const logPath = distilled.logPath || persistFullLog(fullText, { label: `${label}-err` });
+      const pathNote = logPath ? `\nFull log: ${logPath} (inspect via read_file tail_lines/filter)` : "";
+      let body = picked.join("\n");
+      const bodyMax = Math.max(400, 1_400 - pathNote.length - 40);
+      if (body.length > bodyMax) body = `${body.slice(0, bodyMax)}\n...[error output summarized]`;
+      return `${body}${pathNote}`;
+    }
+    return distilled.text;
   }
   const cleaned = stripAnsiAndProgress(fullText);
   const rawLines = cleaned.split("\n");

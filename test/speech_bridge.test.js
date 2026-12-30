@@ -171,8 +171,8 @@ assert.ok(BODY_HTML.includes('id="queueVoiceNotice"'), "Composer renders voice e
 const footerBlock = BODY_HTML.match(/<div class="unified-composer-footer">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/);
 assert.ok(footerBlock && footerBlock[1].includes('id="queueVoiceInlineBar"'), "Inline voice bar sits inside unified-composer-footer");
 assert.ok(
-  !/<div class="unified-composer-footer-left">[\s\S]*?id="queueVoiceInlineBar"[\s\S]*?<\/div>\s*<div class="unified-composer-footer-right">/.test(BODY_HTML),
-  "Inline voice bar must be a direct sibling inside unified-composer-footer so it replaces the entire toolbar row"
+  /<div class="unified-composer-footer-left">[\s\S]*?id="btnAddQueueImages"[\s\S]*?id="queueVoiceInlineBar"[\s\S]*?<\/div>\s*<div class="unified-composer-footer-right">/.test(BODY_HTML),
+  "Inline voice bar sits inside unified-composer-footer-left so attachment and right-side send controls stay accessible while recording"
 );
 assert.ok(SEND_JS.includes("window.__gcSpeechBridgeEvent ="), "Unified native-to-web event handler exists");
 assert.ok(SEND_JS.includes("inputEl.setSelectionRange(caret, caret)"), "Caret moves to end of recognized text");
@@ -208,7 +208,7 @@ assert.ok(SEND_JS.includes("data-voice-discard"), "Voice bar includes left trash
 assert.ok(SEND_JS.includes("data-voice-stop"), "Voice bar includes right stop button");
 assert.ok(SEND_JS.includes("is-voice-recording"), "Voice recording toggles footer replacement state");
 const hudCssSrc = fs.readFileSync(path.join(rootDir, "src/cooperation/hud/hud.css"), "utf8");
-assert.ok(hudCssSrc.includes(".unified-composer-footer.is-voice-recording > .unified-composer-footer-left"), "hud.css hides footer left/right toolbars while recording");
+assert.ok(hudCssSrc.includes(".unified-composer-footer.is-voice-recording > .unified-composer-footer-left"), "hud.css hides redundant footer-left controls while recording");
 assert.ok(hudCssSrc.includes(':root[data-theme="light"] .queue-voice-inline-pill'), "hud.css styles dedicated light/white background voice pill");
 assert.ok(hudCssSrc.includes(':root[data-theme="dark"] .queue-voice-inline-pill'), "hud.css styles dedicated dark/black background voice pill");
 assert.ok(hudCssSrc.includes(".voice-pill-wave"), "hud.css styles live full-width waveform bars");

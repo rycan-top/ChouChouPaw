@@ -967,23 +967,28 @@
             : (m.tunnel.state === "connected"
                 ? (m.tunnel.providerLabel + " · 已连通")
                 : (m.tunnel.providerLabel + " · " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通")))));
-      tunnelSummaryEl.style.color = m.tunnel.state === "connected" ? "var(--ok, #1f7a53)" : "";
+      tunnelSummaryEl.style.color = "";
     }
+
+    const icoLocal = '<svg class="mcp-layer-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="7.5" x2="7.01" y2="7.5"/><line x1="7" y1="16.5" x2="7.01" y2="16.5"/></svg>';
+    const icoProc = '<svg class="mcp-layer-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+    const icoTunnel = '<svg class="mcp-layer-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+    const icoExt = '<svg class="mcp-layer-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="10" cy="6.5" r="0.8" fill="currentColor" stroke="none"/></svg>';
 
     if (!m.panelOk) {
       layersEl.innerHTML =
         '<span class="mcp-layer-item is-err" title="本机协作面板 (:3848) 连接中断，正在重连">' +
-          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">协作面板</span><span class="mcp-layer-v">重连中</span>' +
+          '<span class="mcp-layer-dot"></span>' + icoLocal + '<span class="mcp-layer-k">面板</span><span class="mcp-layer-v">重连中</span>' +
         '</span>';
       return;
     }
 
     const localChip = m.local.ok === false
       ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-item is-action is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动并查看接入说明"' + (mcpStartingLocal ? " disabled" : "") + '>' +
-          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">本地服务</span><span class="mcp-layer-v">' + (mcpStartingLocal ? "启动中…" : "未启动 · 点击启动") + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
+          '<span class="mcp-layer-dot"></span>' + icoLocal + '<span class="mcp-layer-k">本地</span><span class="mcp-layer-v">' + (mcpStartingLocal ? "启动中" : "未启动") + '</span>' +
         '</button>'
       : '<button id="btnInlineLocalMcpGuide" type="button" class="mcp-layer-item is-action ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '（点击查看接入说明）">' +
-          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">本地服务</span><span class="mcp-layer-v">' + esc(m.local.ok === null ? "检测中" : (":" + m.local.port + " 正常")) + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
+          '<span class="mcp-layer-dot"></span>' + icoLocal + '<span class="mcp-layer-k">本地</span>' +
         '</button>';
 
     const tunnelLayerState = m.tunnel.state;
@@ -991,42 +996,36 @@
     const procLayer = healthLayers?.tunnel_process || null;
     const pubLayer = healthLayers?.public_endpoint || null;
 
+    const procAlert = procLayer && procLayer.ok === false ? '<span class="mcp-layer-v">未运行</span>' : "";
     const procChip = (procLayer && procLayer.state !== "off")
-      ? '<span class="mcp-layer-item is-readonly ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程状态（只读）：" + (procLayer.detail || "")) + '">' +
-          '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">隧道进程</span><span class="mcp-layer-v">' + (procLayer.ok === true ? "在线" : (procLayer.ok === false ? "未运行" : (procLayer.state === "external" ? "外部托管" : "启动中"))) + '</span>' +
+      ? '<span class="mcp-layer-item is-readonly ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程：" + (procLayer.ok === true ? "在线" : (procLayer.ok === false ? "未运行" : (procLayer.state === "external" ? "外部托管" : "启动中"))) + (procLayer.detail ? " · " + procLayer.detail : "")) + '">' +
+          '<span class="mcp-layer-dot"></span>' + icoProc + '<span class="mcp-layer-k">隧道</span>' + procAlert +
         '</span>'
       : "";
 
-    const tunnelVal = tunnelLayerState === "off"
-      ? "未开启"
-      : (pubLayer?.state === "quota_exhausted"
-          ? "额度已用完"
-          : (tunnelLayerState === "connected"
-              ? (m.tunnel.providerLabel + " · 已连通")
-              : (m.tunnel.providerLabel + " · " + (tunnelLayerState === "connecting" ? "连接中" : (tunnelLayerState === "unknown" || tunnelLayerState === "checking" ? "检测中" : "未连通")))));
+    const tunnelAlert = pubLayer?.state === "quota_exhausted"
+      ? '<span class="mcp-layer-v">额度满</span>'
+      : (tunnelLayerState === "connecting" ? '<span class="mcp-layer-v">连接中</span>' : "");
     const tunnelTitle = pubLayer?.state === "quota_exhausted"
       ? "ngrok 本月额度已用完，下月 1 日恢复 · 点击切换其他连接方式"
       : (tunnelLayerState === "connected" && m.mcpUrl
-          ? ("对外地址（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击复制地址")
-          : ("对外地址：" + (pubLayer?.detail || m.tunnel.label) + " · 点击立即配置或重连"));
+          ? ("远程通道（" + m.tunnel.providerLabel + " · 已连通）\n" + m.mcpUrl + "\n点击复制地址")
+          : ("远程通道：" + (pubLayer?.detail || m.tunnel.label) + " · 点击配置或重连"));
     const tunnelChip =
       '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-item is-action ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
-        '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">远程通道</span><span class="mcp-layer-v">' + esc(tunnelVal) + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
+        '<span class="mcp-layer-dot"></span>' + icoTunnel + '<span class="mcp-layer-k">远程</span>' + tunnelAlert +
       '</button>';
 
     const wbTop = researchState?.web_bridge || {};
     const webExtOnline = Boolean(wbTop.online);
     const webHasTab = Boolean(wbTop.online && wbTop.tab_url);
     const webExtCls = webHasTab ? "is-ok" : (webExtOnline ? "is-warn" : "is-off");
-    const webExtVal = webHasTab
-      ? "在线"
-      : (webExtOnline ? "待开网页" : "未连接");
     const webExtTitle = webHasTab
       ? "Gemini 网页版浏览器扩展已连接 gemini.google.com（点击查看说明）"
       : (webExtOnline ? "浏览器扩展已连接，但尚未打开 gemini.google.com 标签页（点击查看说明）" : "Gemini 网页版浏览器扩展未连接（点击查看安装引导）");
     const webExtChip =
       '<button id="btnInlineWebExtChip" type="button" class="mcp-layer-item is-action ' + webExtCls + '" title="' + esc(webExtTitle) + '">' +
-        '<span class="mcp-layer-dot"></span><span class="mcp-layer-k">浏览器扩展</span><span class="mcp-layer-v">' + webExtVal + '</span><span class="mcp-layer-arrow" aria-hidden="true">›</span>' +
+        '<span class="mcp-layer-dot"></span>' + icoExt + '<span class="mcp-layer-k">扩展</span>' +
       '</button>';
 
     layersEl.innerHTML = localChip + procChip + tunnelChip + webExtChip;
@@ -1074,8 +1073,10 @@
       const customUrl = String(st.custom_public_url || "").trim();
       const hasAddress = Boolean(ngrokDom || customUrl || st.mcp_url);
 
-      // 1. Already filled & connected: scroll to networking panel & confirm address
+      // 1. Already filled & connected: expand networking panel & confirm address
       if (hasAddress && m.tunnel.state === "connected") {
+        const netFold = document.getElementById("mcpNetFold");
+        if (netFold) netFold.open = true;
         const netCard = document.getElementById("mcpTunnelInlineCard");
         netCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
         toast("✓ 公网通道已连通：" + (m.mcpUrl || st.mcp_url || activeProv));
@@ -1083,6 +1084,8 @@
       }
 
       const openTunnelConfigFold = (focusEdit = false) => {
+        const netFold = document.getElementById("mcpNetFold");
+        if (netFold) netFold.open = true;
         if (typeof openMcpTunnelDrawer === "function") openMcpTunnelDrawer();
         if (focusEdit) {
           tunnelUrlEditing = true;
@@ -2546,7 +2549,7 @@
     else if (id.includes("workbuddy")) file = "workbuddy-color.svg";
     else if (id.includes("zcode")) file = "zcode.svg";
     else if (id.includes("qoder")) file = "qoder-color.svg";
-    else if (id.includes("bailian") || id.includes("qwen")) file = "alibabacloud-color.svg";
+    else if (id.includes("bailian") || id.includes("qwen")) file = "bailian-color.svg";
     else if (id.includes("doubao")) file = "doubao-color.svg";
     else if (id.includes("amp")) file = "amp-color.svg";
     else if (id.includes("factory") || id.includes("droid")) file = "factory-droid.svg";
@@ -3408,29 +3411,21 @@
             '</span>' +
             '<code class="tool-detail-name">' + esc(tool.name) + '</code>' +
           '</div>' +
-          '<button type="button" class="btn xs primary" id="btnCopyDetailToolName">' + copySvg + '<span>复制工具名</span></button>' +
+          '<button type="button" class="btn xs primary" id="btnCopyDetailToolName">' + copySvg + '<span>复制</span></button>' +
         '</div>' +
-        '<div class="tool-detail-badges">' +
-          '<span class="tool-perm-badge ' + (isRo ? "is-ro" : "is-rw") + '">' + (isRo ? "只读 · 安全查阅" : "写/执行 · 修改或运行") + '</span>' +
-          (tool.frozen_core
-            ? '<span class="tool-core-badge">核心门面 · 远程默认直接暴露</span>'
-            : '<span class="tool-meta-chip">远程按需调起（via invoke_tool）</span>') +
-          '<span class="tool-meta-chip">分类：' + esc(category.label) + '</span>' +
+        '<div class="tool-detail-meta-line">' +
+          '<span class="tool-detail-dot ' + (isRo ? "is-ro" : "is-rw") + '" aria-hidden="true"></span>' +
+          '<span>' + (isRo ? "只读" : "写/执行") + '</span>' +
+          '<span class="tool-detail-sep">·</span>' +
+          '<span>' + (tool.frozen_core ? "核心门面" : "按需调起") + '</span>' +
+          '<span class="tool-detail-sep">·</span>' +
+          '<span>' + esc(category.label) + '</span>' +
         '</div>' +
         '<div class="tool-detail-section">' +
-          '<div class="tool-detail-sec-label">功能说明</div>' +
           '<div class="tool-detail-desc">' + esc(tool.description || "暂无说明") + '</div>' +
         '</div>' +
-        (groupLabels.length
-          ? '<div class="tool-detail-section">' +
-              '<div class="tool-detail-sec-label">所属场景</div>' +
-              '<div class="tool-detail-groups">' +
-                groupLabels.map((lbl) => '<span class="tool-meta-chip">' + esc(lbl) + '</span>').join("") +
-              '</div>' +
-            '</div>'
-          : '') +
         '<div class="tool-detail-section">' +
-          '<div class="tool-detail-sec-label">参数定义（' + params.length + '）</div>' +
+          '<div class="tool-detail-sec-label">参数（' + params.length + '）</div>' +
           (params.length
             ? '<div class="tool-param-list">' +
                 params.map((p) => (
@@ -3440,11 +3435,11 @@
                       '<span class="tool-param-req ' + (p.required ? "is-req" : "is-opt") + '">' + (p.required ? "必填" : "可选") + '</span>' +
                       '<code class="tool-param-type">' + esc(p.type || "any") + '</code>' +
                     '</div>' +
-                    (p.description ? '<div class="tool-param-desc">' + esc(p.description) + '</div>' : '') +
+                    (p.description ? '<div class="tool-param-desc" title="' + esc(p.description) + '">' + esc(p.description) + '</div>' : '') +
                   '</div>'
                 )).join("") +
               '</div>'
-            : '<div class="tool-param-empty">该工具无需传入参数，直接调用即可。</div>') +
+            : '<div class="tool-param-empty">无需传入参数</div>') +
         '</div>' +
       '</div>';
 
@@ -3537,10 +3532,36 @@
     if (groupsRoot) {
       const allProfile = orderedProfiles.find((p) => p.value === "all");
       const scenarioProfiles = orderedProfiles.filter((p) => p.value !== "all");
+      const sideIconFor = (val, label) => {
+        const key = (String(val || "") + " " + String(label || "")).toLowerCase();
+        if (val === "all") {
+          return '<span class="tool-side-ico is-blue mcp-ico-anim mcp-anim-list" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line class="ico-l1" x1="8" y1="6" x2="21" y2="6"/><line class="ico-l2" x1="8" y1="12" x2="21" y2="12"/><line class="ico-l3" x1="8" y1="18" x2="21" y2="18"/><line class="ico-d1" x1="3" y1="6" x2="3.01" y2="6"/><line class="ico-d2" x1="3" y1="12" x2="3.01" y2="12"/><line class="ico-d3" x1="3" y1="18" x2="3.01" y2="18"/></svg></span>';
+        }
+        if (val === "__frozen_core__") {
+          return '<span class="tool-side-ico is-purple mcp-ico-anim mcp-anim-star" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path class="ico-p1" d="M12 2l3 6.5L22 9.3l-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 7-.8L12 2z"/></svg></span>';
+        }
+        if (key.includes("coding") || key.includes("编程")) {
+          return '<span class="tool-side-ico is-blue mcp-ico-anim mcp-anim-code" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline class="ico-right" points="16 18 22 12 16 6"/><polyline class="ico-left" points="8 6 2 12 8 18"/></svg></span>';
+        }
+        if (key.includes("desktop") || key.includes("桌面") || key.includes("浏览")) {
+          return '<span class="tool-side-ico is-purple mcp-ico-anim mcp-anim-screen" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect class="ico-p1" x="3" y="4" width="18" height="13" rx="2"/><line class="ico-p2" x1="8" y1="21" x2="16" y2="21"/><line class="ico-p2" x1="12" y1="17" x2="12" y2="21"/></svg></span>';
+        }
+        if (key.includes("terminal") || key.includes("终端") || key.includes("shell")) {
+          return '<span class="tool-side-ico is-green mcp-ico-anim mcp-anim-term" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline class="ico-prompt" points="4 17 10 11 4 5"/><line class="ico-cursor" x1="12" y1="19" x2="20" y2="19"/></svg></span>';
+        }
+        if (key.includes("agent") || key.includes("编排") || key.includes("antigravity")) {
+          return '<span class="tool-side-ico is-orange mcp-ico-anim mcp-anim-sliders" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line class="ico-k1" x1="2" y1="14" x2="6" y2="14"/><line class="ico-k2" x1="10" y1="8" x2="14" y2="8"/><line class="ico-k3" x1="18" y1="16" x2="22" y2="16"/></svg></span>';
+        }
+        return '<span class="tool-side-ico is-red mcp-ico-anim mcp-anim-chat" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path class="ico-bubble" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><circle class="ico-dot1" cx="9" cy="10" r="0.8" fill="currentColor" stroke="none"/><circle class="ico-dot2" cx="12" cy="10" r="0.8" fill="currentColor" stroke="none"/><circle class="ico-dot3" cx="15" cy="10" r="0.8" fill="currentColor" stroke="none"/></svg></span>';
+      };
       const renderSideItem = (val, label, count) => {
         const isActive = catalogScenarioFilter === val;
+        const tip = val === "__frozen_core__"
+          ? ("远程模式默认直接暴露这 " + frozenCoreCount + " 个工具以省 Token，其余 " + onDemandCount + " 个按需调起")
+          : "";
         return (
-          '<button type="button" role="tab" class="tool-side-item' + (isActive ? " active" : "") + '" data-scenario-group="' + esc(val) + '" aria-selected="' + (isActive ? "true" : "false") + '">' +
+          '<button type="button" role="tab" class="tool-side-item' + (isActive ? " active" : "") + '" data-scenario-group="' + esc(val) + '" aria-selected="' + (isActive ? "true" : "false") + '"' + (tip ? (' title="' + esc(tip) + '"') : '') + '>' +
+            sideIconFor(val, label) +
             '<span class="tool-side-label">' + esc(label) + '</span>' +
             '<span class="tool-side-count">' + count + '</span>' +
           '</button>'
@@ -3896,11 +3917,11 @@
       badge.className = "news-badge bad";
       badge.textContent = "已暂停写入与执行";
       desc.textContent = "非只读工具已被本机拦截（只读工具仍可用）。" + (ctrl.updatedAt ? (" 暂停时间：" + ctrl.updatedAt.replace("T", " ").slice(0, 19)) : "");
-      btn.className = "btn xs ok";
+      btn.className = "btn xs primary";
       btn.textContent = "恢复控制";
     } else {
       bar.classList.remove("is-paused");
-      badge.className = "news-badge ok";
+      badge.className = "tag-quiet";
       badge.textContent = "正常运行中";
       desc.textContent = "所有读写与执行工具正常放行。可随时暂停写入与执行（不断开 MCP 连接，只读工具仍可用）。";
       btn.className = "btn xs danger";
@@ -4066,7 +4087,7 @@
             '<td class="audit-td-time" title="' + esc(tFmt.full) + '">' + esc(tFmt.short) + '</td>' +
             '<td><span class="tag-quiet">' + esc(normalizeAuditCaller(e.caller)) + '</span></td>' +
             '<td class="audit-td-tool" title="' + esc(e.tool) + '"><code>' + esc(e.tool) + '</code></td>' +
-            '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
+            '<td>' + (e.ok ? '<span class="audit-status-plain">OK</span>' : '<span class="audit-status-err">ERR</span>') + '</td>' +
             '<td class="audit-td-num"' + rcStyle + '>' + esc(rcText) + '</td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
             '<td class="audit-td-args" title="' + esc(fullJson + (e.error ? ("\nERR: " + e.error) : "")) + '">' +
@@ -4168,7 +4189,7 @@
       const traceBadge = document.getElementById("auditTraceStateBadge");
       if (traceChk) traceChk.checked = traceEnabled;
       if (traceBadge) {
-        traceBadge.className = traceEnabled ? "news-badge ok" : "tag-quiet";
+        traceBadge.className = "tag-quiet";
         traceBadge.textContent = traceEnabled ? "已开启" : "已关闭";
       }
       const all = Array.isArray(auditModalData.trace?.entries) ? auditModalData.trace.entries : [];
@@ -4197,10 +4218,11 @@
           const rpcText = [e.rpcMethod, e.toolName].filter(Boolean).join(" -> ") || "-";
           const httpText = ((e.method || "") + " " + (e.path || "")).trim() || "-";
           traceCopyPayloads.push([tFmt.full, httpText, e.status ?? "-", (e.durationMs ?? "-") + "ms", rpcText, e.error || ""].filter(Boolean).join(" | "));
-          return '<tr class="audit-row" data-trace-row-idx="' + idx + '">' +
+          const isTraceErr = Boolean(e.error) || (typeof e.status === "number" && e.status >= 400) || !e.status;
+          return '<tr class="audit-row' + (isTraceErr ? ' is-error-row' : '') + '" data-trace-row-idx="' + idx + '">' +
             '<td class="audit-td-time" title="' + esc(tFmt.full) + '">' + esc(tFmt.short) + '</td>' +
             '<td class="audit-td-tool" title="' + esc(httpText) + '"><code>' + esc(httpText) + '</code></td>' +
-            '<td><span class="news-badge ' + (e.status && e.status < 400 ? "ok" : "bad") + '">' + esc(e.status ?? "-") + '</span></td>' +
+            '<td>' + (isTraceErr ? '<span class="audit-status-err">' + esc(e.status ?? "ERR") + '</span>' : '<span class="audit-status-plain">' + esc(e.status) + '</span>') + '</td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
             '<td class="audit-td-tool" title="' + esc(rpcText) + '"><code>' + esc(rpcText) + '</code></td>' +
             '<td class="audit-td-args" title="' + esc(e.error || "-") + '">' +

@@ -1,4 +1,4 @@
-// Pure state-machine helpers for the Queue composer (@/&// mention autocomplete + voice-to-text).
+// Pure state-machine helpers for the Queue composer (@ and / autocomplete + voice-to-text).
 // Single source of truth: exported directly for Node tests AND serialized into the Cooperation Panel client script.
 
 function createComposerStateHelpers() {
@@ -51,7 +51,7 @@ function createComposerStateHelpers() {
     const line = beforeCursor.slice(lineStart);
     for (let i = line.length - 1; i >= 0; i -= 1) {
       const ch = line[i];
-      if (ch !== "@" && ch !== "&" && ch !== "/") continue;
+      if (ch !== "@" && ch !== "/") continue;
       if (i > 0 && !/\s/.test(line[i - 1])) continue;
       return {
         trigger: ch,
@@ -233,16 +233,49 @@ function createComposerStateHelpers() {
     return { groups, orderedItems };
   }
 
+  function longestCommonSubstringInfo(a, b) {
+    const m = a.length;
+    const n = b.length;
+    if (!m || !n) return { length: 0, startA: 0, startB: 0 };
+    let prevRow = new Array(n + 1).fill(0);
+    let bestLen = 0;
+    let bestEndA = 0;
+    let bestEndB = 0;
+    for (let i = 1; i <= m; i += 1) {
+      const curRow = new Array(n + 1).fill(0);
+      for (let j = 1; j <= n; j += 1) {
+        if (a[i - 1] === b[j - 1]) {
+          const val = prevRow[j - 1] + 1;
+          curRow[j] = val;
+          if (val > bestLen) {
+            bestLen = val;
+            bestEndA = i;
+            bestEndB = j;
+          }
+        }
+      }
+      prevRow = curRow;
+    }
+    return { length: bestLen, startA: bestEndA - bestLen, startB: bestEndB - bestLen };
+  }
+
   function isLikelyVoiceSegmentReset(prevRaw, nextRaw) {
-    const prev = String(prevRaw || "").trim();
-    const next = String(nextRaw || "").trim();
+    const prev = normalizeForDedup(prevRaw);
+    const next = normalizeForDedup(nextRaw);
     if (prev.length < 4 || !next) return false;
     if (next.startsWith(prev) || prev.startsWith(next)) return false;
+    if (next.includes(prev) || prev.includes(next)) return false;
     let common = 0;
     const lim = Math.min(prev.length, next.length);
     while (common < lim && prev[common] === next[common]) common += 1;
+    // In-place ASR revision (e.g. "为什么是" -> "这是为什么") shares a major contiguous
+    // core near the start of `prev` and must replace rather than commit+duplicate.
+    const lcs = longestCommonSubstringInfo(prev, next);
+    if (lcs.length >= 2 && lcs.startA < 4 && lcs.length >= lim * 0.45) {
+      return false;
+    }
     if (next.length < prev.length * 0.55) return true;
-    if (next.length >= 2 && common < 2 && !prev.includes(next)) return true;
+    if (next.length >= 2 && common < 2) return true;
     return false;
   }
 
@@ -354,6 +387,28 @@ function createComposerStateHelpers() {
         anchor.frozen = true;
         anchor.activeText = "";
         return { frozen: true };
+      },
+
+      reanchorSession({ currentValue = "", selectionStart, selectionEnd } = {}) {
+        if (phase !== "listening" && phase !== "starting") {
+          return { reanchored: false, sessionId: activeSessionId };
+        }
+        const val = String(currentValue || "");
+        const start = typeof selectionStart === "number" ? Math.max(0, Math.min(val.length, selectionStart)) : val.length;
+        const end = typeof selectionEnd === "number" ? Math.max(start, Math.min(val.length, selectionEnd)) : start;
+        sessionSeq += 1;
+        activeSessionId = sessionSeq;
+        minAcceptedSessionId = sessionSeq;
+        phase = "listening";
+        anchor = {
+          prefix: val.slice(0, start),
+          suffix: val.slice(end),
+          committedText: "",
+          activeText: "",
+          frozen: false,
+          committedResultKeys: new Set(),
+        };
+        return { reanchored: true, sessionId: activeSessionId };
       },
 
       onPartial(text, { sessionId = null, resultIndex = null } = {}) {
@@ -509,6 +564,337 @@ function createComposerStateHelpers() {
     };
   }
 
+  // =========================================================================
+  // Single-instance main-composer queue-edit state machine
+  // =========================================================================
+
+  const NON_EDITABLE_QUEUE_STATUSES = new Set(["sent", "done", "in_progress", "dispatching"]);
+
+  function cloneComposerImage(im) {
+    if (!im || typeof im !== "object") return null;
+    return {
+      name: String(im.name || ""),
+      base64: im.base64 ? String(im.base64) : "",
+      dataUrl: im.dataUrl ? String(im.dataUrl) : "",
+      url: im.url ? String(im.url) : "",
+      existingIndex: Number.isInteger(im.existingIndex) ? im.existingIndex : null,
+      isExisting: Boolean(im.isExisting),
+    };
+  }
+
+  function cloneComposerFile(f) {
+    if (!f || typeof f !== "object") return null;
+    return {
+      name: String(f.name || ""),
+      size: Number(f.size || 0),
+      text: typeof f.text === "string" ? f.text : "",
+      url: f.url ? String(f.url) : "",
+      existingIndex: Number.isInteger(f.existingIndex) ? f.existingIndex : null,
+      isExisting: Boolean(f.isExisting),
+    };
+  }
+
+  function cloneComposerTarget(target) {
+    if (!target || typeof target !== "object") {
+      return { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
+    }
+    return {
+      mode: String(target.mode || "auto"),
+      session_key: String(target.session_key || ""),
+      session_title: String(target.session_title || ""),
+      gemini_conv_id: String(target.gemini_conv_id || ""),
+    };
+  }
+
+  function cloneComposerSnapshot(snap) {
+    const s = snap && typeof snap === "object" ? snap : {};
+    return {
+      text: String(s.text || ""),
+      images: Array.isArray(s.images) ? s.images.map(cloneComposerImage).filter(Boolean) : [],
+      files: Array.isArray(s.files) ? s.files.map(cloneComposerFile).filter(Boolean) : [],
+      target: cloneComposerTarget(s.target),
+      skipMcp: Boolean(s.skipMcp),
+      channel: s.channel === "web" ? "web" : "app",
+      timingMode: s.timingMode === "scheduled" ? "scheduled" : "now",
+    };
+  }
+
+  function isQueueTaskEditable(task) {
+    if (!task || typeof task !== "object" || !task.id) return false;
+    const st = String(task.status || "pending").toLowerCase();
+    if (NON_EDITABLE_QUEUE_STATUSES.has(st)) return false;
+    const schedSt = String(task.schedule_status || "").toLowerCase();
+    if (schedSt === "sending") return false;
+    return true;
+  }
+
+  function buildEditorSnapshotFromTask(task) {
+    const id = String(task.id);
+    const existingImages = Array.isArray(task.images) && task.images.length
+      ? task.images.map((im, idx) => ({
+          name: String(im?.name || ("图片 " + (idx + 1))),
+          base64: "",
+          dataUrl: "",
+          url: String(im?.url || ""),
+          existingIndex: Number.isInteger(im?.index) ? im.index : idx,
+          isExisting: true,
+        }))
+      : (task.has_image
+          ? [{
+              name: "附带图片",
+              base64: "",
+              dataUrl: "",
+              url: "/api/cooperation/queue/" + encodeURIComponent(id) + "/image",
+              existingIndex: 0,
+              isExisting: true,
+            }]
+          : []);
+    const existingFiles = (Array.isArray(task.attachments) ? task.attachments : [])
+      .filter((a) => a && !a.cleaned)
+      .map((a, idx) => {
+        const attIdx = Number.isInteger(a.index) ? a.index : idx;
+        return {
+          name: String(a.name || ("附件 " + (idx + 1))),
+          size: Number(a.size || 0),
+          text: "",
+          url: "/api/cooperation/queue/" + encodeURIComponent(id) + "/attachments/" + encodeURIComponent(String(attIdx)),
+          existingIndex: attIdx,
+          isExisting: true,
+        };
+      });
+    const sKey = String(task.session_key || "sess_default");
+    const sTitle = String(task.session_title || (sKey === "sess_default" ? "默认会话" : sKey));
+    const isNewTarget = sKey === "sess_new" || sKey.startsWith("sess_new_");
+    const target = isNewTarget
+      ? { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" }
+      : (sKey && sKey !== "sess_default"
+          ? { mode: "session", session_key: sKey, session_title: sTitle, gemini_conv_id: String(task.gemini_conv_id || "") }
+          : { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" });
+    return {
+      text: String(task.content || ""),
+      images: existingImages,
+      files: existingFiles,
+      target,
+      skipMcp: Boolean(task.skip_mcp),
+      channel: String(task.target_channel || "").toLowerCase() === "web" ? "web" : "app",
+      timingMode: "now",
+    };
+  }
+
+  function createQueueEditComposerState() {
+    return {
+      mode: "compose",
+      editingTaskId: null,
+      editingSessionKey: "",
+      draftSnapshot: null,
+      initialEditSnapshot: null,
+      speechEpoch: 0,
+    };
+  }
+
+  function attachmentSignature(list, kind) {
+    if (!Array.isArray(list)) return "";
+    return list.map((x) => {
+      if (kind === "image") {
+        return x.isExisting
+          ? ("E:" + x.existingIndex + ":" + x.name)
+          : ("N:" + x.name + ":" + (x.base64 ? x.base64.length : 0));
+      }
+      return x.isExisting
+        ? ("E:" + x.existingIndex + ":" + x.name + ":" + x.size)
+        : ("N:" + x.name + ":" + x.size + ":" + (x.text ? x.text.length : 0));
+    }).join("|");
+  }
+
+  function isQueueEditDirty(editState, currentComposer) {
+    if (!editState || editState.mode !== "edit_queue" || !editState.initialEditSnapshot) return false;
+    const init = editState.initialEditSnapshot;
+    const cur = cloneComposerSnapshot(currentComposer);
+    if (cur.text !== init.text) return true;
+    if (attachmentSignature(cur.images, "image") !== attachmentSignature(init.images, "image")) return true;
+    if (attachmentSignature(cur.files, "file") !== attachmentSignature(init.files, "file")) return true;
+    if (cur.skipMcp !== init.skipMcp) return true;
+    if (cur.channel !== init.channel) return true;
+    if (cur.target.mode !== init.target.mode || cur.target.session_key !== init.target.session_key) return true;
+    return false;
+  }
+
+  function enterQueueEditState(editState, { currentComposer, task } = {}) {
+    const prev = editState || createQueueEditComposerState();
+    if (!isQueueTaskEditable(task)) {
+      return {
+        ok: false,
+        reason: "TASK_NOT_EDITABLE",
+        nextState: prev,
+        editorState: null,
+        effects: {},
+      };
+    }
+    const taskId = String(task.id);
+    const prevTaskId = prev.mode === "edit_queue" && prev.editingTaskId && prev.editingTaskId !== taskId
+      ? prev.editingTaskId
+      : null;
+    // Preserve original compose draft when switching directly from editing item A to item B
+    const draftSnapshot = prev.mode === "compose"
+      ? cloneComposerSnapshot(currentComposer)
+      : (prev.draftSnapshot ? cloneComposerSnapshot(prev.draftSnapshot) : null);
+    const editorState = buildEditorSnapshotFromTask(task);
+    const nextState = {
+      mode: "edit_queue",
+      editingTaskId: taskId,
+      editingSessionKey: String(task.session_key || "sess_default"),
+      draftSnapshot,
+      initialEditSnapshot: cloneComposerSnapshot(editorState),
+      speechEpoch: (Number(prev.speechEpoch) || 0) + 1,
+    };
+    return {
+      ok: true,
+      nextState,
+      editorState: cloneComposerSnapshot(editorState),
+      effects: {
+        stopSpeech: true,
+        closePopups: true,
+        focusInput: true,
+        unlockPreviousTaskId: prevTaskId,
+      },
+    };
+  }
+
+  function commitQueueEditState(editState, currentComposer) {
+    const prev = editState || createQueueEditComposerState();
+    if (prev.mode !== "edit_queue" || !prev.editingTaskId) {
+      return { ok: false, reason: "NOT_EDITING", nextState: prev, payload: null, restoreComposer: null, effects: {} };
+    }
+    const cur = cloneComposerSnapshot(currentComposer);
+    const trimmedText = cur.text.trim();
+    if (!trimmedText && cur.images.length === 0 && cur.files.length === 0) {
+      return { ok: false, reason: "EMPTY_CONTENT", nextState: prev, payload: null, restoreComposer: null, effects: {} };
+    }
+    const keep_image_indices = cur.images
+      .filter((im) => im.isExisting && Number.isInteger(im.existingIndex))
+      .map((im) => im.existingIndex);
+    const addedImages = cur.images
+      .filter((im) => !im.isExisting && im.base64)
+      .map((im) => ({ base64: im.base64, name: im.name }));
+    const keep_attachment_indices = cur.files
+      .filter((f) => f.isExisting && Number.isInteger(f.existingIndex))
+      .map((f) => f.existingIndex);
+    const addedFiles = cur.files
+      .filter((f) => !f.isExisting)
+      .map((f) => ({ name: f.name, text: f.text }));
+    const restoreComposer = prev.draftSnapshot
+      ? cloneComposerSnapshot(prev.draftSnapshot)
+      : cloneComposerSnapshot({});
+    const nextState = {
+      mode: "compose",
+      editingTaskId: null,
+      editingSessionKey: "",
+      draftSnapshot: null,
+      initialEditSnapshot: null,
+      speechEpoch: (Number(prev.speechEpoch) || 0) + 1,
+    };
+    return {
+      ok: true,
+      payload: {
+        taskId: prev.editingTaskId,
+        content: trimmedText,
+        keep_image_indices,
+        images: addedImages,
+        keep_attachment_indices,
+        attachments: addedFiles,
+        target: cur.target,
+        skipMcp: cur.skipMcp,
+        channel: cur.channel,
+      },
+      nextState,
+      restoreComposer,
+      effects: {
+        stopSpeech: true,
+        closePopups: true,
+        scheduleDrain: true,
+      },
+    };
+  }
+
+  function cancelQueueEditState(editState, { hasOpenPopup = false } = {}) {
+    const prev = editState || createQueueEditComposerState();
+    if (prev.mode !== "edit_queue" || !prev.editingTaskId) {
+      return { exited: false, nextState: prev, restoreComposer: null, effects: {} };
+    }
+    if (hasOpenPopup) {
+      return { exited: false, nextState: prev, restoreComposer: null, effects: { closePopups: true } };
+    }
+    const unlockTaskId = prev.editingTaskId;
+    const restoreComposer = prev.draftSnapshot
+      ? cloneComposerSnapshot(prev.draftSnapshot)
+      : cloneComposerSnapshot({});
+    const nextState = {
+      mode: "compose",
+      editingTaskId: null,
+      editingSessionKey: "",
+      draftSnapshot: null,
+      initialEditSnapshot: null,
+      speechEpoch: (Number(prev.speechEpoch) || 0) + 1,
+    };
+    return {
+      exited: true,
+      nextState,
+      restoreComposer,
+      effects: {
+        stopSpeech: true,
+        closePopups: true,
+        unlockTaskId,
+        scheduleDrain: true,
+      },
+    };
+  }
+
+  function reconcileQueueEditState(editState, currentComposer, activeQueueItems) {
+    const prev = editState || createQueueEditComposerState();
+    if (prev.mode !== "edit_queue" || !prev.editingTaskId) {
+      return { changed: false, removed: false, keptEdits: false, nextState: prev, restoreComposer: null, effects: {} };
+    }
+    const list = Array.isArray(activeQueueItems) ? activeQueueItems : [];
+    const found = list.find((x) => x && String(x.id) === prev.editingTaskId);
+    if (found && isQueueTaskEditable(found)) {
+      return { changed: false, removed: false, keptEdits: false, nextState: prev, restoreComposer: null, effects: {} };
+    }
+    const dirty = isQueueEditDirty(prev, currentComposer);
+    const nextState = {
+      mode: "compose",
+      editingTaskId: null,
+      editingSessionKey: "",
+      draftSnapshot: null,
+      initialEditSnapshot: null,
+      speechEpoch: (Number(prev.speechEpoch) || 0) + 1,
+    };
+    const restoreComposer = dirty
+      ? null
+      : (prev.draftSnapshot ? cloneComposerSnapshot(prev.draftSnapshot) : cloneComposerSnapshot({}));
+    return {
+      changed: true,
+      removed: true,
+      keptEdits: dirty,
+      nextState,
+      restoreComposer,
+      effects: {
+        notifyRemoved: true,
+        stopSpeech: true,
+      },
+    };
+  }
+
+  function shouldBlockSessionDispatchForEdit(editState, sessionKey, sessionPendingItems) {
+    if (!editState || editState.mode !== "edit_queue" || !editState.editingTaskId) return false;
+    const list = Array.isArray(sessionPendingItems) ? sessionPendingItems : [];
+    if (!list.length) return false;
+    // Block session dispatch only when the HEAD pending item of this session is being edited
+    // so subsequent items in the same session never jump ahead, while other sessions (or items
+    // ahead of a non-head edited item) dispatch freely.
+    const head = list[0];
+    return Boolean(head && String(head.id) === String(editState.editingTaskId));
+  }
+
   return {
     isValidCustomMentionQuery,
     resolveComposerCmdState,
@@ -516,6 +902,14 @@ function createComposerStateHelpers() {
     isLikelyVoiceSegmentReset,
     dedupeVoiceOverlap,
     createVoiceComposerController,
+    createQueueEditComposerState,
+    isQueueTaskEditable,
+    isQueueEditDirty,
+    enterQueueEditState,
+    commitQueueEditState,
+    cancelQueueEditState,
+    reconcileQueueEditState,
+    shouldBlockSessionDispatchForEdit,
   };
 }
 
@@ -528,6 +922,14 @@ export const {
   isLikelyVoiceSegmentReset,
   dedupeVoiceOverlap,
   createVoiceComposerController,
+  createQueueEditComposerState,
+  isQueueTaskEditable,
+  isQueueEditDirty,
+  enterQueueEditState,
+  commitQueueEditState,
+  cancelQueueEditState,
+  reconcileQueueEditState,
+  shouldBlockSessionDispatchForEdit,
 } = helpers;
 
 export const COMPOSER_STATE_CLIENT_SCRIPT = `  const __gcComposerState = (${createComposerStateHelpers.toString()})();`;

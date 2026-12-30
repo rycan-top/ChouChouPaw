@@ -1223,7 +1223,7 @@ export async function confirmDiscoveredAccounts(
       } catch {}
     }
     try {
-      const snap = await fetchQuota(item.provider, item.account, fetchImpl);
+      const snap = await fetchQuota(item.provider, item.account, fetchImpl, undefined, { auto: true, force: false, reason: "discovery" });
       snapshots[`${item.provider.id}:${item.account.id}`] = snap;
     } catch {}
   }
@@ -1501,7 +1501,7 @@ export async function importDiscoveredKeyConfigs(
   const snapshots = {};
   for (const { provider, account } of imported) {
     try {
-      const snap = await fetchQuota(provider, account, fetchImpl);
+      const snap = await fetchQuota(provider, account, fetchImpl, undefined, { auto: true, force: false, reason: "discovery" });
       snapshots[`${provider.id}:${account.id}`] = snap;
     } catch {}
   }

@@ -142,7 +142,7 @@ try {
   assert.ok(html.includes("cooperation_queue_expanded_v1"), "collapse/expand state persists");
   assert.ok(html.includes("data-q-group-toggle"), "session groups are collapsible");
   // #7 attachment composer
-  assert.ok(html.includes("+ 附件"), "composer offers file attachments, not only images");
+  assert.ok(html.includes('id="btnAddQueueImages"') && (html.includes("添加附件（图片 / 文件）") || html.includes("+ 附件")), "composer offers file attachments, not only images");
   assert.ok(html.includes("appendQueueFileAttachment"));
   assert.ok(html.includes("暂不支持"), "unsupported types get a clear message");
   // #5 cross-session auto-dispatch decoupled from viewed session

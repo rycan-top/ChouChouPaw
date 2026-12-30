@@ -8,6 +8,7 @@ import { resolveGit, homeDir } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { getEffectiveBudgetTier } from "../control.js";
 import { spillOversizedOutput } from "../response_guard.js";
 import { findTaskMetaByWorktreePath, isRecordedWorktreePath } from "../worktree.js";
 
@@ -589,7 +590,13 @@ export async function getGitReviewSummary({
     if (logOut) parts.push(`\n--- recent commits ---\n${logOut}`);
   }
 
-  const effectiveDiffCap = Math.min(max_diff_chars ?? 8_000, 12_000);
+  const GIT_REVIEW_CAPS_BY_TIER = {
+    saver: { diffDef: 4_500, diffMax: 5_000, totalWithDiff: 6_000, totalNoDiff: 5_000 },
+    balanced: { diffDef: 7_000, diffMax: 8_000, totalWithDiff: 9_000, totalNoDiff: 7_000 },
+    full: { diffDef: 10_000, diffMax: 12_000, totalWithDiff: 14_000, totalNoDiff: 10_000 },
+  };
+  const tierCaps = GIT_REVIEW_CAPS_BY_TIER[getEffectiveBudgetTier()] || GIT_REVIEW_CAPS_BY_TIER.saver;
+  const effectiveDiffCap = Math.min(max_diff_chars ?? tierCaps.diffDef, tierCaps.diffMax);
   const cleanRef = String(commit_ref || "").trim();
   if (cleanRef) {
     if (cleanRef.startsWith("-") || /[\s;&|`]/.test(cleanRef)) {
@@ -622,11 +629,14 @@ export async function getGitReviewSummary({
   }
 
   const combined = parts.join("\n");
-  const totalCap = include_diff ? 12_000 : 8_000;
+  const totalCap = include_diff ? tierCaps.totalWithDiff : tierCaps.totalNoDiff;
   if (combined.length > totalCap) {
     const spillPath = spillOversizedOutput("git_review_summary", combined);
     const spillNote = spillPath ? ` Full summary saved: ${spillPath} (inspect via read_file).` : "";
-    return `${combined.slice(0, totalCap)}\n\n...[truncated ${combined.length - totalCap} chars; pass files=[...] to inspect specific files.${spillNote}]`;
+    const footerTemplate = `\n\n...[truncated ${combined.length} chars; pass files=[...] to inspect specific files.${spillNote}]`;
+    const bodyCap = Math.max(400, totalCap - footerTemplate.length - 4);
+    const omitted = Math.max(0, combined.length - bodyCap);
+    return `${combined.slice(0, bodyCap)}\n\n...[truncated ${omitted} chars; pass files=[...] to inspect specific files.${spillNote}]`;
   }
   return combined;
 }

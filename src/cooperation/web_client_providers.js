@@ -866,28 +866,35 @@ export const CLIENT_SCRIPT_PART = `
     if (/月|month/i.test(s)) return "本月";
     return s;
   }
-  function provRingColor(remPct, accent = "purple") {
-    if (remPct <= 10) return "var(--q-danger,#dc2626)";
-    if (remPct <= 30) return "var(--q-warn,#d97706)";
-    if (accent === "ok" || accent === "blue") return "var(--q-ok,#2563eb)";
-    if (accent === "green") return "var(--q-green,#16a34a)";
-    return "var(--q-purple,#7c3aed)";
+  // 5-color semantic scale by remaining percentage (红 / 橙 / 紫 / 蓝 / 绿)
+  function provRingColor(remPct, _accent = "purple") {
+    const pct = Number(remPct);
+    if (!Number.isFinite(pct)) return "var(--q-ok,#2563eb)";
+    if (pct <= 15) return "var(--q-danger,#dc2626)";
+    if (pct <= 35) return "var(--q-warn,#d97706)";
+    if (pct <= 60) return "var(--q-purple,#7c3aed)";
+    if (pct <= 85) return "var(--q-ok,#2563eb)";
+    return "var(--q-green,#16a34a)";
   }
   function provRenderRingSvg(pctVal, remPct, shortLabel, accent = "purple", fullLabel = "") {
     const safe = Math.max(0, Math.min(100, Number(pctVal) || 0));
+    const rem = Number.isFinite(Number(remPct)) ? Number(remPct) : safe;
     const r = 18;
     const c = 2 * Math.PI * r;
     const dash = ((safe / 100) * c).toFixed(1);
-    const col = provRingColor(remPct, accent);
+    const col = provRingColor(rem, accent);
     const disp = Math.round(safe) + "%";
-    const tip = String(fullLabel || shortLabel || "").trim();
-    return '<div class="prov-ring-item"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' +
+    const statusCls = rem <= 15 ? " is-danger" : (rem <= 35 ? " is-warn" : "");
+    const baseTip = String(fullLabel || shortLabel || "").trim();
+    const tip = baseTip ? (baseTip + " · 剩余 " + disp) : ("剩余 " + disp);
+    return '<div class="prov-ring-item' + statusCls + '"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' +
       '<svg class="prov-ring-svg" viewBox="0 0 44 44" aria-hidden="true">' +
         '<circle cx="22" cy="22" r="' + r + '" fill="none" class="prov-ring-track" stroke-width="4"/>' +
         '<circle cx="22" cy="22" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="4" stroke-linecap="round" stroke-dasharray="' + dash + ' ' + c.toFixed(1) + '" transform="rotate(-90 22 22)"/>' +
         '<text x="22" y="25.5" text-anchor="middle" class="prov-ring-txt">' + esc(disp) + '</text>' +
       '</svg>' +
       '<span class="prov-ring-lbl">' + esc(shortLabel) + '</span>' +
+      (rem <= 15 ? '<span class="prov-ring-urgent">快用完</span>' : '') +
     '</div>';
   }
   const PROV_CHANNEL_JARGON_RE = /^(?:官方直连|官方双周期|官方通道|官方|非官方通道|账号快照|历史快照|本机缓存|未识别方案|未识别|未知|unknown|auto|查不到|同步中|本地已登录|已同步|待同步|未登录|已关闭|未开启)$/i;
@@ -1083,7 +1090,14 @@ export const CLIENT_SCRIPT_PART = `
     const expanded = provIsCardExpanded(item.id);
     const wins = item.windows || [];
     const hist = provHistCache[item.id] || [];
-    const resetSummary = wins.map(w => provCountdownText(w.resetAt, w.resetLabel, "后重置", { syncedAt: w.syncedAt, maxWindowHours: w.maxWindowHours })).filter(Boolean).slice(0, 2).join(" · ");
+    const resetSummary = wins.map(w => provCountdownText(w.resetAt, w.resetLabel, "后重置", {
+      syncedAt: w.syncedAt,
+      maxWindowHours: w.maxWindowHours,
+      usedPercent: w.usedPercent,
+      remainingPercent: w.remainingPercent,
+      providerId: item.id,
+      windowLabel: w.label,
+    })).filter(Boolean).slice(0, 2).join(" · ");
     const wakeSt = item.wakePool && typeof window.__gcGetActiveWakeupState === "function"
       ? window.__gcGetActiveWakeupState(item.wakePool)
       : null;
@@ -1250,12 +1264,12 @@ export const CLIENT_SCRIPT_PART = `
     "minimax-intl": "minimax-color.svg",
     "minimax-plan": "minimax-color.svg",
     "minimax-plan-intl": "minimax-color.svg",
-    qwen: "alibabacloud-color.svg",
-    bailian: "alibabacloud-color.svg",
-    "bailian-plan": "alibabacloud-color.svg",
-    "bailian-token": "alibabacloud-color.svg",
-    "bailian-api": "alibabacloud-color.svg",
-    "bailian-intl": "alibabacloud-color.svg",
+    qwen: "bailian-color.svg",
+    bailian: "bailian-color.svg",
+    "bailian-plan": "bailian-color.svg",
+    "bailian-token": "bailian-color.svg",
+    "bailian-api": "bailian-color.svg",
+    "bailian-intl": "bailian-color.svg",
     openrouter: "openrouter.svg",
     xai: "xai.svg",
     grok: "xai.svg",
@@ -1408,20 +1422,69 @@ export const CLIENT_SCRIPT_PART = `
     const parsed = Date.parse(raw);
     return Number.isFinite(parsed) ? parsed : NaN;
   }
+  function provIsDateOnlyResetSpec(resetAt, resetLabel) {
+    const rawAt = String(resetAt || "").trim();
+    const rawLbl = String(resetLabel || "").trim();
+    const dateOnlyRe = /(\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+\\d{1,2}|\\b\\d{4}-\\d{1,2}-\\d{1,2}\\b|\\b\\d{1,2}-\\d{1,2}\\b)/i;
+    // Check resetLabel first: backend parseResetLabelToIso() synthesizes an ISO timestamp at local 00:00:00
+    // from date-only labels like "周限额重置时间：12月30日", so resetAt may contain "T16:00:00.000Z" even though
+    // the upstream source only provided date precision.
+    if (rawLbl) {
+      if (/\\d{1,2}:\\d{2}/.test(rawLbl)) return false;
+      if (dateOnlyRe.test(rawLbl)) return true;
+    }
+    if (/\\d{1,2}:\\d{2}/.test(rawAt) || /T\\d{2}:\\d{2}/i.test(rawAt)) return false;
+    if (/^\\d{4}-\\d{1,2}-\\d{1,2}$/.test(rawAt)) return true;
+    return dateOnlyRe.test(rawAt);
+  }
+  function provIsSameLocalDay(targetMs, nowMs = Date.now()) {
+    if (!Number.isFinite(targetMs)) return false;
+    const a = new Date(targetMs);
+    const b = new Date(nowMs);
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+  function provHasResetRebound(cacheKey, providerId, windowLabel, currentRemPct) {
+    const key = String(cacheKey || "").trim();
+    const pid = String(providerId || "").trim();
+    if ((!key && !pid) || !Number.isFinite(currentRemPct)) return false;
+    const hist = (key && provHistCache[key]) || (pid && provHistCache[pid]);
+    if (!Array.isArray(hist) || hist.length < 2) return false;
+    const prev = hist[hist.length - 2];
+    const prevWins = Array.isArray(prev?.windows) ? prev.windows : [];
+    const match = prevWins.find((w) => String(w?.label || "").trim() === String(windowLabel || "").trim()) || prevWins[0];
+    if (!match) return false;
+    const prevUsed = Number(match.usedPercent);
+    if (!Number.isFinite(prevUsed)) return false;
+    const prevRem = Math.max(0, Math.min(100, 100 - prevUsed));
+    return (currentRemPct - prevRem) >= 5;
+  }
   function provCountdownText(resetAt, resetLabel, suffix = "后重置", opts = {}) {
     const raw = String(resetLabel || "").trim();
     const isExpiry = String(suffix || "").includes("到期");
     const maxWindowHours = Number(opts?.maxWindowHours || 0);
-    const expiredText = isExpiry
-      ? "已到期"
-      : (maxWindowHours > 0 && maxWindowHours <= 12 ? "已过重置 · 待同步" : "已到重置");
+    const hasUsed = opts?.usedPercent !== undefined && opts?.usedPercent !== null && Number.isFinite(Number(opts.usedPercent));
+    const hasRem = opts?.remainingPercent !== undefined && opts?.remainingPercent !== null && Number.isFinite(Number(opts.remainingPercent));
+    const remPct = hasRem
+      ? Math.max(0, Math.min(100, Number(opts.remainingPercent)))
+      : (hasUsed ? Math.max(0, Math.min(100, 100 - Number(opts.usedPercent))) : null);
+    const isDateOnly = provIsDateOnlyResetSpec(resetAt, raw);
+    const expiredText = isExpiry ? "已到期" : (maxWindowHours > 0 && maxWindowHours <= 12 ? "已过重置 · 待同步" : "已到重置");
+    const resolveExpiredText = (targetMs) => {
+      if (isExpiry) return "已到期";
+      if (maxWindowHours > 0 && maxWindowHours <= 12) return "已过重置 · 待同步";
+      if (remPct !== null && remPct >= 99.9) return "已重置";
+      if (remPct !== null && provHasResetRebound(opts?.cacheKey, opts?.providerId, opts?.windowLabel, remPct)) return "已重置";
+      if (isDateOnly && provIsSameLocalDay(targetMs, Date.now())) return "今日重置";
+      if (remPct !== null && remPct < 99.9) return "未重置";
+      return expiredText;
+    };
     const formatTargetTs = (t) => {
       if (!Number.isFinite(t)) return "";
       const ms = t - Date.now();
-      if (ms <= 0) return expiredText;
+      if (ms <= 0) return resolveExpiredText(t);
       // Hard guard: a 5h rolling window can never legitimately display 20+ hours remaining (stale HH:MM rolled +24h)
       if (!isExpiry && maxWindowHours > 0 && ms > (maxWindowHours + 1) * 3600 * 1000) {
-        return expiredText;
+        return resolveExpiredText(t);
       }
       return provCountdown(new Date(t).toISOString(), suffix);
     };
@@ -1668,6 +1731,7 @@ export const CLIENT_SCRIPT_PART = `
 
   async function provLoad(attempt = 0) {
     const root = provRoot(); if (!root) return;
+    if (root.style.display === "none") root.style.display = "block";
     const hadWarmCache = attempt === 0 && provHydrateLocalCache();
     if (hadWarmCache) {
       provRender();
@@ -1675,7 +1739,7 @@ export const CLIENT_SCRIPT_PART = `
       root.innerHTML =
         '<details class="quota-section-fold" data-quota-fold="providers" open>' +
           '<summary class="quota-section-head">' +
-            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>其他模型额度</span></span>' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>模型额度总览</span></span>' +
             '<span class="card-meta">正在加载…</span>' +
           '</summary>' +
         '</details>';
@@ -2393,13 +2457,18 @@ export const CLIENT_SCRIPT_PART = `
             if (lastAt > 0 && (attemptStartedAt - lastAt) < (minGapMs - slackMs)) continue;
           }
           try {
-            // Background auto-poll stays strictly silentOnly=true (zero interruption);
-            // explicit manual Refresh All (force=true, !isAutoReq) refreshes running Muse.app directly via AX!
+            // Background timer polls stay strictly silentOnly=true (zero interruption while working).
+            // Explicit quota-tab wake (when stale >=15m) & manual Refresh All refresh running Muse.app via AX
+            // without launching it, and Swift immediately restores focus to the previous app.
             if ((tp.id === "muse" || tp.adapter === "muse_app") && window.webkit?.messageHandlers?.syncMuseAppQuota) {
+              const musePrevSnap = k ? provSnapCache[k] : null;
+              const museLastAt = k ? provGetLastPollTimestamp(k, ta, musePrevSnap) : 0;
+              const museWakeStale = reqReason === "wake" && (!museLastAt || (attemptStartedAt - museLastAt) >= 15 * 60 * 1000);
+              const allowOpenMuse = !isAutoReq || museWakeStale;
               const synced = await provSyncMuseApp({
                 accountId: ta.id,
-                silentOnly: isAutoReq,
-                onlyIfRunning: !isAutoReq,
+                silentOnly: !allowOpenMuse,
+                onlyIfRunning: true,
                 showFeedback: false,
                 deferRender: true,
               });
@@ -3253,7 +3322,13 @@ export const CLIENT_SCRIPT_PART = `
           const acc = idx === 0 ? "ok" : (idx === 1 ? "purple" : "green");
           return provRenderRingSvg(rem, rem, provShortWinLabel(w.label), acc, w.label);
         }).join("") + '</div>';
-        const rs = Array.from(new Set(wins.map(w => provCountdownText(w.resetAt, w.resetLabel)).filter(Boolean))).slice(0, 2).join(" · ");
+        const rs = Array.from(new Set(wins.map(w => provCountdownText(w.resetAt, w.resetLabel, "后重置", {
+          usedPercent: w.usedPercent,
+          remainingPercent: w.remainingPercent,
+          cacheKey: key,
+          providerId: pid,
+          windowLabel: w.label,
+        })).filter(Boolean))).slice(0, 2).join(" · ");
         if (rs) subText = rs;
         if (freeTierObj) {
           subText = (subText ? (subText + " · ") : "") + "免费额度 剩 " + provFormatTokensCompact(freeTierObj.totalRemainingTokens) + " (" + freeTierObj.activeModels + "模型)";
@@ -3530,7 +3605,13 @@ export const CLIENT_SCRIPT_PART = `
               const col = provRingColor(rem, wIdx === 0 ? "ok" : (wIdx === 1 ? "purple" : "green"));
               const pace = provComputePace(w);
               const tickPos = pace ? pace.idealRemPct : (typeof w.elapsedPct === "number" ? Math.max(0, Math.min(100, 100 - w.elapsedPct)) : null);
-              const cd = provCountdownText(w.resetAt, w.resetLabel);
+              const cd = provCountdownText(w.resetAt, w.resetLabel, "后重置", {
+                usedPercent: w.usedPercent,
+                remainingPercent: w.remainingPercent,
+                cacheKey: key,
+                providerId: p.id,
+                windowLabel: w.label,
+              });
               const resetParts = cd ? [cd] : [];
               const paceVal = pace ? pace.paceDelta : (typeof w.pacePct === "number" ? w.pacePct : null);
               const paceHtml = paceVal !== null
@@ -3737,7 +3818,13 @@ export const CLIENT_SCRIPT_PART = `
             : Math.max(0, Math.round((100 - used) * 10) / 10);
           const col = provRingColor(rem, idx === 0 ? "ok" : (idx === 1 ? "purple" : "green"));
           const lbl = isWbRow ? (isPlan ? "套餐" : "奖励") : w.label;
-          const cd = provCountdownText(w.resetAt || w.expiresAt, w.resetLabel, (isWbRow && !isPlan) ? "后到期" : "后重置");
+          const cd = provCountdownText(w.resetAt || w.expiresAt, w.resetLabel, (isWbRow && !isPlan) ? "后到期" : "后重置", {
+            usedPercent: w.usedPercent,
+            remainingPercent: w.remainingPercent,
+            cacheKey: acct ? provCacheKey(p, acct) : "",
+            providerId: p.id,
+            windowLabel: w.label,
+          });
           return '<span class="prov-tbl-chip">' + esc(lbl) + ' <b style="color:' + col + ';">剩余 ' + rem + '%</b>' + (cd ? (' <span class="card-meta">(' + esc(cd) + ')</span>') : '') + '</span>';
         }).join("") + '</div>';
       } else if (rowFreeTier) {
@@ -5742,6 +5829,7 @@ export const CLIENT_SCRIPT_PART = `
   function provRender() {
     if (provDrawerClosing) return;
     const root = provRoot(); if (!root || !provCfg) return;
+    if (root.style.display === "none") root.style.display = "block";
     const extProviders = provExternalProviders();
     const enabled = extProviders.filter(p => p.enabled);
     const detectedList = Array.isArray(provCfg.detected) ? provCfg.detected : [];
@@ -5754,14 +5842,12 @@ export const CLIENT_SCRIPT_PART = `
     const builtinCards = provBuildBuiltinCards();
     const groupedItems = provGroupEnabledForView(builtinCards, enabled);
     const totalModels = groupedItems.length;
-    const foldSummaryMeta = totalModels ? (totalModels + " 张额度卡") : "未添加模型 · 点「管理模型」选择";
     const foldOpenAttr = provGetFoldOpen() ? " open" : "";
 
     let html =
       '<details class="quota-section-fold" data-quota-fold="providers"' + foldOpenAttr + '>' +
         '<summary class="quota-section-head">' +
           '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>模型额度总览</span></span>' +
-          (foldSummaryMeta ? '<span class="card-meta">' + esc(foldSummaryMeta) + '</span>' : '') +
         '</summary>' +
         '<div class="quota-section-fold-body">';
 

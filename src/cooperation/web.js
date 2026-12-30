@@ -213,6 +213,9 @@ let hotUpdatePollInFlight = false;
 let lastBroadcastUpdateSig = "";
 let bgUpdateWarmInFlight = false;
 let lastBgUpdateWarmAt = 0;
+const UPDATES_CHECK_CACHE_TTL_MS = 10 * 60 * 1000;
+const UPDATES_CHECK_OFFLINE_TTL_MS = 2 * 60 * 1000;
+let updatesCheckCache = null;
 
 setNativeNotificationHandler(({ title, body, sound } = {}) => {
   if (!nativeSseClients.size) return { ok: false, reason: "no_native_client" };
@@ -900,7 +903,19 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
   if (pathname === "/api/cooperation/updates/check" && req.method === "GET") {
     try {
+      const forceCheck = url?.searchParams?.get("force") === "1";
+      const now = Date.now();
+      if (!forceCheck && updatesCheckCache && updatesCheckCache.result) {
+        const ttl = updatesCheckCache.result.status === "offline"
+          ? UPDATES_CHECK_OFFLINE_TTL_MS
+          : UPDATES_CHECK_CACHE_TTL_MS;
+        if (now - updatesCheckCache.at < ttl) {
+          sendJson(res, 200, { ...updatesCheckCache.result, cached: true });
+          return true;
+        }
+      }
       const result = await checkForUpdates();
+      updatesCheckCache = { at: Date.now(), result };
       sendJson(res, 200, result);
     } catch (err) {
       sendJson(res, 500, {
@@ -1482,15 +1497,6 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         const targetMs = Date.parse(rawScheduledAt);
         if (!Number.isFinite(targetMs)) {
           sendJson(res, 400, { ok: false, error: "定时发送时间格式无效" });
-          return true;
-        }
-        if (schedStatus.today_count >= schedStatus.daily_limit && body.confirm_over_limit !== true) {
-          sendJson(res, 409, {
-            ok: false,
-            code: "DAILY_LIMIT_EXCEEDED",
-            error: `今日定时发送已达上限（${schedStatus.today_count}/${schedStatus.daily_limit}），确认后才可继续添加`,
-            schedule: schedStatus,
-          });
           return true;
         }
         body.scheduled_at = new Date(targetMs).toISOString();

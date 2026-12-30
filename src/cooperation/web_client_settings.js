@@ -360,11 +360,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     applyForwardChannelUi(settings);
     const chkSched = document.getElementById("chkScheduledSendEnabled");
     if (chkSched) chkSched.checked = settings.scheduled_send_enabled === true;
-    const inpSchedLim = document.getElementById("inpScheduledDailyLimit");
-    if (inpSchedLim && document.activeElement !== inpSchedLim) {
-      const lim = Number(settings.scheduled_daily_limit);
-      inpSchedLim.value = String(Number.isFinite(lim) && lim >= 1 && lim <= 100 ? lim : 10);
-    }
     const schedDesc = document.getElementById("settingsScheduledDesc");
     if (schedDesc) {
       schedDesc.textContent = settings.scheduled_send_enabled === true
@@ -523,22 +518,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     } catch (err) {
       e.target.checked = true;
       toast("关闭定时发送失败：" + (err?.message || err));
-    }
-  });
-  document.getElementById("inpScheduledDailyLimit")?.addEventListener("change", async (e) => {
-    const raw = Math.round(Number(e.currentTarget.value || 10));
-    const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(100, raw)) : 10;
-    e.currentTarget.value = String(clamped);
-    try {
-      const res = await api("/api/cooperation/settings", {
-        method: "POST",
-        body: JSON.stringify({ scheduled_daily_limit: clamped }),
-      });
-      applyQueueAutomationSettingsUi(res?.settings);
-      window.__refreshScheduleStatusSummary?.();
-      toast("✓ 每日定时发送上限已设为 " + clamped + " 条");
-    } catch (err) {
-      toast("保存每日定时上限失败：" + (err?.message || err));
     }
   });
 
@@ -2031,7 +2010,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (!silent) setUpdateButtonsBusy(true, "检查中…");
     try {
       const [appSettled, hotSettled] = await Promise.allSettled([
-        api("/api/cooperation/updates/check"),
+        api(silent ? "/api/cooperation/updates/check" : "/api/cooperation/updates/check?force=1"),
         api("/api/cooperation/updates/hot"),
       ]);
       const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
@@ -3560,7 +3539,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '<details class="quota-section-fold" data-quota-fold="gemapp"' + gemAppOpenAttr + '>' +
           '<summary class="quota-section-head">' +
             '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Gemini App 官方双周期用量</span></span>' +
-            '<span class="card-meta">' + esc(scText) + (syncedAtStr ? (' · ' + esc(syncedAtStr)) : '') + '</span>' +
           '</summary>' +
           '<div class="quota-section-fold-body">' +
             '<div class="quota-card quota-gem-card">' +
@@ -3840,7 +3818,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '<details class="quota-section-fold" data-quota-fold="deepseek"' + dsOpenAttr + '>' +
           '<summary class="quota-section-head">' +
             '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>DeepSeek 额度与余额</span></span>' +
-            '<span class="card-meta">' + esc(dsSummaryBal) + '</span>' +
           '</summary>' +
           '<div class="quota-section-fold-body">' +
             '<div class="quota-card">' +
@@ -3905,78 +3882,98 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '</svg>' +
       '</span>';
     };
-    const commonCardsHtml = balanceCards.map((item) => {
+    const renderEntCard = (item) => {
       const hasPct = item.pct !== null && item.pct !== undefined && Number.isFinite(Number(item.pct));
       const isRefOnly = item.data_mode === "reference";
       const isAiStudio = item.card_kind === "ai_studio";
-      const badgeHref = isAiStudio ? (item.usage_url || item.url || "") : (item.url || "");
-      const billingHref = isAiStudio && item.url && item.url !== badgeHref ? item.url : "";
-      const badgeContent = fmtInkBadge(item.badge || "");
-      const mainPillHtml = badgeHref
-        ? '<a class="prov-plan-pill ent-badge-link" href="' + esc(badgeHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + esc(isAiStudio ? "前往 AI Studio 用量页" : "前往官网查看") + '">' + badgeContent + '<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
-        : '<span class="prov-plan-pill">' + badgeContent + '</span>';
-      const billingPillHtml = billingHref
-        ? '<a class="prov-plan-pill ent-badge-link is-sub" href="' + esc(billingHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="前往 AI Studio 账单页查看赠金余量">账单<span class="ent-badge-arrow" aria-hidden="true">↗</span></a>'
-        : '';
-      const topRightPillHtml = billingPillHtml
-        ? '<span class="ent-badge-group">' + mainPillHtml + billingPillHtml + '</span>'
-        : mainPillHtml;
+      const isStorage = item.key === "google_one_storage";
+      let actionsHtml = "";
+      let statusInlineHtml = "";
+      if (isAiStudio) {
+        const billingHref = item.url || "https://aistudio.google.com/billing";
+        const usageHref = item.usage_url || "https://aistudio.google.com/usage";
+        const rawBadge = String(item.badge || "");
+        if (rawBadge && !rawBadge.includes("套餐参考")) {
+          statusInlineHtml = '<span class="ent-grouped-status">' + fmtInkBadge(rawBadge) + '</span>';
+        }
+        actionsHtml =
+          statusInlineHtml +
+          '<a class="ent-grouped-link" href="' + esc(billingHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="前往 AI Studio 账单页查看赠金剩余">账单 ↗</a>' +
+          '<a class="ent-grouped-link" href="' + esc(usageHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="前往 AI Studio 用量页">用量 ↗</a>';
+      } else {
+        const linkHref = item.url || "";
+        const refActionLabel = isStorage ? "查看已用" : "查看剩余";
+        const refActionTip = isStorage ? "前往官网查看已用空间" : "前往官网查看剩余额度";
+        const linkText = isRefOnly ? esc(refActionLabel) : fmtInkBadge(item.badge || refActionLabel);
+        actionsHtml = linkHref
+          ? '<a class="ent-grouped-link" href="' + esc(linkHref) + '" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="' + esc(refActionTip) + '">' + linkText + ' ↗</a>'
+          : '<span class="ent-grouped-status">' + linkText + '</span>';
+      }
       let rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\\s*/, "");
       if (isAiStudio && String(item.badge || "").includes("Key 已连通")) {
         rawPrimary = rawPrimary.replace(/\\s*·\\s*Key 已连通/, "");
       }
-      const cardTip = isAiStudio
-        ? ((item.detail ? (item.detail + " · ") : "") + "点击卡片可配置 Key 或进行 0-Token 探测")
-        : (item.detail || "");
+      const acctChipHtml = (item.is_cross_account && item.account_hint)
+        ? '<span class="ent-acct-chip" title="' + esc("跨账号权益：" + item.account_hint + "（点官网前请确认已切换到该账号）") + '">账号 ' + esc(item.account_hint) + '</span>'
+        : '';
+      const resetNote = String(item.reset || item.detail || "").trim();
+      const rowTip = [
+        resetNote,
+        isAiStudio ? "点击行可配置 Key 或进行 0-Token 探测" : "",
+      ].filter(Boolean).join(" · ");
       return (
-        '<div class="ent-card-v2' + (isRefOnly ? ' is-reference' : '') + (isAiStudio ? ' is-clickable' : '') + '"' + (isAiStudio ? ' data-ai-studio-config="1" role="button" tabindex="0"' : '') + (cardTip ? (' title="' + esc(cardTip) + '"') : '') + '>' +
-          '<div class="ent-card-head">' +
+        '<div class="ent-grouped-row' + (isRefOnly ? ' is-reference' : '') + (isAiStudio ? ' is-clickable' : '') + '"' + (isAiStudio ? ' data-ai-studio-config="1" role="button" tabindex="0"' : '') + (rowTip ? (' title="' + esc(rowTip) + '"') : '') + '>' +
+          '<div class="ent-grouped-name-col">' +
             entIconHtml(item) +
-            '<span class="ent-card-title">' + esc(item.title) + '</span>' +
-            '<span class="prov-head-spacer"></span>' +
-            topRightPillHtml +
+            '<div class="ent-grouped-name-wrap">' +
+              '<span class="ent-grouped-title">' + esc(item.title) + '</span>' +
+              acctChipHtml +
+            '</div>' +
           '</div>' +
-          '<div class="ent-card-hero">' + esc(rawPrimary) + '</div>' +
-          (hasPct ? ('<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + Math.max(0, Math.min(100, Number(item.pct))) + '%;background:var(--q-ok,#2563eb);"></div></div>') : '') +
-          '<div class="ent-card-foot">' +
-            '<span class="ent-card-reset">' + esc(item.reset || item.detail || "") + '</span>' +
+          '<div class="ent-grouped-val-col">' +
+            '<span class="ent-grouped-val">' + esc(rawPrimary) + '</span>' +
+            (hasPct ? ('<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + Math.max(0, Math.min(100, Number(item.pct))) + '%;background:var(--q-ok,#2563eb);"></div></div>') : '') +
           '</div>' +
+          '<div class="ent-grouped-actions-col">' + actionsHtml + '</div>' +
         '</div>'
       );
-    }).join("");
+    };
+
+    const proBalanceCards = balanceCards.filter((x) => (x.group || "ai_pro") !== "ecosystem_dev");
+    const ecoDevCards = balanceCards.filter((x) => x.group === "ecosystem_dev");
+    const proCardsHtml = proBalanceCards.map(renderEntCard).join("");
+    const ecoDevCardsHtml = ecoDevCards.map(renderEntCard).join("");
 
     let otherBenefitsHtml = "";
     if (otherBenefits.length) {
       otherBenefitsHtml =
-        '<div class="quota-benefits-compact">' +
-          '<div class="quota-benefits-compact-head">' +
-            '<span class="card-meta" style="font-weight:500;color:var(--text);">其他套餐福利（官网不展示精确余量）</span>' +
-            '<a class="btn xs" href="' + esc(benefitsMoreUrl) + '" target="_blank" rel="noopener" style="text-decoration:none;">更多… ↗</a>' +
-          '</div>' +
-          '<div class="quota-benefits-chip-list">' +
-            otherBenefits.map((b) =>
-              '<a class="quota-benefit-chip" href="' + esc(b.url || benefitsMoreUrl) + '" target="_blank" rel="noopener" title="' + esc(b.detail || b.title) + '">' +
-                '<span class="quota-benefit-chip-name">' + esc(b.title) + '</span>' +
-                '<span class="quota-benefit-chip-val">' + esc(b.primary || "") + '</span>' +
-              '</a>'
-            ).join("") +
-          '</div>' +
+        '<div class="ent-grouped-other-text">' +
+          '<span class="ent-grouped-other-label">其他福利：</span>' +
+          otherBenefits.map((b) =>
+            '<a class="ent-grouped-other-item" href="' + esc(b.url || benefitsMoreUrl) + '" target="_blank" rel="noopener" title="' + esc(b.detail || b.title) + '">' +
+              esc(b.title + (b.primary ? (" " + b.primary) : "")) +
+            '</a>'
+          ).join(" · ") +
+          '<a class="ent-grouped-other-more" href="' + esc(benefitsMoreUrl) + '" target="_blank" rel="noopener" title="前往 Google One 官网查看全部套餐福利">官网全部福利 ↗</a>' +
         '</div>';
     }
 
     const commonOpenAttr = commonFoldOpenState ? " open" : "";
-    const commonSummaryMeta = balanceCards.length + ' 项可查余额' + (realBackedCount > 0 ? ('（已接 ' + realBackedCount + ' 项）') : '') + ' · ' + otherBenefits.length + ' 项其他福利';
-    const cleanSectionTier = acct.tier && acct.tier !== "未识别方案" ? String(acct.tier).trim() : "";
-    const tierSuffixTitle = cleanSectionTier ? ('（当前：' + esc(cleanSectionTier) + '）') : '';
     const commonSectionHtml =
       '<details class="quota-section-fold" data-quota-fold="common"' + commonOpenAttr + '>' +
         '<summary class="quota-section-head">' +
-          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google 生态余额与福利' + tierSuffixTitle + '</span></span>' +
-          '<span class="card-meta">' + esc(commonSummaryMeta) + '</span>' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google 权益</span></span>' +
         '</summary>' +
         '<div class="quota-section-fold-body">' +
-          '<div class="quota-ent-grid">' + commonCardsHtml + '</div>' +
-          otherBenefitsHtml +
+          '<div class="ent-subgroup" data-ent-group="ai_pro">' +
+            '<div class="ent-grouped-list">' + proCardsHtml + '</div>' +
+            otherBenefitsHtml +
+          '</div>' +
+          (ecoDevCards.length
+            ? '<div class="ent-subgroup" data-ent-group="ecosystem_dev">' +
+                '<div class="ent-grouped-list">' + ecoDevCardsHtml + '</div>' +
+              '</div>'
+            : '') +
         '</div>' +
       '</details>';
 
@@ -3984,8 +3981,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const agySectionHtml =
       '<details class="quota-section-fold" data-quota-fold="agy"' + agyOpenAttr + '>' +
         '<summary class="quota-section-head">' +
-          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Antigravity IDE / CLI（' + (acct.is_live ? '实时双周期池' : '账号快照') + '）</span></span>' +
-          '<span class="card-meta">' + esc(agySectionMeta) + '</span>' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Antigravity IDE / CLI</span></span>' +
         '</summary>' +
         '<div class="quota-section-fold-body"><div class="quota-grid-2">' + agyCardsHtml + '</div></div>' +
       '</details>';
@@ -4122,9 +4118,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
             (typeof window.__gcProvForceRefresh === "function" ? window.__gcProvForceRefresh({ showFeedback: false }) : Promise.resolve()).catch(() => {}),
             (async () => {
               const targetAcctId = latestQuotaData?.gemini_app_account?.id || latestQuotaData?.account?.id || acct.id || "";
-              const chanAOnline = Boolean(latestQuotaData?.gemini_app?.silent_channel?.channel_a_online);
-              // Direct zero-hop native Channel B sync when inside menubar WebView and Channel A isn't connected
-              if (!chanAOnline && window.webkit?.messageHandlers?.syncGeminiAppQuota) {
+              // Priority 1: Direct zero-hop native Channel B sync whenever inside menubar WebView
+              if (window.webkit?.messageHandlers?.syncGeminiAppQuota) {
                 const nativeRes = await callNativeSyncGeminiAppQuota({ silentOnly: false });
                 if (nativeRes?.ok) {
                   const saved = await api("/api/cooperation/quota/gemini-app", {
@@ -4145,7 +4140,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                   return;
                 }
               }
-              // Priority A (Chrome Ext) -> SSE bridge to Channel B (when clicked from external browser)
+              // Priority 2: Server B -> A fallback (also used when clicked from external browser)
               const synced = await api("/api/cooperation/quota/gemini-app/sync", {
                 method: "POST",
                 body: JSON.stringify({

@@ -6,13 +6,48 @@ import { spillOversizedOutput } from "../response_guard.js";
 const MAX_PIPELINE_STEPS = 15;
 const DEFAULT_MAX_OUTPUT_CHARS = 2_500;
 const PIPELINE_BUDGET_BY_TIER = {
-  saver: { def: 6_000, hard: 10_000, perStep: 2_500 },
-  balanced: { def: 9_000, hard: 14_000, perStep: 3_500 },
-  full: { def: 14_000, hard: 20_000, perStep: 5_000 },
+  saver: { def: 6_000, hard: 6_000, perStep: 2_000, errorTotal: 2_200, errorPerStep: 600 },
+  balanced: { def: 9_000, hard: 10_000, perStep: 3_000, errorTotal: 3_500, errorPerStep: 900 },
+  full: { def: 14_000, hard: 18_000, perStep: 5_000, errorTotal: 6_000, errorPerStep: 1_500 },
 };
-const WAIT_COMPACT_THRESHOLD_CHARS = 4_000;
+const WAIT_COMPACT_THRESHOLD_CHARS = 3_000;
 const SUMMARY_OUTPUT_CHARS = 320;
-const SPILL_STEP_THRESHOLD_CHARS = 1_500;
+const SPILL_STEP_THRESHOLD_CHARS = 1_200;
+
+function summarizeFailureOutput(rawOut, toolName, maxChars = 600) {
+  const s = String(rawOut || "").trim();
+  if (s.length <= maxChars) return s;
+  const parsed = tryParseJson(s);
+  if (parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+    const v = parsed.value;
+    const picked = {};
+    for (const k of ["ok", "error", "error_kind", "status", "exit_code", "task_id", "job_id", "message", "summary", "full_log_path", "full_output_path"]) {
+      if (v[k] !== undefined && v[k] !== null && v[k] !== "") {
+        picked[k] = typeof v[k] === "string" && v[k].length > 260 ? `${v[k].slice(0, 259)}…` : v[k];
+      }
+    }
+    if (Object.keys(picked).length > 0) {
+      const compact = JSON.stringify(picked);
+      if (compact.length <= maxChars) return compact;
+      return `${compact.slice(0, maxChars - 1)}…`;
+    }
+  }
+  const lines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  const header = lines.filter((l) => /^(Exit code:|Atomic preflight failed|Error\b|Tool error:|CWD:)/i.test(l)).slice(0, 2);
+  const keyErrs = lines.filter((l) => /(?:Error|AssertionError|TypeError|SyntaxError|FAIL|failed|not found|mismatch|Edit #\d+|exit(?:=| code)|✗|✖|EACCES|ENOENT)/i.test(l) && !header.includes(l));
+  const picked = [];
+  for (const l of [...header, ...keyErrs.slice(-4)]) {
+    if (!picked.includes(l)) picked.push(l);
+  }
+  if (picked.length < 2) {
+    for (const l of lines.slice(-4)) {
+      if (!picked.includes(l)) picked.push(l);
+    }
+  }
+  const joined = picked.join("\n");
+  if (joined.length <= maxChars) return joined;
+  return `${joined.slice(0, maxChars - 1)}…`;
+}
 
 function extractConsumedStepRefs(steps) {
   const consumed = new Set();
@@ -329,7 +364,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
 
       const consumedRefs = parallel ? new Set() : extractConsumedStepRefs(steps);
       const resolveReturnMode = (step, toolName, ok, idx, stepId) => {
-        if (!ok) return "always";
+        if (!ok) return "error_summary";
         if (step.return_output) return step.return_output;
         if (COMPACT_SUCCESS_TOOLS.has(toolName)) return "summary";
         // Sequential intermediate read consumed by later {{steps...}} auto-summarizes to avoid echoing raw intermediate blobs
@@ -448,7 +483,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             ok: false,
             duration_ms: Date.now() - stepStart,
             rawOut: msg,
-            returnMode: "always",
+            returnMode: "error_summary",
             handoffRequired: false,
           };
         }
@@ -483,36 +518,67 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       }
 
       const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
-      const effectiveMaxTotal = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const baseMaxTotal = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const effectiveMaxTotal = failedSteps > 0 ? Math.min(baseMaxTotal, tierBudget.errorTotal) : baseMaxTotal;
       const effectivePerStep = Math.min(max_output_chars_per_step ?? tierBudget.perStep, tierBudget.perStep);
+      // Account for JSON envelope keys, metadata, and JSON escaping overhead inside total budget
+      const envelopeReserve = 240 + rawResults.length * 170;
+      const contentBudget = Math.max(400, Math.floor((effectiveMaxTotal - envelopeReserve) * 0.85));
+
+      // When the pipeline failed, compact preceding succeeded steps to concise summaries
+      // so failed turns never dump large prior read blobs into cloud history.
+      const effectiveModes = rawResults.map((r) => {
+        if (!r.ok) return "error_summary";
+        if (failedSteps > 0 && r.returnMode === "always") return "summary";
+        return r.returnMode;
+      });
+
       // Max-min water-filling char budget across steps that emit output
       const fullStepIndices = [];
       const fullStepLengths = [];
       for (let i = 0; i < rawResults.length; i += 1) {
         const r = rawResults[i];
-        if (r.returnMode === "on_error") continue;
-        const desiredLen = r.returnMode === "summary"
-          ? Math.min(r.rawOut.length, SUMMARY_OUTPUT_CHARS)
-          : r.rawOut.length;
+        const mode = effectiveModes[i];
+        if (mode === "on_error") continue;
+        const desiredLen =
+          mode === "error_summary"
+            ? Math.min(r.rawOut.length, tierBudget.errorPerStep)
+            : mode === "summary"
+              ? Math.min(r.rawOut.length, failedSteps > 0 ? 180 : SUMMARY_OUTPUT_CHARS)
+              : r.rawOut.length;
         fullStepIndices.push(i);
         fullStepLengths.push(desiredLen);
       }
-      const allocated = allocateWaterFillBudgets(fullStepLengths, effectiveMaxTotal, effectivePerStep);
+      const allocated = allocateWaterFillBudgets(fullStepLengths, contentBudget, effectivePerStep);
       const budgetByIdx = new Map();
       for (let k = 0; k < fullStepIndices.length; k += 1) {
         budgetByIdx.set(fullStepIndices[k], allocated[k]);
       }
 
       const results = rawResults.map((r, idx) => {
+        const mode = effectiveModes[idx];
         let output;
         let truncated = false;
         let omittedChars = 0;
         let fullOutputPath = null;
-        if (r.returnMode === "on_error") {
+        if (mode === "on_error") {
           output = `(ok; omitted ${r.rawOut.length} chars)`;
-        } else if (r.returnMode === "summary" && r.rawOut.length > SUMMARY_OUTPUT_CHARS) {
+        } else if (mode === "error_summary") {
+          const errCap = Math.min(tierBudget.errorPerStep, Math.max(200, budgetByIdx.get(idx) ?? tierBudget.errorPerStep));
+          if (r.rawOut.length > errCap) {
+            truncated = true;
+            const summary = summarizeFailureOutput(r.rawOut, r.tool, errCap);
+            omittedChars = Math.max(0, r.rawOut.length - summary.length);
+            fullOutputPath = spillOversizedOutput(`step_err_${r.tool}`, r.rawOut);
+            const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+            output = `${summary}\n... [error summarized; omitted ${omittedChars} chars${pathHint}]`;
+          } else {
+            output = r.rawOut;
+          }
+        } else if (mode === "summary" && r.rawOut.length > (failedSteps > 0 ? 180 : SUMMARY_OUTPUT_CHARS)) {
+          const sumCap = failedSteps > 0 ? 180 : SUMMARY_OUTPUT_CHARS;
           truncated = true;
-          const summary = summarizeStepConclusion(r.rawOut, SUMMARY_OUTPUT_CHARS);
+          const summary = summarizeStepConclusion(r.rawOut, sumCap);
           omittedChars = Math.max(0, r.rawOut.length - summary.length);
           if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
             fullOutputPath = spillOversizedOutput(`step_${r.tool}`, r.rawOut);
@@ -665,26 +731,44 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       }
 
       const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
-      const effectiveBatchBudget = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const failedCount = rawItems.filter((r) => !r.ok).length;
+      const baseBatchBudget = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const effectiveBatchBudget =
+        failedCount === rawItems.length
+          ? Math.min(baseBatchBudget, tierBudget.errorTotal)
+          : failedCount > 0
+            ? Math.min(baseBatchBudget, Math.round(tierBudget.hard * 0.75))
+            : baseBatchBudget;
+      const envelopeReserve = 240 + rawItems.length * 160;
+      const contentBudget = Math.max(400, Math.floor((effectiveBatchBudget - envelopeReserve) * 0.85));
       const budgets = allocateWaterFillBudgets(
-        rawItems.map((r) => r.rawOut.length),
-        effectiveBatchBudget,
+        rawItems.map((r) => (!r.ok ? Math.min(r.rawOut.length, tierBudget.errorPerStep) : r.rawOut.length)),
+        contentBudget,
         tierBudget.perStep,
       );
       let failed = 0;
       const results = rawItems.map((r, i) => {
         if (!r.ok) failed += 1;
-        const cap = Math.max(120, budgets[i] ?? tierBudget.perStep);
+        const cap = !r.ok
+          ? Math.min(tierBudget.errorPerStep, Math.max(180, budgets[i] ?? tierBudget.errorPerStep))
+          : Math.max(120, budgets[i] ?? tierBudget.perStep);
         const truncated = r.rawOut.length > cap;
         let fullOutputPath = null;
         let output = r.rawOut;
         if (truncated) {
-          const smart = smartTruncateStepOutput(r.rawOut, r.tool, cap);
-          if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
-            fullOutputPath = spillOversizedOutput(`batch_${r.tool}`, r.rawOut);
+          if (!r.ok) {
+            const summary = summarizeFailureOutput(r.rawOut, r.tool, cap);
+            fullOutputPath = spillOversizedOutput(`batch_err_${r.tool}`, r.rawOut);
+            const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+            output = `${summary}\n... [error summarized; omitted ${Math.max(0, r.rawOut.length - summary.length)} chars${pathHint}]`;
+          } else {
+            const smart = smartTruncateStepOutput(r.rawOut, r.tool, cap);
+            if (r.rawOut.length > SPILL_STEP_THRESHOLD_CHARS) {
+              fullOutputPath = spillOversizedOutput(`batch_${r.tool}`, r.rawOut);
+            }
+            const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
+            output = `${smart.kept}\n... [truncated ${smart.omitted} chars${smart.nextLineHint}${pathHint}]`;
           }
-          const pathHint = fullOutputPath ? `; full_output_path=${fullOutputPath}` : "";
-          output = `${smart.kept}\n... [truncated ${smart.omitted} chars${smart.nextLineHint}${pathHint}]`;
         }
         return {
           index: r.index,
@@ -811,22 +895,32 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       let compactPayload = {};
       if (lastJson) {
         const serialized = JSON.stringify(lastJson);
-        if (serialized.length <= WAIT_COMPACT_THRESHOLD_CHARS) {
+        const mustSummarizeFailure = isFailure && serialized.length > 900;
+        if (!mustSummarizeFailure && serialized.length <= WAIT_COMPACT_THRESHOLD_CHARS) {
           compactPayload = { json: lastJson };
         } else {
-          const fullOutputPath = lastJson.full_log_path || lastJson.full_output_path || spillOversizedOutput(`wait_${spec.kind}`, serialized);
-          const rawBody = String(lastJson.response || lastJson.output_tail || lastJson.result_markdown || lastJson.result || lastJson.error || "");
+          const fullOutputPath = lastJson.full_log_path || lastJson.full_output_path || lastJson.log_path || spillOversizedOutput(`wait_${spec.kind}`, serialized);
+          const rawBody = String(lastJson.response || lastJson.output_tail || lastJson.output || lastJson.result_markdown || lastJson.result || lastJson.error || "");
+          const tailLimit = isFailure ? 600 : 1_400;
           compactPayload = {
             truncated: true,
             ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
             summary: {
               ...(lastJson.exit_code !== undefined ? { exit_code: lastJson.exit_code } : {}),
-              ...(lastJson.error ? { error: String(lastJson.error).slice(0, 500) } : {}),
-              ...(rawBody ? { tail: rawBody.length > 1800 ? rawBody.slice(-1800) : rawBody } : { head: serialized.slice(0, 1200) }),
+              ...(lastJson.error ? { error: String(lastJson.error).slice(0, 300) } : {}),
+              ...(rawBody ? { tail: rawBody.length > tailLimit ? rawBody.slice(-tailLimit) : rawBody } : { head: serialized.slice(0, 600) }),
             },
             hint: fullOutputPath ? `Full task result saved to ${fullOutputPath}; inspect via read_file(start_line/end_line/filter).` : "Result summarized; call the underlying status tool with tighter range if needed.",
           };
         }
+      } else if (isFailure && lastText.length > 800) {
+        const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
+        const summary = summarizeFailureOutput(lastText, spec.tool, 600);
+        compactPayload = {
+          truncated: true,
+          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+          output: `${summary}\n... [error summarized${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
+        };
       } else if (lastText.length > DEFAULT_MAX_OUTPUT_CHARS) {
         const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
         compactPayload = {

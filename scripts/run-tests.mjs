@@ -24,6 +24,7 @@ try {
       ...process.env,
       GEMINI_COOPERATION_ENV_FILE: path.join(testSandbox, "env"),
       MAC_MCP_AUDIT_LOG: path.join(testSandbox, "audit.jsonl"),
+      MAC_MCP_BUDGET_STATE_PATH: path.join(testSandbox, "session-budget.json"),
       GC_DISABLE_HOST_KEYCHAIN: "1",
       MAC_MCP_DISABLE_NOTIFY: "1",
       GC_DISABLE_QUOTA_NOTIFY: "1",

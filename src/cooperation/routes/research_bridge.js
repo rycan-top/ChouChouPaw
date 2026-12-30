@@ -12,7 +12,7 @@ import {
   unregisterWebBridgeStream,
   waitForWebBridgeClaim,
 } from "../../research_bridge.js";
-import { consumeWebQuotaRefreshFlag } from "../quota.js";
+import { consumeWebQuotaRefreshFlag, isWebBridgeQuotaSyncEnabled } from "../quota.js";
 import { backfillWebQueueSessionTitle, organizeConversation } from "../db.js";
 import { isValidChromeExtensionOrigin, readJsonBody, resolveBridgeAllowOrigin, sendJson } from "./helpers.js";
 
@@ -126,9 +126,11 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
     if (prevBridge.online !== nextBridge.online || prevBridge.tab_url !== nextBridge.tab_url || prevBridge.busy !== nextBridge.busy) {
       ctx.broadcastSse?.("research_job", { bridge_changed: true, online: nextBridge.online, tab_url: nextBridge.tab_url, busy: nextBridge.busy });
     }
+    const webQuotaEnabled = isWebBridgeQuotaSyncEnabled();
     sendBridgeJson(req, res, 200, {
       ...result,
-      refresh_quota: consumeWebQuotaRefreshFlag(),
+      web_quota_enabled: webQuotaEnabled,
+      refresh_quota: webQuotaEnabled ? consumeWebQuotaRefreshFlag() : false,
     });
     return true;
   }

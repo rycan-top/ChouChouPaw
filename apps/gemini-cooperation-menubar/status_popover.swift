@@ -51,15 +51,15 @@ private enum PopoverPalette {
 
     static let canvas = adaptive(
         light: NSColor(srgbRed: 243/255, green: 244/255, blue: 246/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 28/255, green: 29/255, blue: 33/255, alpha: 1.0)
+        dark: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
     )
     static let card = adaptive(
         light: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
-        dark: NSColor(srgbRed: 37/255, green: 38/255, blue: 43/255, alpha: 1.0)
+        dark: NSColor(srgbRed: 18/255, green: 18/255, blue: 18/255, alpha: 1.0)
     )
     static let cardHover = adaptive(
         light: NSColor(srgbRed: 250/255, green: 250/255, blue: 253/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 43/255, green: 45/255, blue: 52/255, alpha: 1.0)
+        dark: NSColor(srgbRed: 28/255, green: 28/255, blue: 28/255, alpha: 1.0)
     )
     static let border = adaptive(
         light: NSColor(srgbRed: 227/255, green: 229/255, blue: 234/255, alpha: 1.0),
@@ -360,6 +360,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private let alertStack = NSStackView()
     private var alertCardView: SolidCardView?
     private let quotaStack = NSStackView()
+    private var quotaHeaderView: NSStackView?
+    private var quotaCardView: SolidCardView?
     private let machineStack = NSStackView()
     private var serverHeaderView: NSStackView?
     private var serverCardView: SolidCardView?
@@ -598,14 +600,16 @@ final class MenubarStatusPopoverViewController: NSViewController {
         rootStack.addArrangedSubview(aCard)
         aCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // Section 1: Quota
+        // Section 1: Quota (auto-hidden when no rows have synced data)
         let quotaHeaderParts = makeSectionHeader(title: "额度余量", actionTitle: "查看详情 ›", action: #selector(handleOpenQuotaTab))
         quotaTitleLabel = quotaHeaderParts.titleLabel
         quotaActionBtn = quotaHeaderParts.actionBtn
+        quotaHeaderView = quotaHeaderParts.stack
         rootStack.addArrangedSubview(quotaHeaderParts.stack)
         quotaHeaderParts.stack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         let quotaCard = makeCardWrapper(stack: quotaStack, onClick: nil)
+        quotaCardView = quotaCard
         rootStack.addArrangedSubview(quotaCard)
         quotaCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
@@ -1128,7 +1132,20 @@ final class MenubarStatusPopoverViewController: NSViewController {
         return nil
     }
 
-    private func formatResetCountdown(resetAt: String, resetLabel: String = "", isExpiry: Bool = false) -> String {
+    private func isDateOnlyResetSpec(resetAt: String, resetLabel: String) -> Bool {
+        let a = resetAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = resetLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let timeRx = #"\d{1,2}:\d{2}"#
+        let dateRx = #"(\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{4}-\d{1,2}-\d{1,2}|\b\d{1,2}-\d{1,2}\b)"#
+        if !b.isEmpty {
+            if b.range(of: timeRx, options: .regularExpression) != nil { return false }
+            if b.range(of: dateRx, options: .regularExpression) != nil { return true }
+        }
+        if a.range(of: timeRx, options: .regularExpression) != nil || a.contains("T") { return false }
+        return a.range(of: #"^\d{4}-\d{1,2}-\d{1,2}$"#, options: .regularExpression) != nil
+    }
+
+    private func formatResetCountdown(resetAt: String, resetLabel: String = "", isExpiry: Bool = false, remainingPercent: Double? = nil) -> String {
         let rawLbl = resetLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !rawLbl.isEmpty && (rawLbl.hasSuffix("后重置") || rawLbl.hasSuffix("后到期") || rawLbl.hasSuffix("后")) {
             return rawLbl
@@ -1139,7 +1156,15 @@ final class MenubarStatusPopoverViewController: NSViewController {
         }
         let diff = dt.timeIntervalSinceNow
         if diff <= 0 {
-            return isExpiry ? tr("已到期", "Expired") : tr("已到重置", "Resetting")
+            if isExpiry { return tr("已到期", "Expired") }
+            if let rem = remainingPercent {
+                if rem >= 99.9 { return tr("已重置", "Reset") }
+                if isDateOnlyResetSpec(resetAt: resetAt, resetLabel: rawLbl), Calendar.current.isDateInToday(dt) {
+                    return tr("今日重置", "Resets today")
+                }
+                return tr("未重置", "Not reset")
+            }
+            return tr("已到重置", "Resetting")
         }
         let totalMin = max(1, Int(diff / 60.0))
         let days = totalMin / 1440
@@ -1202,7 +1227,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 let isReward = pool == "reward" || (pool.isEmpty && (fullLbl.contains("奖励") || fullLbl.contains("赠送")))
                 let resetIso = (w["resetAt"] as? String ?? w["expiresAt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let rlRaw = (w["resetLabel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let cd = formatResetCountdown(resetAt: resetIso, resetLabel: rlRaw, isExpiry: isReward)
+                let cd = formatResetCountdown(resetAt: resetIso, resetLabel: rlRaw, isExpiry: isReward, remainingPercent: rem)
                 rings.append(PopoverRingItem(label: lbl, fullLabel: fullLbl, pct: rem, resetText: cd, accentIndex: idx))
                 if !cd.isEmpty {
                     resets.append(cd)
@@ -1343,19 +1368,18 @@ final class MenubarStatusPopoverViewController: NSViewController {
     }
 
     private func quotaColor(remainingPct: Double, index: Int) -> NSColor {
-        if remainingPct < 15 { return .systemRed }
-        if remainingPct < 40 { return .systemOrange }
-        switch index % 4 {
+        if remainingPct < 15 { return NSColor(srgbRed: 224/255, green: 108/255, blue: 101/255, alpha: 1.0) }
+        if remainingPct < 40 { return PopoverPalette.purple }
+        switch index % 3 {
         case 0: return PopoverPalette.blue
         case 1: return PopoverPalette.purple
-        case 2: return PopoverPalette.green
         default: return PopoverPalette.indigo
         }
     }
 
     private func usageColor(usedPct: Double, metricIndex: Int) -> NSColor {
-        if usedPct >= 85 { return .systemRed }
-        if usedPct >= 65 { return .systemOrange }
+        if usedPct >= 85 { return NSColor(srgbRed: 224/255, green: 108/255, blue: 101/255, alpha: 1.0) }
+        if usedPct >= 65 { return PopoverPalette.purple }
         switch metricIndex {
         case 0: return PopoverPalette.blue
         case 1: return PopoverPalette.purple
@@ -1846,10 +1870,24 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
     private func renderQuotas(rows: [PopoverQuotaRow], error: String?) {
         clearStack(quotaStack)
-        if rows.isEmpty {
-            let fallback = tr("暂无已同步的额度数据，点击进入「额度」页同步", "No synced quota data yet — click to open Quota tab")
-            let errText = (error == "本地服务暂未响应" && isEnglish) ? "Local server not responding" : error
-            let empty = NSTextField(labelWithString: errText ?? fallback)
+        // Hide unconfigured / unsynced placeholder rows ("等待同步" / "—")
+        let visibleRows = rows.filter { row in
+            let hasRings = !row.rings.isEmpty
+            let hasBalance = !(row.balanceText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasErr = !(row.errorText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasRings || hasBalance || hasErr
+        }
+        if visibleRows.isEmpty {
+            let hasServerErr = !(error ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !hasServerErr {
+                quotaHeaderView?.isHidden = true
+                quotaCardView?.isHidden = true
+                return
+            }
+            quotaHeaderView?.isHidden = false
+            quotaCardView?.isHidden = false
+            let errText = (error == "本地服务暂未响应" && isEnglish) ? "Local server not responding" : (error ?? "")
+            let empty = NSTextField(labelWithString: errText)
             empty.font = NSFont.systemFont(ofSize: 11.5)
             empty.textColor = PopoverPalette.tertiaryText
             empty.lineBreakMode = .byWordWrapping
@@ -1857,7 +1895,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
             empty.widthAnchor.constraint(equalTo: quotaStack.widthAnchor).isActive = true
             return
         }
-        for (idx, row) in rows.enumerated() {
+        quotaHeaderView?.isHidden = false
+        quotaCardView?.isHidden = false
+        for (idx, row) in visibleRows.enumerated() {
             if idx > 0 {
                 let sep = HairlineView()
                 sep.translatesAutoresizingMaskIntoConstraints = false
@@ -1873,16 +1913,13 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private func renderServers(remotes: [PopoverRemoteHostRow]) {
         clearStack(machineStack)
         guard !remotes.isEmpty else {
-            let empty = NSTextField(labelWithString: tr("暂未配置远程服务器", "No remote servers configured"))
-            empty.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-            empty.textColor = PopoverPalette.primaryText
-            let hint = NSTextField(labelWithString: tr("点击右上「服务器 ›」添加 SSH 服务器", "Click Servers › above to add an SSH host"))
-            hint.font = NSFont.systemFont(ofSize: 11)
-            hint.textColor = PopoverPalette.tertiaryText
-            machineStack.addArrangedSubview(empty)
-            machineStack.addArrangedSubview(hint)
+            // Hide entire Remote Servers section when no servers are configured
+            serverHeaderView?.isHidden = true
+            serverCardView?.isHidden = true
             return
         }
+        serverHeaderView?.isHidden = false
+        serverCardView?.isHidden = false
 
         for (idx, server) in remotes.prefix(4).enumerated() {
             if idx > 0 {
