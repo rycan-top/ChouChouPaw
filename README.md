@@ -1,4 +1,6 @@
-# ChouChouPaw（原 ChouChouPaw）
+# ChouChouPaw（原 Gemini Cooperation）
+
+> v1.7.0 起正式更名为 **ChouChouPaw**（以猫 chouchou 命名），GitHub 仓库同步更名为 `rycan-top/ChouChouPaw`，旧仓库地址会自动跳转；原有账号、额度与队列数据保留在本机继续使用。
 
 一个面向 macOS 的原生桌面应用（**`ChouChouPaw.app`**）与本地智能工作台——内置自包含 Node.js 引擎与 `WKWebView` 原生浮窗，**拖入 `/Applications` 双击即用**，所有数据保存在本机 `~/.chouchoupaw/data.db`（SQLite WAL）。
 
@@ -23,8 +25,9 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/ChouChouPaw/main/scripts/
 
 | 版本 | 体积 | 直接下载链接 | 说明 |
 | --- | ---: | --- | --- |
-| **轻量版（Lite）** | **12 MB** | [点击下载 ChouChouPaw-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
-| **独立版（Standalone）** | **40 MB** | [点击下载 ChouChouPaw-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **轻量版（Universal Lite）** | **约 13 MB** | [点击下载 ChouChouPaw-1.7.0-universal-lite.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.0-universal-lite.dmg) | Apple Silicon / Intel 通用；推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
+| **独立版（Apple Silicon）** | **约 39 MB** | [点击下载 ChouChouPaw-1.7.0-arm64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.0-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **独立版（Intel）** | **约 40 MB** | [点击下载 ChouChouPaw-1.7.0-x86_64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.0-x86_64-standalone.dmg) | Intel Mac 专用，内置 Node.js 22 运行时 |
 
 > *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/ChouChouPaw.app"` 即可直接双击启动（无需进入系统设置）。*
 
@@ -38,8 +41,11 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/ChouChouPaw/main/scripts/
   - **原生壳升级**：仅在 Swift 原生壳变更时通过 GitHub Releases `.dmg` / Sparkle 2 升级。
 - **双美学风格 & 四态主题**：顶栏一键切换「宋代美学 / 水墨风」，设置内自由切换浅色 / 深色与背景意境画卷（宋代月洞框景 / 墨韵双态山水画卷）。
 - **多平台额度监控 & 精细化用量告警（额度 Tab）**：
-  - 汇总展示 Antigravity（`5h + 7d` 双周期池）、Gemini App（Chrome 扩展无感同步 + 客户端后台读取）、DeepSeek API 实时余额；
-  - 支持**按模型多选**（默认全不选，未选模型不告警）、**时间窗口选择**（`5h 滚动池` / `Weekly 周池` / `5h + Weekly`）及**剩余比例阈值**触发原生桌面告警通知。
+  - 汇总展示 Antigravity（`5h + 7d` 双周期池）、Gemini App（Chrome 扩展无感同步 + 客户端后台读取）、DeepSeek / 硅基流动等 API 余额、阿里云百炼免费额度、Trae 国内版积分等，按厂商与产品线分账本展示；添加账号只需「登录 / API Key」两种方式，自动检测本机登录态；
+  - 支持**按模型多选**（默认全不选，未选模型不告警）、**时间窗口选择**（`5h 滚动池` / `Weekly 周池` / `5h + Weekly`）及按计量单位设置的告警（钱按余额绝对值，Token / 积分可选剩余百分比或绝对值）触发原生桌面告警通知。
+- **手机版（扫码打开，v1.7.0 新增）**：面板点手机连接图标，打开「允许移动设备远程连接」后手机扫码即可打开并添加到主屏幕，像 App 一样用，不用下载安装、不用注册账号；手机上可写队列消息并分发（可带图片，发到队列默认目标）、看各账号额度、看资讯热点，每台手机可单独停止授权，关掉开关立即全部断开。
+- **内嵌远程通道开关（v1.7.0 新增）**：不用再自己安装 Tailscale / ngrok / Cloudflare，设置里打开开关才下载远程组件（关着不下载任何东西），登录一次得到稳定的公网地址，重启不变；手机版与云端智能体都走这条通道。
+- **多智能体派单与 CLI 扫描发现**：自动扫描本机实际安装的 AI 命令行工具并逐个判断登录状态（判断不了标「登录状态未知」），队列任务可分发给桌面智能体执行，含定时单次发送与交接续接。
 - **全球 AI 热点与开源热榜（热点 Tab）**：聚合 40+ 一手信源（各大模型厂商官方动态、GitHub Releases / 飙升榜、Hugging Face 论文与模型首发、HN / Lobsters 等），按天分组倒排、未读追踪、软删除防复活、可选 Gemini Flash 中文一句话摘要。
 - **提示词库 & 会话归档（提示词 / 会话 Tab）**：支持 `{{变量}}` 模板、SQLite FTS5 全文搜索、文件夹树拖拽分类、一键导出 Markdown、跨设备 Git 快照（GitHub / Gitee）。
 - **协作队列 & Markdown 渲染（队列 / 预览 Tab）**：支持图文排队发送、KaTeX 公式、Mermaid 图表渲染与高清 PNG / PDF 导出（全部本地离线静态库，无外部 CDN 依赖）。
@@ -130,13 +136,13 @@ ARCHS=universal npm run build:dmg:lite
 
 ### 1. 开启 Mac MCP Server 扩展（默认关闭）
 
-默认情况下，`ChouChouPaw.app` 以纯净协作模式运行，顶部导航栏不显示 `MCP` 标签页。如需让 AI 读写本机工作区、执行终端或控制桌面：
+默认情况下，`ChouChouPaw.app` 以纯净协作模式运行，左侧边栏不显示 `MCP` 入口。如需让 AI 读写本机工作区、执行终端或控制桌面：
 
 1. 点击右上角 **设置（齿轮图标）**，打开 **「Mac MCP 扩展能力（可选） → 启用 Mac MCP Server 扩展」** 开关；
 2. 弹窗会展示两项关键使用须知及 **3 条可直接复制 / 填入队列发给 AI 的配置提示词**：
    - **本地使用限制**：在本地 Gemini 桌面端中，自定义 MCP 工具**仅在「任务（Task）」模式**下才会调用，普通「对话（Chat）」模式不会触发；
-   - **远程网络前置**：若需通过网页版 `gemini.google.com` 或外部网络访问本机 MCP，**必须先配置公网 HTTPS 域名 / 隧道**（ngrok 固定域名 / Cloudflare Tunnel / Tailscale Funnel），并以双端口 OAuth 模式运行（`:3847` 对外 MCP，`:3848` 本机协作面板物理隔离绝不暴露公网）。
-3. 确认开启后，顶部标签栏即显示 **`MCP`** 标签页，可一键启停公网隧道、审批 6 位本地 PIN 写操作及查看实时工具审计日志。
+   - **远程网络前置**：若需通过网页版 `gemini.google.com` 或外部网络访问本机 MCP，**必须先配置公网 HTTPS 域名 / 隧道**（推荐直接打开内置的远程通道开关，也可自备 ngrok 固定域名 / Cloudflare Tunnel / Tailscale Funnel），并以双端口 OAuth 模式运行（`:3847` 对外 MCP，`:3848` 本机协作面板物理隔离绝不暴露公网）。
+3. 确认开启后，左侧边栏即显示 **`MCP`** 入口，可一键启停公网隧道、审批 6 位本地 PIN 写操作及查看实时工具审计日志。
 
 ### 2. Gemini App 额度 A/B 双通道说明（优先级、扩展路径与 B 方案注意点）
 
