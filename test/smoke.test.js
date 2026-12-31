@@ -194,7 +194,7 @@ async function testStdio() {
       arguments: { prompt: "should be blocked without confirmation" },
     });
     assert.equal(deskBlocked.isError, true, "start_desktop_task must reject calls without user_confirmed=true");
-    assert.ok(deskBlocked.content[0].text.includes("confirmation_required"), deskBlocked.content[0].text);
+    assert.ok(/confirmation_required|User approval is required/.test(deskBlocked.content[0].text), deskBlocked.content[0].text);
 
     // Doctor tool should report Desktop CDP enabled by default
     const doctorRes = await client.callTool({ name: "mac_mcp_doctor", arguments: {} });

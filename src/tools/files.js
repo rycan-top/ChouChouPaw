@@ -2098,7 +2098,11 @@ export function registerFileTools(server) {
           try {
             const { stdout } = await execFileAsync(rgBin, rgArgs, { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
             hitLines = stdout.trim().split("\n").filter(Boolean);
-          } catch {}
+          } catch {
+            // rg missing/unusable (e.g. Windows without ripgrep on PATH): fall back to Node search
+            const raw = await nodeSearchFallback(ws, { content_query: query, max_results: 30 });
+            hitLines = raw.split("\n").filter((l) => l.includes(":"));
+          }
         } else {
           const raw = await nodeSearchFallback(ws, { content_query: query, max_results: 30 });
           hitLines = raw.split("\n").filter((l) => l.includes(":"));
