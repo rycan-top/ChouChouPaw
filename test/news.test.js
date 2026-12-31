@@ -4,9 +4,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  getDb,
+  getIntelItemById,
   listIntelFeed,
   listIntelItemsNeedingSummary,
   markIntelDayRead,
+  pruneOldIntelItems,
   updateFreebieVerification,
   updateIntelItemState,
   upsertIntelItems,
@@ -924,6 +927,184 @@ Adds /changelog command.
     assert.equal(view.ok, true);
     assert.ok(elapsed < 100, `non-force tab switch with populated DB must return immediately (<100ms), got ${elapsed}ms`);
     assert.ok(slowFetchStarted >= 0);
+  }
+
+  // Prune lifecycle tests: unread expiry (30d), exceptions (kept, active freebies), read (90d), deleted (180d), VACUUM throttling
+  {
+    const db = getDb();
+    const nowMs = Date.now();
+    const isoAgo = (days) => new Date(nowMs - days * 86400_000).toISOString();
+    const isoAhead = (days) => new Date(nowMs + days * 86400_000).toISOString();
+
+    const pruneFixtures = [
+      {
+        canonical_url: "https://example.com/prune/unread-old",
+        url: "https://example.com/prune/unread-old",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Unread old item (35d)",
+        day_key: toLocalDayKey(isoAgo(35)),
+        published_at: isoAgo(35),
+      },
+      {
+        canonical_url: "https://example.com/prune/unread-fresh",
+        url: "https://example.com/prune/unread-fresh",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Unread fresh item (10d)",
+        day_key: toLocalDayKey(isoAgo(10)),
+        published_at: isoAgo(10),
+      },
+      {
+        canonical_url: "https://example.com/prune/kept-old",
+        url: "https://example.com/prune/kept-old",
+        tab_group: "official",
+        source_label: "PruneTest",
+        title: "Kept old item (200d)",
+        day_key: toLocalDayKey(isoAgo(200)),
+        published_at: isoAgo(200),
+      },
+      {
+        canonical_url: "https://example.com/prune/freebie-active-old",
+        url: "https://example.com/prune/freebie-active-old",
+        tab_group: "freebies",
+        source_label: "PruneTest",
+        title: "Active unexpired freebie fetched 40d ago",
+        day_key: toLocalDayKey(isoAgo(40)),
+        published_at: isoAgo(40),
+        expires_at: isoAhead(15),
+      },
+      {
+        canonical_url: "https://example.com/prune/freebie-expired-old",
+        url: "https://example.com/prune/freebie-expired-old",
+        tab_group: "freebies",
+        source_label: "PruneTest",
+        title: "Expired freebie fetched 40d ago",
+        day_key: toLocalDayKey(isoAgo(40)),
+        published_at: isoAgo(40),
+        expires_at: isoAgo(5),
+      },
+      {
+        canonical_url: "https://example.com/prune/read-old",
+        url: "https://example.com/prune/read-old",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Read old item (95d)",
+        day_key: toLocalDayKey(isoAgo(95)),
+        published_at: isoAgo(95),
+      },
+      {
+        canonical_url: "https://example.com/prune/read-recent",
+        url: "https://example.com/prune/read-recent",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Read recent item (45d)",
+        day_key: toLocalDayKey(isoAgo(45)),
+        published_at: isoAgo(45),
+      },
+      {
+        canonical_url: "https://example.com/prune/deleted-old",
+        url: "https://example.com/prune/deleted-old",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Deleted old item (190d)",
+        day_key: toLocalDayKey(isoAgo(190)),
+        published_at: isoAgo(190),
+      },
+      {
+        canonical_url: "https://example.com/prune/deleted-recent",
+        url: "https://example.com/prune/deleted-recent",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Deleted recent item (60d)",
+        day_key: toLocalDayKey(isoAgo(60)),
+        published_at: isoAgo(60),
+      },
+    ];
+    upsertIntelItems(pruneFixtures);
+
+    const getIdByUrl = (u) => db.prepare("SELECT id FROM intel_items WHERE canonical_url = ?").get(u)?.id;
+    const ids = Object.fromEntries(pruneFixtures.map((f) => [f.canonical_url.split("/").pop(), getIdByUrl(f.canonical_url)]));
+
+    updateIntelItemState(ids["kept-old"], "kept");
+    updateIntelItemState(ids["read-old"], "read");
+    updateIntelItemState(ids["read-recent"], "read");
+    updateIntelItemState(ids["deleted-old"], "deleted");
+    updateIntelItemState(ids["deleted-recent"], "deleted");
+
+    // Backdate fetched_at and deleted_at to test exact retention windows
+    const setFetched = db.prepare("UPDATE intel_items SET fetched_at = ? WHERE id = ?");
+    const setDeleted = db.prepare("UPDATE intel_items SET fetched_at = ?, deleted_at = ? WHERE id = ?");
+    setFetched.run(isoAgo(35), ids["unread-old"]);
+    setFetched.run(isoAgo(10), ids["unread-fresh"]);
+    setFetched.run(isoAgo(200), ids["kept-old"]);
+    setFetched.run(isoAgo(40), ids["freebie-active-old"]);
+    setFetched.run(isoAgo(40), ids["freebie-expired-old"]);
+    setFetched.run(isoAgo(95), ids["read-old"]);
+    setFetched.run(isoAgo(45), ids["read-recent"]);
+    setDeleted.run(isoAgo(190), isoAgo(190), ids["deleted-old"]);
+    setDeleted.run(isoAgo(60), isoAgo(60), ids["deleted-recent"]);
+
+    const res1 = pruneOldIntelItems({ unreadDays: 30, readDays: 90, deletedDays: 180 });
+    assert.equal(res1.pruned_unread, 2, "must prune old unread item + expired old unread freebie");
+    assert.equal(res1.pruned_read, 1, "must prune read item older than 90d");
+    assert.equal(res1.pruned_deleted, 1, "must prune deleted item older than 180d");
+    assert.equal(res1.vacuumed, true, "first prune with deletions should run initial VACUUM");
+
+    assert.equal(getIntelItemById(ids["unread-old"]), null, "expired unread item must be deleted");
+    assert.equal(getIntelItemById(ids["freebie-expired-old"]), null, "expired unread freebie must be deleted");
+    assert.ok(getIntelItemById(ids["unread-fresh"]), "fresh unread item (<30d) must be kept");
+    assert.ok(getIntelItemById(ids["kept-old"]), "kept item must NEVER be pruned");
+    assert.ok(getIntelItemById(ids["freebie-active-old"]), "unexpired freebie must NEVER be pruned by unread expiry");
+    assert.equal(getIntelItemById(ids["read-old"]), null, "read item (>90d) must be deleted");
+    assert.ok(getIntelItemById(ids["read-recent"]), "read item (<90d) must be kept");
+    assert.equal(getIntelItemById(ids["deleted-old"]), null, "deleted item (>180d) must be deleted");
+    assert.ok(getIntelItemById(ids["deleted-recent"]), "deleted item (<180d) must be kept");
+
+    // Second prune shortly after should NOT re-VACUUM when under volume threshold
+    upsertIntelItems([
+      {
+        canonical_url: "https://example.com/prune/unread-old-2",
+        url: "https://example.com/prune/unread-old-2",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Second unread old item",
+        day_key: toLocalDayKey(isoAgo(35)),
+        published_at: isoAgo(35),
+      },
+    ]);
+    const id2 = getIdByUrl("https://example.com/prune/unread-old-2");
+    setFetched.run(isoAgo(35), id2);
+    const res2 = pruneOldIntelItems({ unreadDays: 30, readDays: 90, deletedDays: 180 });
+    assert.equal(res2.pruned_unread, 1);
+    assert.equal(res2.vacuumed, false, "should skip VACUUM when recently vacuumed and below volume threshold");
+
+    // Volume threshold trigger: deleting > vacuumRowThreshold forces VACUUM even within 30d window
+    upsertIntelItems([
+      {
+        canonical_url: "https://example.com/prune/unread-old-3",
+        url: "https://example.com/prune/unread-old-3",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Third unread old item",
+        day_key: toLocalDayKey(isoAgo(35)),
+        published_at: isoAgo(35),
+      },
+      {
+        canonical_url: "https://example.com/prune/unread-old-4",
+        url: "https://example.com/prune/unread-old-4",
+        tab_group: "hot",
+        source_label: "PruneTest",
+        title: "Fourth unread old item",
+        day_key: toLocalDayKey(isoAgo(35)),
+        published_at: isoAgo(35),
+      },
+    ]);
+    setFetched.run(isoAgo(35), getIdByUrl("https://example.com/prune/unread-old-3"));
+    setFetched.run(isoAgo(35), getIdByUrl("https://example.com/prune/unread-old-4"));
+    const res3 = pruneOldIntelItems({ unreadDays: 30, readDays: 90, deletedDays: 180, vacuumRowThreshold: 1 });
+    assert.equal(res3.pruned_unread, 2);
+    assert.equal(res3.vacuumed, true, "deleting more than vacuumRowThreshold must trigger VACUUM");
   }
 
   console.log("PASS: news.test.js (parsers, sanitizer, 5-tab daily SQLite feed, anti-resurrection delete, README ask & HTTP routes)");

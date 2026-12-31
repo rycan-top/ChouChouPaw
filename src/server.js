@@ -48,8 +48,25 @@ import {
   recordSharedMutation,
 } from "./shared_memory_sync.js";
 import { currentCaller } from "./caller_context.js";
+import {
+  EXPLORATION_TOOLS,
+  PROGRESS_TOOLS,
+  checkFanoutBudget,
+  coalesceInFlightRequest,
+  computeArgsFingerprint,
+  degradeForFanoutExhausted,
+  isExplorationGuardEnabled,
+  recordExplorationUsage,
+  recordFanoutUsage,
+  recordPostStubCallIfRecent,
+  recordProgressRefill,
+  resolveGovernanceClientKey,
+  setCallGovernanceMeta,
+  summarizeFailureResult,
+  summarizePendingApprovalResult,
+} from "./exploration_governance.js";
 import { registerPrompts } from "./prompts.js";
-import { guardToolResult } from "./response_guard.js";
+import { guardToolResult, spillOversizedOutput } from "./response_guard.js";
 import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
 
 /**
@@ -162,21 +179,21 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
             true,
           );
         }
-        if (!isReadOnly) {
+        const META_DELEGATING_TOOLS = new Set(["batch_invoke", "do_all_process", "invoke_tool"]);
+        if (!isReadOnly && !META_DELEGATING_TOOLS.has(name)) {
           const ctrl = getControlState();
           if (ctrl.paused) {
             return textResult(
-              JSON.stringify(
-                {
+              summarizePendingApprovalResult(
+                name,
+                JSON.stringify({
                   ok: false,
                   control_paused: true,
                   tool: name,
                   reason: ctrl.reason || "Paused via local emergency pause switch",
                   message:
-                    "Write and execution tools are currently paused locally. Read-only inspection tools remain available. Resume control from the local /audit panel to continue.",
-                },
-                null,
-                2,
+                    "Write and execution tools are currently paused locally. Read-only inspection tools remain available.",
+                }),
               ),
               true,
             );
@@ -184,27 +201,110 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           const pinRes = await requestPinApproval({ tool: name, args: toolArgs });
           if (!pinRes.allowed) {
             return textResult(
-              JSON.stringify(
-                {
+              summarizePendingApprovalResult(
+                name,
+                JSON.stringify({
                   ok: false,
                   pin_approval_required: true,
                   tool: name,
                   reason: pinRes.reason || "pin_approval_denied",
                   message:
                     pinRes.message ||
-                    "Write/execution tool requires local 6-digit PIN confirmation in Cooperation panel (http://127.0.0.1:3848/cooperation).",
-                },
-                null,
-                2,
+                    "Write/execution tool requires local 6-digit PIN confirmation in Cooperation panel.",
+                }),
               ),
               true,
             );
           }
         }
         const isHandoffSummarySave = name === "conv_organize" && String(toolArgs?.summary || "").trim().length >= 40;
-        let result = guardToolResult(name, await cb(toolArgs, extra), {
+        const govClientKey = resolveGovernanceClientKey();
+        const isExplorationCall = EXPLORATION_TOOLS.has(name) && !extra?.__inPipeline;
+        const govEnabled = isExplorationGuardEnabled();
+        if (isExplorationCall && govEnabled) {
+          recordPostStubCallIfRecent({ clientKey: govClientKey, toolName: name });
+        }
+        const argsFp = isExplorationCall && govEnabled ? computeArgsFingerprint(name, toolArgs) : "";
+        const skipCoalesce = Boolean(toolArgs?.force_reread || toolArgs?.force_rerun || extra?.__inPipeline);
+
+        let rawResult;
+        if (isExplorationCall && govEnabled && !skipCoalesce) {
+          const coalesced = await coalesceInFlightRequest({
+            clientKey: govClientKey,
+            toolName: name,
+            fingerprint: argsFp,
+            enabled: true,
+            executeFn: () => cb(toolArgs, extra),
+          });
+          if (coalesced.coalesced) {
+            setCallGovernanceMeta(govClientKey, { stub_reason: "inflight_coalesced" });
+            rawResult = textResult(coalesced.stubText);
+          } else {
+            rawResult = coalesced.result;
+          }
+        } else {
+          rawResult = await cb(toolArgs, extra);
+        }
+
+        // Design C: Fan-out 60s shared budget pool check for exploration tools
+        if (isExplorationCall && govEnabled && !rawResult?.isError && Array.isArray(rawResult?.content) && rawResult.content[0]?.type === "text") {
+          const fanout = checkFanoutBudget(govClientKey);
+          if (fanout.exhausted && !toolArgs?.force_reread) {
+            const origText = rawResult.content[0].text || "";
+            if (origText.length > 600 && !origText.startsWith("[已读过") && !origText.startsWith("[已搜过") && !origText.startsWith("[在途合并")) {
+              const degraded = degradeForFanoutExhausted(origText, name, { maxChars: 600, spillFn: spillOversizedOutput });
+              rawResult = { ...rawResult, content: [{ ...rawResult.content[0], text: degraded }, ...rawResult.content.slice(1)] };
+              setCallGovernanceMeta(govClientKey, {
+                stub_reason: "fanout_pool_degraded",
+                dedup_saved_chars: Math.max(0, origText.length - degraded.length),
+                fanout_pool_used: fanout.used,
+                budget_stage: fanout.stage,
+              });
+            }
+          }
+        }
+
+        // Design D: Summarize large error / pending_approval responses (<=800 / <=300 chars) + spill full text
+        if (govEnabled && rawResult?.isError && Array.isArray(rawResult?.content) && rawResult.content[0]?.type === "text" && !extra?.__inPipeline) {
+          const errText = rawResult.content[0].text || "";
+          if (/pin_approval_required|handoff_required|user_confirmed|control_paused|guardrail_blocked/i.test(errText)) {
+            const compact = summarizePendingApprovalResult(name, errText, { maxChars: 300 });
+            if (compact !== errText) {
+              rawResult = { ...rawResult, content: [{ ...rawResult.content[0], text: compact }, ...rawResult.content.slice(1)] };
+            }
+          } else if (errText.length > 800 && name !== "do_all_process" && name !== "batch_invoke") {
+            const sum = summarizeFailureResult(name, errText, { maxChars: 800, spillFn: spillOversizedOutput });
+            if (sum.summarized) {
+              rawResult = { ...rawResult, content: [{ ...rawResult.content[0], text: sum.text }, ...rawResult.content.slice(1)] };
+              setCallGovernanceMeta(govClientKey, { failure_summary_chars: sum.text.length });
+            }
+          }
+        }
+
+        let result = guardToolResult(name, rawResult, {
           suppressRecord: Boolean(extra?.__suppressBudgetRecord) || isHandoffSummarySave,
+          stepBudgetChars: extra?.__stepBudgetChars ?? null,
         });
+
+        // Design B & C: Record exploration usage / fanout usage, and refill on progress tools
+        try {
+          const outChars = Array.isArray(result?.content)
+            ? result.content.reduce((acc, p) => acc + (typeof p?.text === "string" ? p.text.length : 0), 0)
+            : 0;
+          if (!extra?.__suppressBudgetRecord && !result?.isError) {
+            if (EXPLORATION_TOOLS.has(name) || ((name === "batch_invoke" || name === "do_all_process") && !toolArgs?.confirm_repeat)) {
+              const subSteps = name === "batch_read_files" && Array.isArray(toolArgs?.files)
+                ? toolArgs.files.length
+                : (Array.isArray(toolArgs?.calls) ? toolArgs.calls.length : (Array.isArray(toolArgs?.steps) ? toolArgs.steps.length : 1));
+              recordExplorationUsage({ clientKey: govClientKey, toolName: name, chars: outChars, subSteps });
+              if (EXPLORATION_TOOLS.has(name)) {
+                recordFanoutUsage({ clientKey: govClientKey, toolName: name, chars: outChars });
+              }
+            } else if (PROGRESS_TOOLS.has(name)) {
+              recordProgressRefill({ clientKey: govClientKey, kind: "edit" });
+            }
+          }
+        } catch {}
         if (
           WRITE_FOOTER_TOOLS.has(name) &&
           result &&
@@ -295,6 +395,21 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     return fn(parsedArgs, extra);
   };
 
+  const validateRegisteredToolArgs = (toolName, toolArgs) => {
+    const regInfo = server?._registeredTools?.[toolName];
+    const schema = regInfo?.inputSchema;
+    if (!schema || typeof schema.safeParse !== "function") return { ok: true };
+    const parsed = schema.safeParse(toolArgs && typeof toolArgs === "object" ? toolArgs : {});
+    if (!parsed.success) {
+      const issues = parsed.error.issues
+        .slice(0, 4)
+        .map((i) => `${i.path.join(".") || "args"}: ${i.message}`)
+        .join("; ");
+      return { ok: false, error: `Invalid args: ${issues}` };
+    }
+    return { ok: true };
+  };
+
   registerPipelineTools(server, {
     isToolEnabled: (toolName) => {
       const handle = toolHandles.get(toolName);
@@ -302,6 +417,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     },
     hasTool: (toolName) => toolHandlers.has(toolName),
     invokeTool: invokeRegisteredTool,
+    validateToolArgs: validateRegisteredToolArgs,
     freezeToolList,
   });
 
@@ -509,8 +625,9 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
       args: z.record(z.string(), z.any()).optional().default({}),
     },
     {
-      // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target tool.
-      readOnlyHint: true,
+      // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target tool;
+      // outer hint must declare readOnlyHint=false because invoke_tool can call mutating tools.
+      readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: true,
@@ -615,7 +732,7 @@ const TOOL_CATEGORY_RULES = [
     id: "file_read",
     label: "读文件与检索",
     desc: "读取源码、正则搜索、符号引用与目录结构",
-    tools: ["read_file", "batch_read_files", "search_files", "find_symbol_refs", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots"],
+    tools: ["read_file", "batch_read_files", "search_files", "find_symbol_refs", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots", "explore_context"],
   },
   {
     id: "file_write",

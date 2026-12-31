@@ -20,6 +20,9 @@ process.env.GC_DISABLE_HOST_KEYCHAIN = "1";
 const {
   PROVIDER_CHANNEL_META,
   COPY_UNOFFICIAL_NOTICE,
+  SHARED_LOGIN_SWITCH_GROUPS,
+  getCanonicalSwitchPair,
+  getSharedLoginSwitchSiblings,
   createQuotaEngine,
   defaultQuotaEngine,
 } = await import("../src/cooperation/quota_model.js");
@@ -58,6 +61,7 @@ try {
     "minimax-plan-intl",
     "workbuddy",
     "workbuddy-intl",
+    "bailian-plan",
     "bailian-api",
     "trae",
   ];
@@ -104,7 +108,7 @@ try {
     "factory-droid",
     "opencode",
     "opencode-go",
-    "bailian-plan",
+    "bailian-intl",
     "muse",
     "muse-code",
   ];
@@ -206,7 +210,62 @@ try {
   const cleanView = cleanEng.getChannelSwitchesView();
   assert.equal("migrationNotice" in cleanView, false, "Switch view must not include migrationNotice");
 
+  // 5b. Bailian Plan (`bailian-plan`) & Pay-as-you-go (`bailian-api`) switches are completely independent,
+  //     while one-time migration preserves existing unified `bailian-api:*` choice on both products.
+  assert.deepEqual(getSharedLoginSwitchSiblings("bailian-plan"), [], "bailian-plan must not sync switches with bailian-api");
+  assert.deepEqual(getSharedLoginSwitchSiblings("bailian-api"), [], "bailian-api must not sync switches with bailian-plan");
+  assert.deepEqual(
+    getCanonicalSwitchPair("bailian-plan", "bailian-plan-main"),
+    { providerId: "bailian-plan", accountId: "bailian-plan-main" },
+    "bailian-plan must store under its own providerId/accountId"
+  );
+  assert.ok(
+    SHARED_LOGIN_SWITCH_GROUPS.some((g) => g.includes("zcode") && g.includes("zhipu-coding")),
+    "zcode <-> zhipu-coding shared switch group must remain untouched"
+  );
+
+  // One-time migration from unified bailian-api:* store
+  const migSwPath = path.join(tmpDir, "bailian-split-mig-switches.json");
+  const migCachePath = path.join(tmpDir, "bailian-split-mig-cache.json");
+  fs.writeFileSync(
+    migSwPath,
+    JSON.stringify({
+      version: 2,
+      accounts: {
+        "bailian-api:bailian-api-main": true,
+        "bailian-api:bl-acct-2": true,
+      },
+    }),
+    "utf8"
+  );
+  const migEng1 = createQuotaEngine({ cachePath: migCachePath, switchesPath: migSwPath });
+  assert.equal(migEng1.isChannelEnabled("bailian-api", "bailian-api-main"), true, "Existing bailian-api-main ON state must be preserved");
+  assert.equal(migEng1.isChannelEnabled("bailian-plan", "bailian-plan-main"), true, "bailian-plan-main must inherit unified bailian-api-main ON state once");
+  assert.equal(migEng1.isChannelEnabled("bailian-api", "bl-acct-2"), true, "Existing bailian-api custom account ON state must be preserved");
+  assert.equal(migEng1.isChannelEnabled("bailian-plan", "bl-acct-2"), true, "bailian-plan custom account must inherit unified ON state once");
+
+  // After migration, toggling bailian-plan OFF must NOT affect bailian-api (and persists across reload)
+  migEng1.setChannelEnabled("bailian-plan", false, "bailian-plan-main");
+  assert.equal(migEng1.isChannelEnabled("bailian-plan", "bailian-plan-main"), false);
+  assert.equal(migEng1.isChannelEnabled("bailian-api", "bailian-api-main"), true, "Disabling bailian-plan must not disable bailian-api");
+
+  const migEng2 = createQuotaEngine({ cachePath: migCachePath, switchesPath: migSwPath });
+  assert.equal(migEng2.isChannelEnabled("bailian-plan", "bailian-plan-main"), false, "Persisted bailian-plan OFF must not be overwritten by re-migration");
+  assert.equal(migEng2.isChannelEnabled("bailian-api", "bailian-api-main"), true, "Persisted bailian-api ON must remain ON after reload");
+
+  // Conversely, toggling bailian-api OFF while bailian-plan is ON must NOT affect bailian-plan
+  migEng2.setChannelEnabled("bailian-plan", true, "bailian-plan-main");
+  migEng2.setChannelEnabled("bailian-api", false, "bailian-api-main");
+  assert.equal(migEng2.isChannelEnabled("bailian-plan", "bailian-plan-main"), true, "Disabling bailian-api must not disable bailian-plan");
+  assert.equal(migEng2.isChannelEnabled("bailian-api", "bailian-api-main"), false);
+
+  const migEng3 = createQuotaEngine({ cachePath: migCachePath, switchesPath: migSwPath });
+  assert.equal(migEng3.isChannelEnabled("bailian-plan", "bailian-plan-main"), true, "Reloaded bailian-plan stays ON");
+  assert.equal(migEng3.isChannelEnabled("bailian-api", "bailian-api-main"), false, "Reloaded bailian-api stays OFF");
+
   // 6. Frontend & route invariants
+  assert.equal(PROV_JS.includes("共用此开关"), false, "Frontend copy must not claim Bailian plan and pay-as-you-go share a switch");
+  assert.ok(PROV_JS.includes("与按量免费额度独立") && PROV_JS.includes("与套餐开关独立"), "Frontend must describe Bailian plan and pay-as-you-go switches as independent");
   const editChkMatches = PROV_JS.match(/id="provEditUnofficialChk"/g) || [];
   assert.equal(editChkMatches.length, 1, "Edit modal must render exactly one unofficial switch checkbox");
   assert.equal(PROV_JS.includes("provEditUnofficialToggleBtn"), false, "Duplicate unofficial button must not exist");

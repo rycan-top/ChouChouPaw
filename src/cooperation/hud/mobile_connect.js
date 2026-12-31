@@ -12,6 +12,7 @@
   let isOpen = false;
   let state = null;
   let countdownTimer = null;
+  let copyResetTimer = null;
   let showAudit = false;
 
   function tokenHeader() {
@@ -58,6 +59,52 @@
     if (countdownTimer) {
       clearInterval(countdownTimer);
       countdownTimer = null;
+    }
+    if (copyResetTimer) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
+  }
+
+  async function copyPairingLink() {
+    const pairUrl = String(state?.pairing?.pair_url || "").trim();
+    if (!pairUrl) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(pairUrl);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = pairUrl;
+        ta.setAttribute("readonly", "readonly");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    const btnEl = document.getElementById("mobBtnCopyLink");
+    const hintEl = document.getElementById("mobCopyHint");
+    if (copied) {
+      if (btnEl) btnEl.textContent = "已复制链接";
+      if (hintEl) {
+        hintEl.textContent = "已复制配对链接（含一次性配对码，请勿外传）";
+        hintEl.classList.add("copied");
+      }
+      if (copyResetTimer) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        const b = document.getElementById("mobBtnCopyLink");
+        if (b) b.textContent = "复制配对链接";
+      }, 2500);
+    } else if (hintEl) {
+      hintEl.textContent = "复制失败，请检查剪贴板权限或刷新二维码后重试";
+      hintEl.classList.remove("copied");
     }
   }
 
@@ -185,8 +232,12 @@
           <div class="mob-qr-tip">手机相机扫码即用，无需下载 App、无需注册账号</div>
           <div class="mob-qr-meta">
             <span id="mobQrCountdown">有效期 5:00</span>
-            <button id="mobBtnRefreshQr" class="btn xs ghost" type="button">刷新二维码</button>
           </div>
+          <div class="mob-qr-actions">
+            <button id="mobBtnRefreshQr" class="btn xs ghost" type="button">刷新二维码</button>
+            ${state.pairing.pair_url ? `<button id="mobBtnCopyLink" class="btn xs" type="button">复制配对链接</button>` : ""}
+          </div>
+          ${state.pairing.pair_url ? `<div id="mobCopyHint" class="mob-qr-copy-hint">扫码不便时可复制链接发到手机打开；含一次性配对码，请勿外传</div>` : ""}
           <div class="mob-qr-channel">当前通道：${esc(channel.provider_label || channel.provider)}</div>
         </div>
       `;
@@ -258,6 +309,8 @@
     if (sw) sw.addEventListener("change", () => toggleMaster(sw.checked));
     const refBtn = document.getElementById("mobBtnRefreshQr");
     if (refBtn) refBtn.addEventListener("click", () => refreshQrOnly());
+    const copyBtn = document.getElementById("mobBtnCopyLink");
+    if (copyBtn) copyBtn.addEventListener("click", () => copyPairingLink());
     const tsBtn = document.getElementById("mobChannelActionBtn");
     if (tsBtn) tsBtn.addEventListener("click", () => quickEnableTailscale());
     const netBtn = document.getElementById("mobOpenNetSettingsBtn");

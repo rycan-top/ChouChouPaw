@@ -160,7 +160,7 @@
 }
 
 button.mcp-layer-chip {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background 140ms ease, border-color 140ms ease, transform 90ms ease;
 }
 
@@ -497,7 +497,7 @@ button.mcp-layer-chip:focus-visible {
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   max-width: 190px;
   white-space: nowrap;
   overflow: hidden;
@@ -530,7 +530,7 @@ button.mcp-layer-chip:focus-visible {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .ws-dirty-pill.clean {
@@ -573,7 +573,7 @@ button.mcp-layer-chip:focus-visible {
   background: transparent;
   color: var(--text);
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   font-size: 12px;
 }
 
@@ -654,7 +654,7 @@ button.mcp-layer-chip:focus-visible {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .ctx-pill-label {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -713,7 +713,7 @@ button.mcp-layer-chip:focus-visible {
   border: none;
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0 2px;
   font-size: 12px;
   line-height: 1;
@@ -742,7 +742,7 @@ button.mcp-layer-chip:focus-visible {
   background: var(--panel-2);
   color: var(--text);
   font-size: 11px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.15s, opacity 0.15s;
 }
 
@@ -757,7 +757,7 @@ button.mcp-layer-chip:focus-visible {
 
 .ctx-chip-btn.dimmed {
   opacity: 0.55;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .at-file-popover {
@@ -808,7 +808,7 @@ button.mcp-layer-chip:focus-visible {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .at-file-item:hover,
@@ -830,7 +830,7 @@ button.mcp-layer-chip:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   font-size: 11.5px;
   user-select: none;
   list-style: none;
@@ -909,7 +909,7 @@ button.mcp-layer-chip:focus-visible {
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--panel);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.15s;
 }
 
@@ -1080,7 +1080,7 @@ button.mcp-layer-chip:focus-visible {
   border: none;
   background: transparent;
   color: var(--text);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0;
   text-align: left;
   font-size: 11.5px;
@@ -1123,7 +1123,7 @@ button.mcp-layer-chip:focus-visible {
   color: var(--danger, #ff453a);
   font-size: 11px;
   font-weight: 600;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
 }
 
@@ -1238,7 +1238,7 @@ button.mcp-layer-chip:focus-visible {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .queue-row-actions {
@@ -1257,7 +1257,7 @@ button.mcp-layer-chip:focus-visible {
 .queue-done-fold > summary {
   font-size: 11.5px;
   color: var(--muted);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   padding: 2px 4px;
 }
@@ -1474,7 +1474,7 @@ button.mcp-layer-chip:focus-visible {
   text-overflow: ellipsis;
 }
 .audit-kpi-cell.is-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
 }
 .audit-kpi-cell.is-clickable:hover {
@@ -1673,7 +1673,7 @@ button.mcp-layer-chip:focus-visible {
   color: #007AFF;
   font-size: 11px;
   font-weight: 600;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
   transition: background-color 140ms ease;
 }
@@ -1691,7 +1691,7 @@ button.mcp-layer-chip:focus-visible {
   opacity: 0.52;
   font-size: 12px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
 }
 .uc-close-btn:hover { opacity: 0.95; }
@@ -1773,7 +1773,7 @@ button.mcp-layer-chip:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
   padding: 4px 2px;
   user-select: none;
@@ -1822,7 +1822,7 @@ button.mcp-layer-chip:focus-visible {
 }
 
 .conv-row-card {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
@@ -1882,7 +1882,7 @@ button.mcp-layer-chip:focus-visible {
 .queue-target-item {
   display: block; width: 100%; text-align: left; padding: 6px 8px;
   border: none; border-radius: 7px; background: transparent; color: var(--text);
-  font-size: 12.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 12.5px; cursor: var(--ccp-cursor-pointer, pointer); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .queue-target-item:hover, .queue-target-item.is-first { background: var(--panel-2); }
 .queue-target-group { padding: 6px 8px 2px; font-size: 11px; color: var(--muted, var(--text)); opacity: .65; }
@@ -1936,7 +1936,7 @@ button.mcp-layer-chip:focus-visible {
   background: transparent;
   color: var(--text);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .queue-item-sess-opt:hover { background: var(--panel-2); }
 .queue-item-sess-opt.active { background: var(--panel-2); font-weight: 600; }
@@ -2007,7 +2007,7 @@ button.mcp-layer-chip:focus-visible {
   background: transparent;
   color: var(--muted, var(--text));
   opacity: 0.6;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0;
   transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
@@ -2059,7 +2059,7 @@ button.mcp-layer-chip:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0;
 }
 
@@ -2135,7 +2135,7 @@ button.mcp-layer-chip:focus-visible {
 }
 
 .tag-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   border: 1px solid var(--border);
   background: var(--panel-2);
   transition: border-color 0.14s ease, color 0.14s ease;
@@ -2155,7 +2155,7 @@ button.mcp-layer-chip:focus-visible {
   line-height: 1;
   padding: 2px 5px;
   border-radius: 5px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
 }
 
@@ -2306,7 +2306,7 @@ button.mcp-layer-chip:focus-visible {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 .ent-card-v2.is-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .ent-card-v2:hover {
   border-color: var(--quota-card-hover-border, var(--border-strong));
@@ -2462,7 +2462,7 @@ a.ent-badge-link {
   text-decoration: none;
   color: var(--text-soft, var(--text));
   background: color-mix(in srgb, var(--accent, #2563eb) 5%, var(--panel-2, rgba(15, 23, 42, 0.04)));
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 22%, var(--border));
   transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
@@ -2779,7 +2779,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 }
 
 .quota-section-fold > summary.quota-section-head {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
   user-select: none;
   display: flex;
@@ -2882,7 +2882,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   font-size: 12px;
   font-weight: 500;
   line-height: 22px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
@@ -2916,7 +2916,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   box-sizing: border-box;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
@@ -3014,14 +3014,14 @@ a.ent-badge-link:hover .ent-badge-arrow {
   outline: 2px solid var(--q-ok, #2563eb);
   outline-offset: -2px;
 }
+.prov-card.has-open-menu {
+  z-index: 45;
+}
 .prov-masonry-2col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  align-items: stretch;
-}
-.prov-masonry-2col.is-ring-grid > .prov-card:not(.is-ring-mode) {
-  grid-column: 1 / -1;
+  align-items: start;
 }
 .prov-masonry-col {
   display: flex;
@@ -3098,7 +3098,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   box-sizing: border-box;
   padding: 14px 16px;
   justify-content: center;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   border-radius: 12px;
   transition: border-color 140ms ease;
 }
@@ -3274,7 +3274,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 }
 .prov-head-spacer { flex: 1; }
 .prov-card-head.is-collapsible {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   border-radius: 7px;
   transition: opacity 120ms ease;
 }
@@ -3305,7 +3305,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 .prov-menu-item {
   border: 0; background: transparent; color: var(--text);
   text-align: left; font: inherit; font-size: 12.5px;
-  padding: 6px 10px; border-radius: 6px; cursor: pointer;
+  padding: 6px 10px; border-radius: 6px; cursor: var(--ccp-cursor-pointer, pointer);
 }
 .prov-menu-item:hover { background: var(--panel-2); }
 .prov-menu-item.is-danger { color: var(--q-danger, #c0392b); }
@@ -3314,7 +3314,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: inline-flex; align-items: center; gap: 5px;
   font: inherit; font-size: 11.5px;
   border: 1px solid var(--border); background: var(--panel-2); color: var(--text-2, var(--muted));
-  padding: 2px 9px; border-radius: 999px; cursor: pointer;
+  padding: 2px 9px; border-radius: 999px; cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none; -webkit-user-select: none;
 }
 .prov-acct-pill.is-active {
@@ -3326,7 +3326,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   color: var(--panel-solid, #fff);
 }
 .prov-acct-pill.is-active.is-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: opacity 0.14s ease, transform 0.14s ease;
 }
 .prov-acct-pill.is-active.is-clickable:hover {
@@ -3344,7 +3344,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   width: 22px; height: 22px; padding: 0;
   border-radius: 6px; border: 1px solid var(--border);
   background: transparent; color: var(--muted);
-  line-height: 1; cursor: pointer;
+  line-height: 1; cursor: var(--ccp-cursor-pointer, pointer);
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .prov-acct-ico-btn:hover, .prov-acct-ico-btn.is-open {
@@ -3362,7 +3362,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: flex; align-items: center; gap: 6px; width: 100%;
   border: 0; background: transparent; color: var(--text);
   text-align: left; font: inherit; font-size: 12px;
-  padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  padding: 6px 8px; border-radius: 6px; cursor: var(--ccp-cursor-pointer, pointer);
 }
 .prov-acct-pop-item:hover { background: var(--panel-2); }
 .prov-acct-pop-item.is-add { color: var(--accent, #2563eb); font-weight: 500; }
@@ -3409,7 +3409,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px;
-  background: transparent; color: var(--muted); cursor: pointer;
+  background: transparent; color: var(--muted); cursor: var(--ccp-cursor-pointer, pointer);
   transition: color 0.14s ease, background 0.14s ease;
 }
 .prov-key-eye-btn:hover, .prov-key-eye-btn.is-showing {
@@ -3457,17 +3457,17 @@ a.ent-badge-link:hover .ent-badge-arrow {
 .prov-disc-row {
   display: flex; align-items: center; gap: 7px; flex-wrap: nowrap;
   padding: 5px 8px; min-height: 32px;
-  cursor: pointer; user-select: none;
+  cursor: var(--ccp-cursor-pointer, pointer); user-select: none;
   transition: background 120ms ease;
 }
 .prov-disc-row:hover {
   background: color-mix(in srgb, var(--accent, #2563eb) 4%, var(--panel-2, #fafafa));
 }
 .prov-disc-check {
-  display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; cursor: var(--ccp-cursor-pointer, pointer); flex-shrink: 0;
 }
 .prov-disc-check input[type="checkbox"] {
-  width: 14px; height: 14px; margin: 0; accent-color: var(--accent, #2563eb); cursor: pointer;
+  width: 14px; height: 14px; margin: 0; accent-color: var(--accent, #2563eb); cursor: var(--ccp-cursor-pointer, pointer);
 }
 .prov-disc-line {
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
@@ -3581,7 +3581,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 }
 .prov-edit-cal-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  cursor: pointer; user-select: none; list-style: none;
+  cursor: var(--ccp-cursor-pointer, pointer); user-select: none; list-style: none;
   font-size: 12.5px; color: var(--text);
 }
 .prov-edit-cal-summary::-webkit-details-marker { display: none; }
@@ -3726,7 +3726,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: flex; align-items: center; gap: 9px; text-align: left;
   padding: 9px 10px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--panel-solid, #fff);
-  color: var(--text); font: inherit; cursor: pointer;
+  color: var(--text); font: inherit; cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
 }
 .prov-add-tile:hover {
@@ -3756,7 +3756,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 .prov-getkey-link {
-  border: 0; background: transparent; padding: 0; cursor: pointer;
+  border: 0; background: transparent; padding: 0; cursor: var(--ccp-cursor-pointer, pointer);
   color: var(--accent, #2563eb); font-size: 12px; font-weight: 500;
   white-space: nowrap; text-decoration: none;
 }
@@ -3786,7 +3786,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   color: var(--muted);
   font-size: 11px;
@@ -3823,7 +3823,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: flex; align-items: flex-start; gap: 9px;
   padding: 9px 10px; border-radius: 9px;
   border: 1px solid var(--border); background: var(--panel-solid, #fff);
-  color: var(--text); cursor: pointer;
+  color: var(--text); cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .prov-scan-item.is-selected {
@@ -3850,7 +3850,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   background: var(--panel-2, transparent);
   color: var(--muted);
   font: inherit; font-size: 10.5px; font-weight: 500; line-height: 1.4;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
 }
 .prov-scan-del-btn:hover {
@@ -4059,7 +4059,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   font-size: 11px;
   font-weight: 500;
   color: var(--muted, #6b7280);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   line-height: 1.3;
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -4124,7 +4124,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--accent, var(--q-ok, #2563eb));
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -4191,7 +4191,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   padding: 0;
   font-size: 12px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   opacity: 0.7;
 }
 .prov-ft-chip-x:hover {
@@ -4287,7 +4287,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   font-size: 12px;
   line-height: 1;
   color: var(--muted, #9ca3af);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   opacity: 0.45;
   transition: opacity 0.15s ease, color 0.15s ease;
 }
@@ -4357,7 +4357,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 .prov-empty-card {
   border: 1px dashed var(--border-strong, var(--border));
   border-radius: 14px; padding: 24px; text-align: center;
-  font-size: 13px; color: var(--muted); cursor: pointer;
+  font-size: 13px; color: var(--muted); cursor: var(--ccp-cursor-pointer, pointer);
 }
 .prov-empty-card:hover { color: var(--text); border-color: var(--accent); }
 .prov-cal-panel {
@@ -4385,7 +4385,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   padding: 9px 8px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   vertical-align: middle;
 }
-.prov-tbl-row { cursor: pointer; transition: background 120ms ease; }
+.prov-tbl-row { cursor: var(--ccp-cursor-pointer, pointer); transition: background 120ms ease; }
 .prov-tbl-row:hover { background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
 .prov-tbl-row.is-expanded { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
 .prov-tbl-model { white-space: nowrap; width: 1%; }
@@ -4421,6 +4421,165 @@ a.ent-badge-link:hover .ent-badge-arrow {
   margin: 0; border-radius: 10px; box-shadow: none;
 }
 /* Manage Models Drawer (mounted on document.body portal above sticky topbar) */
+.prov-masonry-2col.is-ring-grid {
+  align-items: stretch;
+}
+.prov-ring-item.is-zero .prov-ring-txt {
+  fill: var(--q-danger, #dc2626);
+  font-weight: 700;
+}
+.prov-vendor-dialog-fixed {
+  height: min(560px, 82vh);
+  display: flex;
+  flex-direction: column;
+}
+.prov-vendor-dialog-fixed .prov-add-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.prov-l1-product-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.prov-l1-product-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface, var(--panel-solid));
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.prov-l1-product-row:hover {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 5%, var(--panel-solid));
+}
+.prov-l1-product-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.prov-l1-product-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.prov-l1-product-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.prov-l1-product-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.prov-l1-chevron {
+  font-size: 16px;
+  color: var(--muted);
+  line-height: 1;
+}
+.prov-region-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  flex-shrink: 0;
+}
+.prov-collapsible-sec {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+.prov-collapsible-sec > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.prov-collapsible-sec > summary::-webkit-details-marker { display: none; }
+.prov-collapsible-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prov-extra-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.prov-extra-field input {
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-solid);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.prov-reuse-key-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong, var(--border));
+  background: color-mix(in srgb, var(--accent, #2563eb) 4%, transparent);
+}
+.prov-test-result {
+  margin-top: 6px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.prov-test-result.is-ok {
+  color: var(--q-green, #16a34a);
+  background: color-mix(in srgb, var(--q-green, #16a34a) 10%, transparent);
+}
+.prov-test-result.is-err {
+  color: var(--q-danger, #dc2626);
+  background: color-mix(in srgb, var(--q-danger, #dc2626) 10%, transparent);
+}
+.prov-switch-warn-box {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--q-warn, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--q-warn, #d97706) 8%, transparent);
+}
+.prov-detail-drawer {
+  width: min(560px, 94vw);
+}
+.prov-detail-drawer .prov-card {
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  background: transparent;
+}
 .prov-drawer-mask {
   position: fixed; inset: 0; background: rgba(15, 15, 15, 0.28); z-index: 990;
   transition: opacity 260ms ease;
@@ -4499,12 +4658,12 @@ a.ent-badge-link:hover .ent-badge-arrow {
 /* Whole row toggles its detail (single click = show, double click = hide); the switch / number input opt out in JS. */
 .prov-drawer-set-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px;
-  margin: 0 -6px; padding: 0 6px; border-radius: 8px; cursor: pointer;
+  margin: 0 -6px; padding: 0 6px; border-radius: 8px; cursor: var(--ccp-cursor-pointer, pointer);
 }
 .prov-drawer-set-row:hover { background: var(--surface-2, rgba(127,127,127,0.07)); }
 .prov-drawer-set-toggle {
   display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent;
-  padding: 2px 0; margin: 0; cursor: pointer; color: var(--text); font-size: 12px; font-weight: 500;
+  padding: 2px 0; margin: 0; cursor: var(--ccp-cursor-pointer, pointer); color: var(--text); font-size: 12px; font-weight: 500;
   text-align: left; user-select: none;
 }
 .prov-drawer-set-toggle:hover { color: var(--accent, #2563eb); }
@@ -4536,7 +4695,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   border-top: 1px dashed var(--border);
 }
 .prov-link-btn {
-  border: 0; background: transparent; padding: 0 2px; cursor: pointer;
+  border: 0; background: transparent; padding: 0 2px; cursor: var(--ccp-cursor-pointer, pointer);
   color: var(--accent, #2563eb); font-size: 11.5px; font-weight: 500;
   text-decoration: underline; text-underline-offset: 2px;
 }
@@ -4546,15 +4705,15 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 11px 5px 8px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--panel-solid, #fff);
-  font-size: 12.5px; cursor: pointer; user-select: none;
+  font-size: 12.5px; cursor: var(--ccp-cursor-pointer, pointer); user-select: none;
 }
 .prov-drawer-chip.is-on {
   border-color: var(--text); background: color-mix(in srgb, var(--accent) 8%, var(--panel-solid));
 }
-.prov-drawer-chip input { margin: 0; accent-color: var(--text); cursor: pointer; }
+.prov-drawer-chip input { margin: 0; accent-color: var(--text); cursor: var(--ccp-cursor-pointer, pointer); }
 .prov-chip-del {
   border: 0; background: transparent; color: var(--q-danger, #c0392b);
-  cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1;
+  cursor: var(--ccp-cursor-pointer, pointer); padding: 0 2px; font-size: 13px; line-height: 1;
 }
 .prov-drawer-custom { display: flex; flex-direction: column; gap: 7px; }
 .prov-mgr-grid {
@@ -4569,7 +4728,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0;
   padding: 7px 8px; border: 0; border-radius: 8px; background: transparent;
   color: var(--text); font-size: 13px; font-weight: 500; text-align: left;
-  cursor: pointer; transition: background .12s ease;
+  cursor: var(--ccp-cursor-pointer, pointer); transition: background .12s ease;
 }
 .prov-mgr-item:hover { background: var(--surface-2); }
 .prov-mgr-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4607,7 +4766,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   color: var(--text);
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .prov-vline-chip:hover:not(:disabled) {
@@ -4704,7 +4863,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   background: color-mix(in srgb, var(--text) 3%, transparent);
 }
 .ent-grouped-row.is-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .ent-grouped-name-col {
   display: flex;
@@ -4821,7 +4980,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   display: flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
   user-select: none;
   min-width: 0;
@@ -4881,7 +5040,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
   font-size: 12px;
   font-weight: 600;
@@ -4908,7 +5067,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   border-radius: 9px;
   background: var(--panel-2);
   border: 1px solid transparent;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.14s ease, background 0.14s ease;
   flex-wrap: wrap;
 }
@@ -4983,7 +5142,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   color: var(--muted);
   font-size: 14px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
@@ -5009,7 +5168,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   background: var(--surface-2, var(--bg-soft, #f7f8fa));
   color: var(--text);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.14s ease, background 0.14s ease;
   max-width: 100%;
 }
@@ -5042,7 +5201,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
   border-radius: 999px;
   background: transparent;
   color: var(--text-muted, #6b7280);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 0;
   opacity: 0.65;
 }
@@ -5080,7 +5239,7 @@ a.ent-badge-link:hover .ent-badge-arrow {
 }
 
 .quota-families-fold > summary {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
   font-size: 11px;
   color: var(--muted);
@@ -5249,7 +5408,7 @@ dialog.quota-mgr-dialog {
   background: var(--panel-2);
   border: 1px solid var(--border);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   box-sizing: border-box;
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
@@ -5316,7 +5475,7 @@ dialog.quota-mgr-dialog {
   color: var(--muted);
   opacity: 0;
   pointer-events: none;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5480,7 +5639,7 @@ dialog.quota-mgr-dialog {
   gap: 6px;
   font-size: 12px;
   color: var(--muted);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .quota-mgr-add:hover,
@@ -5607,7 +5766,7 @@ dialog.quota-mgr-dialog {
   font-size: var(--fs-sm);
   font-weight: 500;
   letter-spacing: 0.04em;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: color 200ms ease;
 }
 
@@ -5713,7 +5872,7 @@ dialog.quota-mgr-dialog {
   border: 1px solid var(--border);
   text-decoration: none;
   color: inherit;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
 }
 
@@ -5775,7 +5934,7 @@ dialog.quota-mgr-dialog {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   list-style: none;
 }
 
@@ -6299,7 +6458,7 @@ dialog.quota-mgr-dialog {
   border-radius: 6px;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   transition: background 140ms ease;
 }
@@ -6527,7 +6686,7 @@ dialog.quota-mgr-dialog {
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   transition: border-color 200ms ease, color 200ms ease;
 }
@@ -6733,7 +6892,7 @@ dialog.quota-mgr-dialog {
   color: var(--muted);
   font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
 }
 
@@ -6791,7 +6950,7 @@ dialog.quota-mgr-dialog {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
 }
 
@@ -6856,7 +7015,7 @@ dialog.quota-mgr-dialog {
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -7026,7 +7185,7 @@ dialog.quota-mgr-dialog {
   position: relative;
   display: inline-flex;
   align-items: center;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .ops-net-switch input {
@@ -7163,7 +7322,7 @@ dialog.quota-mgr-dialog {
 }
 
 .ops-net-more-summary {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
@@ -7434,7 +7593,7 @@ dialog.quota-mgr-dialog {
   width: 38px;
   height: 22px;
   flex-shrink: 0;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   margin: 0;
 }
@@ -7545,7 +7704,7 @@ dialog.quota-mgr-dialog {
   font-family: inherit;
   font-size: var(--fs-xs);
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 
@@ -7610,7 +7769,7 @@ dialog.quota-mgr-dialog {
   text-align: left;
   font: inherit;
   color: var(--text);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .quota-alert-row-check {
   display: inline-flex;
@@ -7664,7 +7823,7 @@ dialog.quota-mgr-dialog {
   font-family: inherit;
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: all 160ms ease;
 }
 
@@ -7923,7 +8082,7 @@ dialog#onboardingDialog[open] {
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: all 180ms ease;
 }
 
@@ -8103,7 +8262,7 @@ dialog#onboardingDialog[open] {
   color: var(--text);
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 0.14s ease;
 }
 
@@ -8248,7 +8407,7 @@ body.tool-drawer-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -8316,7 +8475,7 @@ body.tool-drawer-open {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .tool-drawer-search-clear[hidden] {
@@ -8346,7 +8505,7 @@ body.tool-drawer-open {
   line-height: 1.4;
   font-weight: 500;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
@@ -8395,7 +8554,7 @@ body.tool-drawer-open {
   font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -8446,7 +8605,7 @@ body.tool-drawer-open {
   color: var(--text);
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 0.12s ease;
 }
 
@@ -8527,7 +8686,7 @@ body.tool-drawer-open {
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s ease;
 }
 
@@ -8766,7 +8925,7 @@ dialog.audit-sheet-dialog {
 }
 
 .audit-row {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 .audit-row.is-error-row {
@@ -8952,7 +9111,7 @@ select.app-select-native {
   font-weight: 500;
   line-height: 1.35;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   box-sizing: border-box;
   transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease, transform 100ms ease;
@@ -9056,7 +9215,7 @@ select.app-select-native {
   font-size: 12.5px;
   line-height: 1.35;
   color: var(--text);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
   transition: background-color 110ms ease, color 110ms ease;
 }
@@ -9422,7 +9581,7 @@ select.app-select-native {
   font-size: var(--fs-xs);
 }
 .host-procs-fold > summary {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   color: var(--muted);
   user-select: none;
   list-style: none;
@@ -9541,12 +9700,12 @@ select.app-select-native {
   font-size: 12px;
   color: var(--text);
   line-height: 1.45;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .host-keepalive-opt input[type="checkbox"] {
   margin-top: 2px;
   accent-color: var(--accent, #2563eb);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .host-keepalive-bar {
   display: flex;
@@ -9630,14 +9789,14 @@ select.app-select-native {
   gap: 4px;
   font-size: 11.5px;
   color: var(--text-2, var(--muted));
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   user-select: none;
 }
 
 .local-agent-toggle input {
   margin: 0;
   accent-color: var(--accent);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 /* Flat MCP hub card + Magpie-style full-width Multi-Agent list */
@@ -9684,7 +9843,7 @@ select.app-select-native {
   width: 17px; height: 17px; border-radius: 999px;
   border: 1px solid var(--border); background: transparent;
   color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1;
-  cursor: pointer; padding: 0; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+  cursor: var(--ccp-cursor-pointer, pointer); padding: 0; transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 .agent-help-btn:hover, .agent-help-btn.is-active {
   color: var(--text); border-color: var(--border-strong); background: var(--panel-2);
@@ -9767,7 +9926,7 @@ select.app-select-native {
 .agent-status-txt.is-ok { color: var(--ok, #2f8a4f); }
 .agent-status-txt.is-bad { color: var(--q-danger, #c0392b); }
 .agent-switch {
-  position: relative; display: inline-flex; align-items: center; cursor: pointer;
+  position: relative; display: inline-flex; align-items: center; cursor: var(--ccp-cursor-pointer, pointer);
 }
 .agent-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .agent-switch-track {
@@ -9963,7 +10122,7 @@ button.rj-compact-step-head.is-clickable {
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .rj-compact-step-label {
   display: inline-flex;
@@ -10037,7 +10196,7 @@ button.rj-compact-step-head.is-clickable:hover .rj-setup-toggle-pill {
   border: 1px solid var(--border);
   background: var(--panel-solid, var(--panel));
   color: var(--text);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
 }
 .rj-compact-prompt:hover {
@@ -10166,7 +10325,7 @@ dialog.rj-guide-dialog {
   font: inherit;
   font-size: 12.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 .rj-v2-step:hover {
@@ -10302,7 +10461,7 @@ dialog.rj-guide-dialog {
   font: inherit;
   font-size: 12px;
   color: var(--accent, #2563eb);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .rj-v2-channel-link:hover {
   text-decoration: underline;
@@ -10357,7 +10516,7 @@ dialog.settings-split-dialog[open] {
   text-align: left;
   padding: 8px 11px;
   border-radius: 8px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -10474,7 +10633,7 @@ dialog.settings-split-dialog[open] {
   font-weight: 500;
   padding: 4px 10px;
   border-radius: 999px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 .rj-target-btn:hover {
@@ -10735,7 +10894,7 @@ dialog.settings-split-dialog[open] {
   font-weight: 500;
   padding: 4px 9px;
   border-radius: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -10921,7 +11080,7 @@ dialog.settings-split-dialog[open] {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease, color 140ms ease;
 }
 .voice-pill-btn:active {
@@ -10953,7 +11112,7 @@ dialog.settings-split-dialog[open] {
   transform: scale(1.03);
 }
 .queue-file-chip.is-clickable {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 .queue-file-chip.is-clickable:hover {
@@ -11010,7 +11169,7 @@ dialog.settings-split-dialog[open] {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -11047,7 +11206,7 @@ dialog.settings-split-dialog[open] {
   color: #ffffff;
   font-size: 20px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -11147,7 +11306,7 @@ dialog.settings-split-dialog[open] {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .mcp-collab-card.is-collapsed .mcp-collab-head {
   border-bottom-color: transparent;
@@ -11166,7 +11325,7 @@ dialog.settings-split-dialog[open] {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
 .mcp-collab-fold-btn:hover {
@@ -11207,7 +11366,7 @@ dialog.settings-split-dialog[open] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
 }
 .mcp-seg-btn:hover {
@@ -11316,7 +11475,7 @@ dialog.settings-split-dialog[open] {
   font-variant-numeric: tabular-nums;
   padding: 2px 6px;
   border-radius: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 120ms ease, color 120ms ease, transform 90ms ease;
 }
 .mcp-pin-ttl-pill:hover { color: var(--text); }
@@ -11343,7 +11502,7 @@ dialog.settings-split-dialog[open] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
 }
 .mcp-inline-edit-btn:hover {
@@ -11460,7 +11619,7 @@ dialog.mcp-drawer-dialog::backdrop {
 }
 button.agent-meta-pill.is-clickable {
   font-family: inherit;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: filter 120ms ease, transform 90ms ease;
 }
 button.agent-meta-pill.is-clickable:hover {
@@ -11501,7 +11660,7 @@ button.agent-meta-pill.is-clickable:focus-visible {
   background: transparent;
   color: var(--muted);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   padding: 2px 5px;
   border-radius: 6px;
 }
@@ -11688,7 +11847,7 @@ button.agent-meta-pill.is-clickable:focus-visible {
 }
 
 button.mcp-layer-item.is-action {
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 
 button.mcp-layer-item.is-action:hover {
@@ -11818,7 +11977,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
 }
 .mcp-net-fold > summary.mcp-net-fold-summary {
   list-style: none;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -12037,7 +12196,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px 16px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 140ms ease;
 }
 
@@ -12226,7 +12385,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
   transition: background-color 130ms ease, border-color 130ms ease;
 }
@@ -12655,7 +12814,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   flex-shrink: 0;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -12851,7 +13010,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   text-align: left;
   transition: background-color 110ms ease, color 110ms ease;
 }
@@ -12956,7 +13115,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   align-items: center;
   gap: 8px;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   transition: background-color 110ms ease;
 }
 
@@ -14121,6 +14280,11 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   line-height: 0;
   margin-bottom: 8px;
 }
+.mob-qr-svg svg {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
 .mob-qr-tip {
   font-size: 12px;
   font-weight: 500;
@@ -14134,6 +14298,23 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   margin-top: 6px;
   font-size: 11px;
   color: var(--muted);
+}
+.mob-qr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.mob-qr-copy-hint {
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.mob-qr-copy-hint.copied {
+  color: var(--warn, #F59E0B);
+  font-weight: 500;
 }
 .mob-qr-channel {
   margin-top: 4px;
@@ -14173,14 +14354,14 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   border-radius: 10px;
   font-size: 13px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   margin-bottom: 12px;
 }
 .mob-switch-row input[type="checkbox"] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
 }
 .mob-section-title {
   font-size: 12px;
@@ -14224,7 +14405,7 @@ button.mcp-layer-item.is-action:hover .mcp-layer-arrow {
   color: var(--muted);
   font-size: 12px;
   padding: 6px 0;
-  cursor: pointer;
+  cursor: var(--ccp-cursor-pointer, pointer);
   text-align: center;
 }
 .mob-audit-list {

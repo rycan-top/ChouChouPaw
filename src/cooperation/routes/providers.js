@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
-  setAccountSecret, hasAccountSecret, fetchQuota, getCachedProviderSnapshot, parseResetLabelToIso, scanInstalledProviders,
+  setAccountSecret, getAccountSecret, hasAccountSecret, fetchQuota, getCachedProviderSnapshot, parseResetLabelToIso, scanInstalledProviders,
   scanUnregisteredAgentApps, detectRegionForBrandKey,
   getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot, wakeupProvider5hWindow,
   probeBailianCliStatus,
@@ -25,6 +25,7 @@ import { loadQuotaNotifyConfig } from "../quota.js";
 import { processProviderQuotaAlerts } from "../quota_alerts.js";
 import { clearDetectAgentsCache } from "../../tools/local_agents.js";
 import { defaultQuotaEngine, isUnifiedQuotaEngineEnabled } from "../quota_model.js";
+import { listQuotaSnapshots } from "../quota_snapshots.js";
 
 async function evaluateProviderAlertIfEnabled(provider, account, snapshot) {
   if (!provider || provider.enabled === false || process.env.GC_DISABLE_QUOTA_NOTIFY === "1") {
@@ -59,23 +60,34 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     });
     return true;
   }
+  if (pathname === "/api/cooperation/providers/quota-snapshots" && req.method === "GET") {
+    const provider = String(url.searchParams.get("provider") || "").trim();
+    const accountId = String(url.searchParams.get("accountId") || url.searchParams.get("account_id") || "").trim();
+    const sinceMs = Number(url.searchParams.get("since_ms") || 0) || 0;
+    const limit = Number(url.searchParams.get("limit") || 100) || 100;
+    const snapshots = listQuotaSnapshots({ provider, accountId, sinceMs, limit });
+    sendJson(res, 200, { ok: true, count: snapshots.length, snapshots });
+    return true;
+  }
   if (pathname === "/api/cooperation/providers/scan" && req.method === "GET") {
     clearDetectAgentsCache();
+    const isDelta = url?.searchParams?.get("delta") === "1";
     const items = scanInstalledProviders();
     sendJson(res, 200, {
       ok: true,
       items,
       unregisteredApps: [],
       config: publicProvidersView(),
-      discovery: discoverLocalAccounts({ installedItems: items }),
+      discovery: discoverLocalAccounts({ installedItems: items, delta: isDelta }),
       discoverySettings: getDiscoverySettings(),
       scannedAt: new Date().toISOString(),
     });
     return true;
   }
   if (pathname === "/api/cooperation/providers/discover-accounts" && req.method === "GET") {
+    const isDelta = url?.searchParams?.get("delta") === "1";
     sendJson(res, 200, {
-      ...discoverLocalAccounts(),
+      ...discoverLocalAccounts({ delta: isDelta }),
       settings: getDiscoverySettings(),
     });
     return true;
@@ -368,11 +380,81 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     });
     return true;
   }
+  if (pathname === "/api/cooperation/providers/test-key") {
+    const rawPid = String(body.providerId || "").trim().toLowerCase();
+    const rawBrand = String(body.brand || "").trim().toLowerCase();
+    const rawRegion = String(body.region || "").trim().toLowerCase();
+    let rawKey = String(body.key || "").trim();
+    const reuseFromPid = String(body.reuseFromProviderId || "").trim().toLowerCase();
+    const reuseFromAid = String(body.reuseFromAccountId || "").trim();
+    if (!rawKey && reuseFromPid) {
+      const cfgTmp = loadProvidersConfig();
+      const srcP = cfgTmp.providers.find((x) => x.id === reuseFromPid);
+      const srcA = srcP?.accounts?.find((a) => (reuseFromAid ? a.id === reuseFromAid : a.id === srcP.activeAccountId)) || srcP?.accounts?.[0];
+      if (srcA?.authRef) rawKey = String(getAccountSecret(srcA.authRef) || "").trim();
+    }
+    if ((!rawPid && !rawBrand) || !rawKey) {
+      sendJson(res, 400, { ok: false, error: "请选择厂商并填写 API Key" });
+      return true;
+    }
+    let pid = rawPid;
+    let resolvedRegion = rawRegion;
+    if (rawBrand) {
+      const det = await detectRegionForBrandKey(rawBrand, rawKey, {
+        explicitRegion: rawRegion,
+        baseUrl: String(body.baseUrl || "").trim(),
+        fetchImpl: fetch,
+      });
+      if (!det.ok && det.needsRegionChoice) {
+        sendJson(res, 200, det);
+        return true;
+      }
+      pid = det.providerId || rawPid;
+      resolvedRegion = det.region || rawRegion;
+    }
+    const preset = [...PRESET_PROVIDERS, ...EXTRA_DETECTABLE_PROVIDERS].find((x) => x.id === pid);
+    const cfg = loadProvidersConfig();
+    const existingP = cfg.providers.find((x) => x.id === pid);
+    const tempProvider = existingP ? { ...existingP, ...(resolvedRegion ? { region: resolvedRegion } : {}) } : (preset ? { ...preset, ...(resolvedRegion ? { region: resolvedRegion } : {}) } : { id: pid, name: pid, adapter: "balance_api", baseUrl: String(body.baseUrl || "").trim() });
+    const tempRef = `temp:test:${pid}:${Date.now().toString(36)}`;
+    const tempAcct = {
+      id: `test-${Date.now().toString(36)}`,
+      label: "测试连接",
+      authType: "api_key",
+      authRef: tempRef,
+      ...(body.extraIds && typeof body.extraIds === "object" ? { extraIds: body.extraIds } : {}),
+    };
+    setAccountSecret(tempRef, rawKey);
+    try {
+      const snapshot = await fetchQuota(tempProvider, tempAcct, fetch, undefined, { force: true, reason: "test_key" });
+      const connected = Boolean(snapshot && (snapshot.status === "ok" || snapshot.keyConnected || snapshot.balance || (Array.isArray(snapshot.windows) && snapshot.windows.length > 0)));
+      sendJson(res, 200, {
+        ok: connected,
+        providerId: pid,
+        region: resolvedRegion || tempProvider.region || "",
+        status: snapshot?.status || (connected ? "ok" : "error"),
+        note: snapshot?.note || snapshot?.keyNote || (connected ? "连接成功，已读取到额度/余额" : "连接失败，请检查 Key 或区域"),
+        balance: snapshot?.balance || null,
+        windows: Array.isArray(snapshot?.windows) ? snapshot.windows : [],
+      });
+    } finally {
+      setAccountSecret(tempRef, "");
+    }
+    return true;
+  }
   if (pathname === "/api/cooperation/providers/quick-add-key") {
     const rawPid = String(body.providerId || "").trim().toLowerCase();
     const rawBrand = String(body.brand || "").trim().toLowerCase();
     const rawRegion = String(body.region || "").trim().toLowerCase();
-    const rawKey = String(body.key || "").trim();
+    let rawKey = String(body.key || "").trim();
+    const reuseFromPid = String(body.reuseFromProviderId || "").trim().toLowerCase();
+    const reuseFromAid = String(body.reuseFromAccountId || "").trim();
+    if (!rawKey && reuseFromPid) {
+      const cfgTmp = loadProvidersConfig();
+      const srcP = cfgTmp.providers.find((x) => x.id === reuseFromPid);
+      const srcA = srcP?.accounts?.find((a) => (reuseFromAid ? a.id === reuseFromAid : a.id === srcP.activeAccountId)) || srcP?.accounts?.[0];
+      if (srcA?.authRef) rawKey = String(getAccountSecret(srcA.authRef) || "").trim();
+    }
     if ((!rawPid && !rawBrand) || !rawKey) {
       sendJson(res, 400, { ok: false, error: "请选择厂商并填写 API Key" });
       return true;
@@ -413,14 +495,29 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     p.enabled = true;
     const keyLast4 = rawKey.length >= 4 ? rawKey.slice(-4) : rawKey;
     const label = String(body.label || "").trim().slice(0, 40) || `${p.name} ···${keyLast4}`;
+    const incomingExtraIds = body.extraIds && typeof body.extraIds === "object"
+      ? {
+          ...(String(body.extraIds.groupId || "").trim() ? { groupId: String(body.extraIds.groupId).trim().slice(0, 80) } : {}),
+          ...(String(body.extraIds.orgId || "").trim() ? { orgId: String(body.extraIds.orgId).trim().slice(0, 80) } : {}),
+          ...(String(body.extraIds.projectId || "").trim() ? { projectId: String(body.extraIds.projectId).trim().slice(0, 80) } : {}),
+        }
+      : null;
     let acct = null;
     if (p.accounts.length === 1 && p.accounts[0].label === "主账号" && !hasAccountSecret(p.accounts[0].authRef)) {
       acct = p.accounts[0];
       acct.label = label;
       acct.authType = "api_key";
+      if (incomingExtraIds && Object.keys(incomingExtraIds).length > 0) acct.extraIds = incomingExtraIds;
     } else {
       const aid = `${pid}-${Date.now().toString(36)}`;
-      acct = { id: aid, label, plan: p.adapter === "balance_api" ? "按量" : "", authType: "api_key", authRef: `keychain:quota:${aid}` };
+      acct = {
+        id: aid,
+        label,
+        plan: p.adapter === "balance_api" ? "按量" : "",
+        authType: "api_key",
+        authRef: `keychain:quota:${aid}`,
+        ...(incomingExtraIds && Object.keys(incomingExtraIds).length > 0 ? { extraIds: incomingExtraIds } : {}),
+      };
       p.accounts.push(acct);
     }
     const detPlan = detectLocalProviderPlan(pid);

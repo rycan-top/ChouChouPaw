@@ -52,7 +52,18 @@ try {
   assert.equal(blDriftB.windows[0].label, "本月");
   assert.equal(blDriftB.windows[0].usedPercent, 25);
 
-  // 3. Bailian Plan (`bailian-plan`) remains official CLI for Coding/Token Plan only (no free tier stuffed into plan card)
+  // 3. Bailian Plan (`bailian-plan`) has its own independent CN unofficial `bl` CLI switch (default OFF, 0 calls when OFF; when ON reads Coding/Token Plan only)
+  let blPlanOffCalls = 0;
+  const blPlanOff = await fetchQuota(
+    { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
+    { id: "bl-plan-off", label: "main", authRef: "keychain:quota:bl-plan-off" },
+    fetch,
+    { blBin: "/usr/local/bin/bl", execBl: async () => { blPlanOffCalls += 1; return { stdout: "{}" }; } },
+  );
+  assert.equal(blPlanOffCalls, 0, "Disabled bailian-plan unofficial switch must make 0 CLI calls");
+  assert.equal(blPlanOff.status, "disabled");
+
+  defaultQuotaEngine.setChannelEnabled("bailian-plan", true, "bl-empty");
   const blEmpty = await fetchQuota(
     { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
     { id: "bl-empty", label: "main", authRef: "keychain:quota:bl-empty" },
@@ -64,6 +75,7 @@ try {
   assert.equal(blEmpty.status, "not_logged_in");
   assert.ok(blEmpty.note.includes("未订阅") || blEmpty.note.includes("官方未返回该窗口"));
 
+  defaultQuotaEngine.setChannelEnabled("bailian-plan", true, "bl-exp");
   const blExpired = await fetchQuota(
     { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
     { id: "bl-exp", label: "main", authRef: "keychain:quota:bl-exp" },
@@ -73,6 +85,7 @@ try {
   assert.equal(blExpired.unifiedRecord?.status, "login_expired");
   assert.ok(blExpired.note.includes("bl auth login"));
 
+  defaultQuotaEngine.setChannelEnabled("bailian-plan", true, "bl-ok");
   const blCmds = [];
   const blOk = await fetchQuota(
     { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
@@ -89,7 +102,7 @@ try {
   );
   assert.deepEqual(blCmds, ["usage coding-plan --output json", "usage token-plan --output json"]);
   assert.equal(blOk.windows.length, 2);
-  assert.equal(blOk.source, "official");
+  assert.equal(blOk.source, "unofficial");
 
   // 4. Bailian Pay-as-you-go API (`bailian-api`) hosts Free Tier (independent pool, unofficial channel default OFF, 360s 2x interval) + Key connectivity
   assert.equal(DEFAULT_UNOFFICIAL_MIN_INTERVAL_MS, 360_000, "Unofficial min interval must be 360s (2x rule)");
@@ -245,10 +258,65 @@ try {
   assert.ok(blFtExpired.freeTierNote.includes("bl auth login"), "Login expired note must guide `bl auth login`");
   assert.equal(blFtExpired.keyConnected, true, "Key connectivity must remain intact when CLI session expires");
 
-  // 5e. UI invariants: bailian-api in PROV_UNOFFICIAL_IDS (not bailian-plan), dual-block card, expandable details, no "主账号" fallback
+  // 5d. Switch independence in fetchQuota: closing bailian-plan does NOT block bailian-api, and closing bailian-api does NOT block bailian-plan
+  defaultQuotaEngine.setChannelEnabled("bailian-plan", false, "bl-indep");
+  defaultQuotaEngine.setChannelEnabled("bailian-api", true, "bl-indep");
+  let indepPlanCalls = 0;
+  let indepApiCalls = 0;
+  const indepPlanOff = await fetchQuota(
+    { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
+    { id: "bl-indep", label: "indep", authRef: "" },
+    fetch,
+    { blBin: "/usr/local/bin/bl", execBl: async () => { indepPlanCalls += 1; return { stdout: "{}" }; } },
+    { force: true },
+  );
+  const indepApiOn = await fetchQuota(
+    { id: "bailian-api", name: "阿里云百炼 按量 API", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+    { id: "bl-indep", label: "indep", authRef: "" },
+    fetch,
+    { blBin: "/usr/local/bin/bl", execBl: async () => { indepApiCalls += 1; return { stdout: sanitizedFreeTierJson }; } },
+    { force: true },
+  );
+  assert.equal(indepPlanOff.status, "disabled");
+  assert.equal(indepPlanCalls, 0, "Disabled bailian-plan must make 0 CLI calls even when bailian-api is ON");
+  assert.equal(indepApiOn.freeTierStatus, "ok", "Enabled bailian-api must still fetch free tier when bailian-plan is OFF");
+  assert.ok(indepApiCalls >= 1);
+
+  defaultQuotaEngine.setChannelEnabled("bailian-plan", true, "bl-indep");
+  defaultQuotaEngine.setChannelEnabled("bailian-api", false, "bl-indep");
+  let indepPlanCalls2 = 0;
+  let indepApiCalls2 = 0;
+  const indepPlanOn = await fetchQuota(
+    { id: "bailian-plan", name: "百炼套餐", adapter: "local_auto", baseUrl: "" },
+    { id: "bl-indep", label: "indep", authRef: "" },
+    fetch,
+    {
+      blBin: "/usr/local/bin/bl",
+      execBl: async (args) => {
+        indepPlanCalls2 += 1;
+        if (args[1] === "coding-plan") return { stdout: JSON.stringify({ plan: "Coding Plan", five_hour: { usedPercent: 12 } }) };
+        return { stdout: "{}" };
+      },
+    },
+    { force: true },
+  );
+  const indepApiOff = await fetchQuota(
+    { id: "bailian-api", name: "阿里云百炼 按量 API", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" },
+    { id: "bl-indep", label: "indep", authRef: "" },
+    fetch,
+    { blBin: "/usr/local/bin/bl", execBl: async () => { indepApiCalls2 += 1; return { stdout: sanitizedFreeTierJson }; } },
+    { force: true },
+  );
+  assert.equal(indepPlanOn.windows.length, 1, "Enabled bailian-plan must still fetch plan quota when bailian-api is OFF");
+  assert.equal(indepPlanOn.unifiedRecord?.status, "ok");
+  assert.ok(indepPlanCalls2 >= 1);
+  assert.equal(indepApiOff.freeTierStatus, "disabled");
+  assert.equal(indepApiCalls2, 0, "Disabled bailian-api must make 0 CLI calls even when bailian-plan is ON");
+
+  // 5e. UI invariants: bailian-plan + bailian-api in PROV_UNOFFICIAL_IDS (not bailian-intl), dual-block card, expandable details, no "主账号" fallback
   const unoffMatch = PROV_JS.match(/const PROV_UNOFFICIAL_IDS = new Set\(\[([\s\S]*?)\]\);/);
-  assert.ok(unoffMatch && unoffMatch[1].includes('"bailian-api"'), "bailian-api must be in PROV_UNOFFICIAL_IDS for 2x (360s) refresh & per-account toggle");
-  assert.equal(unoffMatch[1].includes('"bailian-plan"') || unoffMatch[1].includes('"bailian-intl"'), false, "Plan cards must NOT be marked unofficial");
+  assert.ok(unoffMatch && unoffMatch[1].includes('"bailian-api"') && unoffMatch[1].includes('"bailian-plan"'), "bailian-plan and bailian-api must be in PROV_UNOFFICIAL_IDS for unified 2x (360s) refresh & per-account toggle");
+  assert.equal(unoffMatch[1].includes('"bailian-intl"'), false, "International Bailian card must NOT be marked unofficial");
   assert.equal(PROV_JS.includes("粘贴百炼通用按量 API Key"), false, "bailian-api card body must NOT render inline API Key input");
   assert.equal(PROV_JS.includes("按量 API · Key 连通状态"), false, "bailian-api card body must NOT render Key Connectivity prompt box");
   assert.ok(PROV_JS.includes("展开模型明细"), "bailian-api card must still render Free Tier expandable details");

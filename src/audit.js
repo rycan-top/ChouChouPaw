@@ -102,7 +102,8 @@ function readRecentDiskAuditEvents(maxAgeMs, limit) {
       const tsStr = String(rec.timestamp || rec.ts || "");
       const tsMs = tsStr ? Date.parse(tsStr) : 0;
       if (!Number.isFinite(tsMs) || tsMs < cutoff) break;
-      // Exclude local test-runner and internal non-MCP entries from the live MCP execution feed.
+      // Exclude local test-runner, transport-layer, and internal non-MCP entries from the live MCP execution feed.
+      if (rec.kind === "transport" || String(rec.tool || "").startsWith("__transport__:")) continue;
       if (rec.client_id === "local-test" || String(rec.caller || "").includes("本地测试")) continue;
       const cleanCaller = normalizeMcpCaller(rec.caller);
       if (!cleanCaller) continue;
@@ -224,6 +225,29 @@ function summarizeArgs(args) {
 }
 
 /**
+ * Append a dedicated MCP transport-layer audit event (initialize / tools/list)
+ * kept strictly separate from tool invocation counts and exploration budgets.
+ */
+export function appendTransportAuditEvent(entry, logPathOverride) {
+  const rpcMethod = String(entry?.rpcMethod || entry?.rpc_method || "unknown").trim();
+  appendAuditLog(
+    {
+      kind: "transport",
+      tool: `__transport__:${rpcMethod}`,
+      rpc_method: rpcMethod,
+      ok: entry?.ok !== false,
+      outcome: entry?.ok === false ? "error" : "ok",
+      status: entry?.status ?? 200,
+      durationMs: typeof entry?.durationMs === "number" ? entry.durationMs : 0,
+      response_chars: typeof entry?.responseChars === "number" ? entry.responseChars : (Number(entry?.response_chars) || 0),
+      caller: entry?.caller || null,
+      client_id: entry?.clientId ?? entry?.client_id ?? null,
+    },
+    logPathOverride,
+  );
+}
+
+/**
  * Append a single redacted audit record as JSONL. Best-effort; never throws.
  */
 export function appendAuditLog(entry, logPathOverride) {
@@ -329,10 +353,31 @@ export function summarizeAuditEntries(rawEntries, opts = {}) {
   const last24h = [];
   const cutoff5h = nowMs - WINDOW_MS_MAP["5h"];
   const cutoff24h = nowMs - WINDOW_MS_MAP["24h"];
+  const transportCalls = {
+    total: 0,
+    initialize: 0,
+    tools_list: 0,
+    other: 0,
+    total_response_chars: 0,
+  };
 
   for (const rec of rawEntries || []) {
     if (!rec || typeof rec !== "object") continue;
     const tsMs = rec.timestamp ? Date.parse(rec.timestamp) : (rec.ts ? Date.parse(rec.ts) : 0);
+    const safeTsMs = Number.isFinite(tsMs) ? tsMs : 0;
+    const isTransport = rec.kind === "transport" || String(rec.tool || "").startsWith("__transport__:");
+    if (isTransport) {
+      if (!cutoffMs || safeTsMs >= cutoffMs) {
+        transportCalls.total += 1;
+        const m = String(rec.rpc_method || String(rec.tool || "").replace(/^__transport__:/, ""));
+        if (m === "initialize") transportCalls.initialize += 1;
+        else if (m === "tools/list") transportCalls.tools_list += 1;
+        else transportCalls.other += 1;
+        const rc = Number(rec.response_chars || 0);
+        if (Number.isFinite(rc) && rc > 0) transportCalls.total_response_chars += rc;
+      }
+      continue;
+    }
     const { outcome, error_kind } = inferAuditOutcome(rec);
     const item = {
       ...rec,
@@ -340,7 +385,7 @@ export function summarizeAuditEntries(rawEntries, opts = {}) {
       ...(error_kind ? { error_kind } : {}),
       _outcome: outcome,
       _error_kind: error_kind,
-      _tsMs: Number.isFinite(tsMs) ? tsMs : 0,
+      _tsMs: safeTsMs,
     };
     if (item._tsMs >= cutoff5h) last5h.push(item);
     if (item._tsMs >= cutoff24h) last24h.push(item);
@@ -358,9 +403,17 @@ export function summarizeAuditEntries(rawEntries, opts = {}) {
   let waitCalls = 0;
   let waitPollsTotal = 0;
   let estimatedSavedCalls = 0;
+  let dedupHitsTotal = 0;
+  let dedupSavedCharsTotal = 0;
+  let forceRereadTotal = 0;
+  let subStepsTotal = 0;
 
   for (const r of enriched) {
     counts.total += 1;
+    subStepsTotal += Math.max(1, Number(r.sub_steps ?? r.batch_steps ?? 1) || 1);
+    if (r.stub_reason) dedupHitsTotal += 1;
+    if (typeof r.dedup_saved_chars === "number" && r.dedup_saved_chars > 0) dedupSavedCharsTotal += r.dedup_saved_chars;
+    if (r.force_reread) forceRereadTotal += 1;
     if (r._outcome === "ok") counts.ok += 1;
     else if (r._outcome === "blocked") counts.blocked += 1;
     else if (r._outcome === "pending_approval") counts.pending_approval += 1;
@@ -437,6 +490,17 @@ export function summarizeAuditEntries(rawEntries, opts = {}) {
         avg_wait_polls: waitCalls ? Number((waitPollsTotal / waitCalls).toFixed(1)) : 0,
         estimated_saved_calls: estimatedSavedCalls,
       },
+      exploration_governance: {
+        sub_steps_total: subStepsTotal,
+        dedup_hits: dedupHitsTotal,
+        dedup_saved_chars: dedupSavedCharsTotal,
+        force_reread_count: forceRereadTotal,
+        force_reread_rate:
+          dedupHitsTotal + forceRereadTotal > 0
+            ? Number((forceRereadTotal / (dedupHitsTotal + forceRereadTotal)).toFixed(4))
+            : 0,
+      },
+      transport_calls: transportCalls,
     },
   };
 }

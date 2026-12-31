@@ -176,16 +176,128 @@ function bchVersionBits(version) {
   return (version << 12) | rem;
 }
 
-function buildMatrix(text) {
+const MASK_FNS = [
+  (r, c) => (r + c) % 2 === 0,
+  (r) => r % 2 === 0,
+  (_r, c) => c % 3 === 0,
+  (r, c) => (r + c) % 3 === 0,
+  (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+  (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+  (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+  (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+];
+
+function writeFormatBits(modules, size, ecBits, maskId) {
+  // ISO/IEC 18004 Figure 25: bit 14 (MSB) -> bit 0 (LSB).
+  // Copy 1 (top-left): (8,0..5) = bits 14..9, (8,7)=bit 8, (8,8)=bit 7, (7,8)=bit 6, (5..0,8)=bits 5..0
+  // Copy 2 (bottom-left & top-right): (size-1..size-7, 8) = bits 14..8 (leaving dark module at (size-8, 8) untouched),
+  //                                   (8, size-8..size-1) = bits 7..0
+  const fmt = bchFormatBits(ecBits, maskId);
+  const bit = (k) => (fmt >>> k) & 1;
+
+  for (let i = 0; i <= 5; i += 1) modules[8][i] = bit(14 - i);
+  modules[8][7] = bit(8);
+  modules[8][8] = bit(7);
+  modules[7][8] = bit(6);
+  for (let i = 0; i <= 5; i += 1) modules[5 - i][8] = bit(5 - i);
+
+  for (let i = 0; i < 7; i += 1) modules[size - 1 - i][8] = bit(14 - i);
+  modules[size - 8][8] = 1; // Dark module (ISO/IEC 18004)
+  for (let i = 0; i < 8; i += 1) modules[8][size - 8 + i] = bit(7 - i);
+}
+
+function penaltyScore(modules, size) {
+  let score = 0;
+
+  // N1: Adjacent modules in row/column of same color (5+ in a row)
+  for (let r = 0; r < size; r += 1) {
+    let runColor = modules[r][0];
+    let runLen = 1;
+    for (let c = 1; c < size; c += 1) {
+      if (modules[r][c] === runColor) {
+        runLen += 1;
+      } else {
+        if (runLen >= 5) score += 3 + (runLen - 5);
+        runColor = modules[r][c];
+        runLen = 1;
+      }
+    }
+    if (runLen >= 5) score += 3 + (runLen - 5);
+  }
+  for (let c = 0; c < size; c += 1) {
+    let runColor = modules[0][c];
+    let runLen = 1;
+    for (let r = 1; r < size; r += 1) {
+      if (modules[r][c] === runColor) {
+        runLen += 1;
+      } else {
+        if (runLen >= 5) score += 3 + (runLen - 5);
+        runColor = modules[r][c];
+        runLen = 1;
+      }
+    }
+    if (runLen >= 5) score += 3 + (runLen - 5);
+  }
+
+  // N2: 2x2 blocks of same color
+  for (let r = 0; r < size - 1; r += 1) {
+    for (let c = 0; c < size - 1; c += 1) {
+      const v = modules[r][c];
+      if (v === modules[r][c + 1] && v === modules[r + 1][c] && v === modules[r + 1][c + 1]) {
+        score += 3;
+      }
+    }
+  }
+
+  // N3: Finder-like 1:1:3:1:1 patterns with 4 light modules on either side
+  const isPatA = (get, i) => (
+    get(i) === 1 && get(i + 1) === 0 && get(i + 2) === 1 && get(i + 3) === 1 &&
+    get(i + 4) === 1 && get(i + 5) === 0 && get(i + 6) === 1 &&
+    get(i + 7) === 0 && get(i + 8) === 0 && get(i + 9) === 0 && get(i + 10) === 0
+  );
+  const isPatB = (get, i) => (
+    get(i) === 0 && get(i + 1) === 0 && get(i + 2) === 0 && get(i + 3) === 0 &&
+    get(i + 4) === 1 && get(i + 5) === 0 && get(i + 6) === 1 && get(i + 7) === 1 &&
+    get(i + 8) === 1 && get(i + 9) === 0 && get(i + 10) === 1
+  );
+  for (let r = 0; r < size; r += 1) {
+    const row = modules[r];
+    const get = (idx) => row[idx];
+    for (let c = 0; c <= size - 11; c += 1) {
+      if (isPatA(get, c) || isPatB(get, c)) score += 40;
+    }
+  }
+  for (let c = 0; c < size; c += 1) {
+    const get = (idx) => modules[idx][c];
+    for (let r = 0; r <= size - 11; r += 1) {
+      if (isPatA(get, r) || isPatB(get, r)) score += 40;
+    }
+  }
+
+  // N4: Proportion of dark modules vs 50%
+  let dark = 0;
+  for (let r = 0; r < size; r += 1) {
+    for (let c = 0; c < size; c += 1) {
+      dark += modules[r][c];
+    }
+  }
+  const total = size * size;
+  const k = Math.floor(Math.abs(dark * 20 - total * 10) / total);
+  score += k * 10;
+
+  return score;
+}
+
+export function buildQrMatrix(text, { mask = -1 } = {}) {
   const bytes = Buffer.from(String(text || ""), "utf8");
   const spec = chooseVersion(bytes.length);
   const size = spec.v * 4 + 17;
-  const modules = Array.from({ length: size }, () => new Uint8Array(size));
+  const base = Array.from({ length: size }, () => new Uint8Array(size));
   const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
 
   const setFunc = (r, c, dark) => {
     if (r < 0 || c < 0 || r >= size || c >= size) return;
-    modules[r][c] = dark ? 1 : 0;
+    base[r][c] = dark ? 1 : 0;
     isFunc[r][c] = 1;
   };
 
@@ -273,39 +385,45 @@ function buildMatrix(text) {
           bit = (codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
           bitIdx += 1;
         }
-        modules[r][c] = bit;
+        base[r][c] = bit;
       }
     }
     upward = !upward;
   }
 
-  // Apply Mask 0 ((r + c) % 2 === 0) — simple and standard, plus write format info for ECC M (00) + Mask 0
-  const maskId = 0;
-  for (let r = 0; r < size; r += 1) {
-    for (let c = 0; c < size; c += 1) {
-      if (!isFunc[r][c] && ((r + c) % 2 === 0)) {
-        modules[r][c] ^= 1;
+  // Evaluate candidate mask(s) and pick the lowest penalty (ISO/IEC 18004)
+  // ECC Level M has format indicator 00 (binary)
+  const candidates = mask >= 0 && mask <= 7 ? [mask] : [0, 1, 2, 3, 4, 5, 6, 7];
+  let bestMask = candidates[0];
+  let bestModules = null;
+  let bestScore = Infinity;
+
+  for (const mId of candidates) {
+    const maskFn = MASK_FNS[mId];
+    const mat = base.map((row) => Uint8Array.from(row));
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c < size; c += 1) {
+        if (!isFunc[r][c] && maskFn(r, c)) {
+          mat[r][c] ^= 1;
+        }
       }
+    }
+    writeFormatBits(mat, size, 0b00, mId);
+    const sc = candidates.length === 1 ? 0 : penaltyScore(mat, size);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestMask = mId;
+      bestModules = mat;
     }
   }
 
-  // ECC Level M has format indicator 00 (binary)
-  const fmt = bchFormatBits(0b00, maskId);
-  for (let i = 0; i <= 5; i += 1) modules[8][i] = (fmt >>> i) & 1;
-  modules[8][7] = (fmt >>> 6) & 1;
-  modules[8][8] = (fmt >>> 7) & 1;
-  modules[7][8] = (fmt >>> 8) & 1;
-  for (let i = 9; i < 15; i += 1) modules[14 - i][8] = (fmt >>> i) & 1;
-
-  for (let i = 0; i < 8; i += 1) modules[size - 1 - i][8] = (fmt >>> i) & 1;
-  for (let i = 8; i < 15; i += 1) modules[8][size - 15 + i] = (fmt >>> i) & 1;
-
-  return { size, modules };
+  return { version: spec.v, mask: bestMask, size, modules: bestModules };
 }
 
-export function renderQrSvg(text, { quietZone = 3, fg = "#141414", bg = "#FFFFFF", sizePx = 220 } = {}) {
-  const { size, modules } = buildMatrix(text);
-  const full = size + quietZone * 2;
+export function renderQrSvg(text, { quietZone = 4, fg = "#141414", bg = "#FFFFFF", sizePx = 220, mask = -1 } = {}) {
+  const qz = Math.max(4, Number.isFinite(Number(quietZone)) ? Math.floor(Number(quietZone)) : 4);
+  const { size, modules } = buildQrMatrix(text, { mask });
+  const full = size + qz * 2;
   const parts = [];
   for (let r = 0; r < size; r += 1) {
     let runStart = -1;
@@ -314,10 +432,10 @@ export function renderQrSvg(text, { quietZone = 3, fg = "#141414", bg = "#FFFFFF
       if (dark && runStart < 0) {
         runStart = c;
       } else if (!dark && runStart >= 0) {
-        parts.push(`M${runStart + quietZone},${r + quietZone}h${c - runStart}v1h-${c - runStart}z`);
+        parts.push(`M${runStart + qz},${r + qz}h${c - runStart}v1h-${c - runStart}z`);
         runStart = -1;
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${full} ${full}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges" role="img" aria-label="手机配对二维码"><rect width="${full}" height="${full}" fill="${bg}" rx="2"/><path d="${parts.join("")}" fill="${fg}"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${full} ${full}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges" role="img" aria-label="手机配对二维码"><rect width="${full}" height="${full}" fill="${bg}"/><path d="${parts.join("")}" fill="${fg}" shape-rendering="crispEdges"/></svg>`;
 }

@@ -371,6 +371,7 @@
     updateCollapsedMoreBadge();
     renderSettingsPageVisibilityChips();
   }
+  window.__gcRefreshNavTabs = renderNavTabs;
 
   function getTabNumericBadge(tabId) {
     const meta = TAB_META[tabId];
@@ -1155,7 +1156,7 @@
       "本机地址：" + window.location.origin,
       tunnelSummary.url ? ("组网地址：" + tunnelSummary.url) : "组网：仅本机",
       "本次运行：" + formatUptime(),
-      "点击打开服务器页 · 右键复制本机地址",
+      "点击打开 MCP 网络连接 · 右键复制本机地址",
     ].join("\n");
   }
 
@@ -1176,7 +1177,13 @@
   });
 
   document.getElementById("sidebarStatusLine")?.addEventListener("click", () => {
-    window.__openCooperationTab?.("hosts");
+    window.__openCooperationTab?.("mcp");
+    requestAnimationFrame(() => {
+      const netFold = document.getElementById("mcpNetFold");
+      if (netFold) netFold.open = true;
+      const target = document.getElementById("mcpTunnelInlineCard") || netFold;
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
   });
   document.getElementById("sidebarStatusLine")?.addEventListener("contextmenu", async (e) => {
     e.preventDefault();

@@ -9,6 +9,14 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { getEffectiveBudgetTier } from "../control.js";
+import {
+  clearClientLedger,
+  getExplorationBudgetState,
+  lookupBootstrapLedger,
+  recordBootstrapLedger,
+  resolveGovernanceClientKey,
+  setCallGovernanceMeta,
+} from "../exploration_governance.js";
 import { spillOversizedOutput } from "../response_guard.js";
 import { findTaskMetaByWorktreePath, isRecordedWorktreePath } from "../worktree.js";
 
@@ -25,6 +33,80 @@ const READ_ONLY_ANNOTATIONS = {
   idempotentHint: true,
   openWorldHint: false,
 };
+
+export const HANDOFF_ROTATE_MAX_BYTES = 6_000;
+const HANDOFF_MAX_ARCHIVES = 20;
+
+/**
+ * Compress an oversized HANDOFF.md into a bounded recent view while preserving
+ * the header, Goal, Next Steps, and latest sections.
+ */
+export function compressHandoffText(rawText, maxChars = HANDOFF_ROTATE_MAX_BYTES) {
+  const text = String(rawText || "");
+  if (text.length <= maxChars) return text;
+  const sections = text.split(/(?=^##\s+)/m);
+  const header = sections[0] || "";
+  const rest = sections.slice(1);
+  const priorityRe = /^##\s+(?:Goal|In Progress|Next Steps|Verification)/i;
+  const kept = [header.slice(0, 600)];
+  let budget = Math.max(800, maxChars - kept[0].length - 160);
+  const selected = [];
+  for (const sec of rest) {
+    if (priorityRe.test(sec)) selected.push(sec);
+  }
+  const others = rest.filter((s) => !priorityRe.test(s));
+  for (const sec of [...selected, ...others.slice(-2)]) {
+    if (budget <= 120) break;
+    const chunk = sec.length > budget ? `${sec.slice(0, budget - 24)}\n...[trimmed]\n` : sec;
+    kept.push(chunk);
+    budget -= chunk.length;
+  }
+  return `${kept.join("\n").trim()}\n\n> [HANDOFF rotated/compressed from ${text.length} chars; full history archived in .handoff-archive/]\n`;
+}
+
+/**
+ * Archive existing HANDOFF.md into <ws>/.handoff-archive/ when it exceeds maxBytes
+ * (or when force=true) so old context is never lost while active HANDOFF stays compact.
+ */
+export async function rotateHandoffFile(
+  workspaceDir,
+  { maxBytes = HANDOFF_ROTATE_MAX_BYTES, maxArchives = HANDOFF_MAX_ARCHIVES, force = false } = {},
+) {
+  const ws = path.resolve(workspaceDir);
+  const handoffPath = path.join(ws, "HANDOFF.md");
+  if (!(await fileExists(handoffPath))) return { rotated: false, archivePath: null };
+  const existing = await fsp.readFile(handoffPath, "utf8");
+  const bytes = Buffer.byteLength(existing, "utf8");
+  if (!force && bytes <= maxBytes) return { rotated: false, archivePath: null, bytes };
+
+  const archiveDir = path.join(ws, ".handoff-archive");
+  await fsp.mkdir(archiveDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const rand = crypto.randomBytes(2).toString("hex");
+  const archiveName = `HANDOFF-${stamp}-${rand}.md`;
+  const archivePath = path.join(archiveDir, archiveName);
+  await fsp.writeFile(archivePath, existing, "utf8");
+
+  try {
+    const files = (await fsp.readdir(archiveDir))
+      .filter((f) => f.startsWith("HANDOFF-") && f.endsWith(".md"))
+      .sort();
+    if (files.length > maxArchives) {
+      for (const old of files.slice(0, files.length - maxArchives)) {
+        await fsp.unlink(path.join(archiveDir, old)).catch(() => {});
+      }
+    }
+  } catch {}
+
+  const compressed = compressHandoffText(existing, maxBytes);
+  await fsp.writeFile(handoffPath, compressed, "utf8");
+  return {
+    rotated: true,
+    archivePath,
+    previousBytes: bytes,
+    newBytes: Buffer.byteLength(compressed, "utf8"),
+  };
+}
 
 const WRITE_ANNOTATIONS = {
   readOnlyHint: false,
@@ -294,7 +376,11 @@ export function registerWorkspaceTools(server) {
         const sections = [`Workspace: ${ws}`];
 
         if (await fileExists(handoffPath)) {
-          const content = await fsp.readFile(handoffPath, "utf8");
+          const rawContent = await fsp.readFile(handoffPath, "utf8");
+          const content =
+            offset === 0 && Buffer.byteLength(rawContent, "utf8") > HANDOFF_ROTATE_MAX_BYTES
+              ? compressHandoffText(rawContent, Math.min(cap, HANDOFF_ROTATE_MAX_BYTES))
+              : rawContent;
           sections.push(`=== HANDOFF.md (${handoffPath}) ===\n${content}`);
         } else {
           sections.push(`=== HANDOFF.md ===\n(not found)`);
@@ -347,12 +433,16 @@ export function registerWorkspaceTools(server) {
         const handoffPath = path.join(ws, "HANDOFF.md");
         const formatList = (arr) => (arr && arr.length ? arr.map((x) => `- ${x}`).join("\n") : "- (none)");
 
-        const md = [
+        const prevRot = await rotateHandoffFile(ws, { maxBytes: 1_000, force: false }).catch(() => ({ rotated: false, archivePath: null }));
+        const archiveNote = prevRot.rotated && prevRot.archivePath
+          ? `\n- **Previous Archive**: \`.handoff-archive/${path.basename(prevRot.archivePath)}\``
+          : "";
+        let md = [
           `# HANDOFF`,
           ``,
           `- **Updated At**: ${new Date().toISOString()}`,
           `- **Updated By**: ${updated_by}`,
-          `- **Workspace**: \`${ws}\``,
+          `- **Workspace**: \`${ws}\`${archiveNote}`,
           ``,
           `## Goal`,
           goal,
@@ -374,8 +464,15 @@ export function registerWorkspaceTools(server) {
           ``,
         ].join("\n");
 
+        if (Buffer.byteLength(md, "utf8") > HANDOFF_ROTATE_MAX_BYTES) {
+          md = compressHandoffText(md, HANDOFF_ROTATE_MAX_BYTES);
+        }
+
         await fsp.writeFile(handoffPath, md, "utf8");
-        return textResult(`Updated ${handoffPath} (${Buffer.byteLength(md, "utf8")} bytes).`);
+        clearClientLedger(resolveGovernanceClientKey());
+        return textResult(
+          `Updated ${handoffPath} (${Buffer.byteLength(md, "utf8")} bytes${prevRot.rotated ? `; archived previous to .handoff-archive/${path.basename(prevRot.archivePath)}` : ""}).`,
+        );
       } catch (err) {
         return textResult(`Error writing HANDOFF.md: ${err.message}`, true);
       }
@@ -423,9 +520,10 @@ export function registerWorkspaceTools(server) {
       workspace_dir: z.string().optional(),
       include_plan: z.boolean().optional().default(true),
       max_doc_chars: z.number().int().min(400).max(8000).optional().default(1800),
+      force_reread: z.boolean().optional(),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ workspace_dir, include_plan = true, max_doc_chars = 1800 }) => {
+    async ({ workspace_dir, include_plan = true, max_doc_chars = 1800, force_reread = false }) => {
       try {
         const ws = getEffectiveWorkspaceDir(workspace_dir);
         const gitBin = resolveGit();
@@ -496,7 +594,38 @@ export function registerWorkspaceTools(server) {
           .update(JSON.stringify({ w: payload.workspace, b: payload.branch, s: payload.git_status_short, h: payload.handoff_summary }))
           .digest("hex")
           .slice(0, 12);
-        return textResult(JSON.stringify(payload));
+        const serialized = JSON.stringify(payload);
+        const callerKey = resolveGovernanceClientKey();
+        const nowMs = Date.now();
+        const bState = getExplorationBudgetState(callerKey, { nowMs });
+        const bootHit = lookupBootstrapLedger({
+          clientKey: callerKey,
+          workspaceDir: ws,
+          contextVersion: payload.context_version,
+          forceReread: Boolean(force_reread),
+          nowMs,
+        });
+        if (bootHit.hit === "stub") {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: bootHit.reason,
+            dedup_saved_chars: bootHit.savedChars,
+            budget_stage: bState.stage,
+          });
+          return textResult(bootHit.stub);
+        }
+        if (force_reread) {
+          setCallGovernanceMeta(callerKey, { force_reread: true, budget_stage: bState.stage });
+        }
+        recordBootstrapLedger({
+          clientKey: callerKey,
+          workspaceDir: ws,
+          contextVersion: payload.context_version,
+          branch: payload.branch,
+          dirtyCount: statusLines.length,
+          rawChars: serialized.length,
+          nowMs,
+        });
+        return textResult(serialized);
       } catch (err) {
         return textResult(JSON.stringify({ ok: false, error: err.message }), true);
       }

@@ -12,6 +12,17 @@ import { createFileSnapshot, listFileSnapshots, rollbackFileSnapshot } from "../
 import { toolEvents } from "../audit.js";
 import { currentCaller } from "../caller_context.js";
 import { getEffectiveBudgetTier } from "../control.js";
+import {
+  clearClientLedger,
+  getExplorationBudgetState,
+  invalidateFileInAllLedgers,
+  lookupFileReadLedger,
+  lookupSearchLedger,
+  recordFileReadLedger,
+  recordSearchLedger,
+  resolveGovernanceClientKey,
+  setCallGovernanceMeta,
+} from "../exploration_governance.js";
 import { spillOversizedOutput } from "../response_guard.js";
 import { getEffectiveWorkspaceDir, readWorkspaceStateSync } from "./workspace.js";
 import { generateRepoMap } from "../repo_map.js";
@@ -35,6 +46,7 @@ const READ_FILE_STUB_MIN_CHARS = 350;
 
 export function resetReadFileCache() {
   readFileCache.clear();
+  clearClientLedger();
 }
 
 function invalidateReadFileCache(fullPath) {
@@ -42,6 +54,7 @@ function invalidateReadFileCache(fullPath) {
   for (const [key, entry] of readFileCache.entries()) {
     if (entry.fullPath === fullPath) readFileCache.delete(key);
   }
+  invalidateFileInAllLedgers(fullPath);
 }
 
 function resolveStableReadCallerKey() {
@@ -578,14 +591,89 @@ function clipSearchLine(line) {
   return `${s.slice(0, MAX_SEARCH_LINE_CHARS)}… [line truncated +${s.length - MAX_SEARCH_LINE_CHARS} chars]`;
 }
 
-function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.") {
-  if (!lines.length) return emptyMsg;
-  const shown = lines.slice(0, maxResults).map(clipSearchLine);
-  let extra = "";
-  if (lines.length > maxResults) {
-    const fileSet = new Set(lines.map((l) => String(l).split(":")[0]).filter(Boolean));
-    extra = `\n... [还有 ${lines.length - maxResults} 条命中未显示（分布于 ${fileSet.size} 个文件）；请缩小 directory、增加 name_pattern 或细化 content_query]`;
+export function isPollutedSearchPath(filePath) {
+  const norm = String(filePath || "").replace(/\\/g, "/");
+  if (!norm) return { polluted: false, kind: null };
+  if (/(?:^|\/)(?:dist|build|coverage|__generated__|\.next|vendor|node_modules)\//i.test(norm) || /\.(?:min\.js|min\.css|map|lock|lockb)$/i.test(norm)) {
+    return { polluted: true, kind: "generated" };
   }
+  if (/(?:^|\/)(?:i18n|locales?|translations?|lang)\//i.test(norm) || /(?:^|\/)i18n\.[cm]?[jt]sx?$/i.test(norm)) {
+    return { polluted: true, kind: "i18n" };
+  }
+  if (/\.(?:css|scss|sass|less|styl)$/i.test(norm)) {
+    return { polluted: true, kind: "style" };
+  }
+  return { polluted: false, kind: null };
+}
+
+export function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.", { namePattern = "", maxPerFile = 3 } = {}) {
+  if (!lines.length) return emptyMsg;
+  const patternLower = String(namePattern || "").toLowerCase();
+  const explicitStyleOrI18n = /(?:css|scss|less|styl|i18n|locale|lang)/.test(patternLower);
+
+  const primaryLines = [];
+  const deprioritizedLines = [];
+  let excludedGenerated = 0;
+  for (const line of lines) {
+    const filePart = String(line || "").split(":")[0];
+    const poll = isPollutedSearchPath(filePart);
+    if (poll.polluted && !explicitStyleOrI18n) {
+      if (poll.kind === "generated") {
+        excludedGenerated += 1;
+        continue;
+      }
+      deprioritizedLines.push(line);
+    } else {
+      primaryLines.push(line);
+    }
+  }
+
+  const ordered = primaryLines.length > 0 ? primaryLines : deprioritizedLines;
+  if (!ordered.length) return emptyMsg;
+
+  // Aggregate by file: cap representative lines per file so one noisy file cannot crowd out others
+  const byFile = new Map();
+  for (const line of ordered) {
+    const filePart = String(line || "").split(":")[0] || "(unknown)";
+    let arr = byFile.get(filePart);
+    if (!arr) {
+      arr = [];
+      byFile.set(filePart, arr);
+    }
+    arr.push(line);
+  }
+
+  const perFileCap = byFile.size > 1 ? Math.max(1, maxPerFile) : maxResults;
+  const shown = [];
+  let omittedSameFile = 0;
+  let remainingFiles = 0;
+  for (const [fileKey, fileLines] of byFile.entries()) {
+    if (shown.length >= maxResults) {
+      remainingFiles += 1;
+      continue;
+    }
+    const take = Math.min(perFileCap, maxResults - shown.length, fileLines.length);
+    for (let i = 0; i < take; i += 1) {
+      shown.push(clipSearchLine(fileLines[i]));
+    }
+    if (fileLines.length > take) {
+      const more = fileLines.length - take;
+      omittedSameFile += more;
+      shown.push(`  ... (+${more} more hits in ${path.basename(fileKey)})`);
+    }
+  }
+
+  const notes = [];
+  if (remainingFiles > 0 || omittedSameFile > 0) {
+    notes.push(`共 ${byFile.size} 个文件匹配${remainingFiles > 0 ? `，另有 ${remainingFiles} 个文件未展开` : ""}`);
+  }
+  if (primaryLines.length > 0 && deprioritizedLines.length > 0) {
+    notes.push(`已降权排除 ${deprioritizedLines.length} 条 i18n/样式命中（如需查看请指定 name_pattern）`);
+  }
+  if (excludedGenerated > 0) {
+    notes.push(`已排除 ${excludedGenerated} 条生成/压缩文件命中`);
+  }
+  const extra = notes.length ? `\n... [${notes.join("；")}]` : "";
   return truncateText(shown.join("\n") + extra, MAX_SEARCH_TOTAL_CHARS);
 }
 
@@ -600,9 +688,10 @@ export function registerFileTools(server) {
       tail_lines: z.number().int().min(1).max(2000).optional(),
       filter: z.string().min(1).optional().describe("Regex/substring filter"),
       context_lines: z.number().int().min(0).max(10).optional().default(2),
+      force_reread: z.boolean().optional(),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ path: inputPath, start_line, end_line, tail_lines, filter, context_lines = 2 }) => {
+    async ({ path: inputPath, start_line, end_line, tail_lines, filter, context_lines = 2, force_reread = false }, extra) => {
       try {
         const fullPath = resolveFileToolPath(inputPath, { preferExisting: true });
         if (!isDistilledLogPath(fullPath)) assertPathAllowed(fullPath);
@@ -623,11 +712,12 @@ export function registerFileTools(server) {
           return textResult(`No lines in range ${start}-${end} (file has ${lines.length} lines).`);
         }
 
-        const callerKey = resolveStableReadCallerKey();
+        const callerKey = resolveGovernanceClientKey();
         const contentHash = sha256Text(content);
         const nowMs = Date.now();
-        const stub = lookupReadFileStub({
-          callerKey,
+        const budgetState = getExplorationBudgetState(callerKey, { nowMs });
+        const ledgerLookup = lookupFileReadLedger({
+          clientKey: callerKey,
           fullPath,
           start,
           end,
@@ -637,27 +727,63 @@ export function registerFileTools(server) {
           stat,
           contentHash,
           totalLines: lines.length,
+          forceReread: Boolean(force_reread),
           nowMs,
         });
-        if (stub) return textResult(stub);
+        if (ledgerLookup.hit === "stub") {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: ledgerLookup.reason,
+            dedup_saved_chars: ledgerLookup.savedChars,
+            budget_stage: budgetState.stage,
+          });
+          return textResult(ledgerLookup.stub);
+        }
+        if (force_reread) {
+          setCallGovernanceMeta(callerKey, { force_reread: true, budget_stage: budgetState.stage });
+        }
 
         const tierCaps = READ_FILE_CAPS_BY_TIER[getEffectiveBudgetTier()] || READ_FILE_CAPS_BY_TIER.saver;
-        const finishRead = (outText, { untruncatedRange = false, cacheStart = start, cacheEnd = end } = {}) => {
-          recordReadFileCache({
-            callerKey,
-            fullPath,
-            start: cacheStart,
-            end: cacheEnd,
-            tailLines: tail_lines,
-            filter,
-            contextLines: context_lines,
-            stat,
-            contentHash,
-            totalLines: lines.length,
-            outputChars: outText.length,
-            untruncatedRange,
-            nowMs,
-          });
+        const stageCap = budgetState.enabled && budgetState.stage > 0 ? budgetState.stageCap : Infinity;
+        const stepCap = typeof extra?.__stepBudgetChars === "number" && extra.__stepBudgetChars >= 200 ? extra.__stepBudgetChars : Infinity;
+        const effectiveRangedCap = Math.min(tierCaps.ranged, stageCap, stepCap);
+        const effectiveWholeCap = Math.min(tierCaps.whole, stageCap, stepCap);
+
+        const finishRead = (outText, { untruncatedRange = false, cacheStart = start, cacheEnd = end, cachedIntervals = null } = {}) => {
+          if (Array.isArray(cachedIntervals) && cachedIntervals.length > 0) {
+            for (const iv of cachedIntervals) {
+              recordFileReadLedger({
+                clientKey: callerKey,
+                fullPath,
+                start: iv.start,
+                end: iv.end,
+                tailLines: tail_lines,
+                filter,
+                contextLines: context_lines,
+                stat,
+                contentHash,
+                totalLines: lines.length,
+                outputChars: outText.length,
+                untruncatedRange: true,
+                nowMs,
+              });
+            }
+          } else {
+            recordFileReadLedger({
+              clientKey: callerKey,
+              fullPath,
+              start: cacheStart,
+              end: cacheEnd,
+              tailLines: tail_lines,
+              filter,
+              contextLines: context_lines,
+              stat,
+              contentHash,
+              totalLines: lines.length,
+              outputChars: outText.length,
+              untruncatedRange,
+              nowMs,
+            });
+          }
           return textResult(outText);
         };
 
@@ -692,9 +818,9 @@ export function registerFileTools(server) {
           }
           const header = `File: ${fullPath} (${hitIndices.length} filter hit(s) in lines ${start}-${end} of ${lines.length})\n\n`;
           const fullOut = header + outLines.join("\n");
-          if (fullOut.length <= tierCaps.ranged) return finishRead(fullOut);
+          if (fullOut.length <= effectiveRangedCap) return finishRead(fullOut);
           return finishRead(
-            `${fullOut.slice(0, tierCaps.ranged)}\n\n...[truncated ${fullOut.length - tierCaps.ranged} chars; narrow filter or pass start_line/end_line]`,
+            `${fullOut.slice(0, effectiveRangedCap)}\n\n...[truncated ${fullOut.length - effectiveRangedCap} chars; narrow filter or pass start_line/end_line]`,
           );
         }
 
@@ -714,34 +840,65 @@ export function registerFileTools(server) {
             );
           }
         }
-        const overlapTrim = hasExplicitRange
-          ? findPartialOverlapTrim({ callerKey, fullPath, start, end, filter, stat, contentHash, nowMs })
-          : null;
-        const effStart = overlapTrim ? overlapTrim.trimmedStart : start;
-        const effEnd = overlapTrim ? overlapTrim.trimmedEnd : end;
-        const slice = lines.slice(effStart - 1, effEnd);
-        const numbered = slice.map((line, i) => `${effStart + i}: ${line}`).join("\n");
-        const prefixNote = overlapTrim?.position === "prefix" ? overlapTrim.skippedNote : "";
-        const suffixNote = overlapTrim?.position === "suffix" ? overlapTrim.skippedNote : "";
-        const header = `File: ${fullPath} (lines ${effStart}-${effEnd} of ${lines.length})\n\n${prefixNote}`;
-        const cap = hasExplicitRange ? tierCaps.ranged : tierCaps.whole;
-        const fullOut = header + numbered + suffixNote;
-        if (fullOut.length <= cap) {
-          return finishRead(fullOut, { untruncatedRange: true, cacheStart: effStart, cacheEnd: effEnd });
+
+        // Design A (P1): Partial overlap delta — only emit uncovered line intervals
+        if (ledgerLookup.hit === "partial" && Array.isArray(ledgerLookup.uncovered) && ledgerLookup.uncovered.length > 0) {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: ledgerLookup.reason,
+            dedup_saved_chars: ledgerLookup.savedChars,
+            budget_stage: budgetState.stage,
+          });
+          const segments = ledgerLookup.uncovered.map((iv) => {
+            const segLines = lines.slice(iv.start - 1, iv.end).map((line, idx) => `${iv.start + idx}: ${line}`).join("\n");
+            return segLines;
+          });
+          const deltaHeader = `File: ${fullPath} (delta for lines ${start}-${end} of ${lines.length})\n[Skipped unchanged lines ${ledgerLookup.coveredSummary} already in conversation history; showing uncovered lines only]\n\n`;
+          const deltaFull = deltaHeader + segments.join("\n---\n");
+          const cap = hasExplicitRange ? effectiveRangedCap : effectiveWholeCap;
+          if (deltaFull.length <= cap) {
+            return finishRead(deltaFull, { cachedIntervals: ledgerLookup.uncovered });
+          }
+          const footerReserve = 170;
+          const bodyCap = Math.max(240, cap - footerReserve);
+          let cut = bodyCap;
+          const lastNl = deltaFull.lastIndexOf("\n", bodyCap);
+          if (lastNl > bodyCap * 0.7) cut = lastNl;
+          const kept = deltaFull.slice(0, cut);
+          const lastLineMatch = kept.match(/(?:^|\n)(\d+):[^\n]*$/);
+          const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : end;
+          const nextStart = actualEnd + 1;
+          const suggestedEnd = Math.min(lines.length, nextStart + 119);
+          return finishRead(
+            `${kept}\n\n...[truncated ${deltaFull.length - cut} chars | total_lines=${lines.length}, remaining=${nextStart}-${lines.length}. Next: start_line=${nextStart}, end_line=${suggestedEnd}]`,
+            { untruncatedRange: Boolean(lastLineMatch), cacheStart: ledgerLookup.uncovered[0].start, cacheEnd: actualEnd },
+          );
         }
-        const footerReserve = 160;
+
+        const slice = lines.slice(start - 1, end);
+        const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
+        const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
+        const cap = hasExplicitRange ? effectiveRangedCap : effectiveWholeCap;
+        const fullOut = header + numbered;
+        if (fullOut.length <= cap) {
+          return finishRead(fullOut, { untruncatedRange: true, cacheStart: start, cacheEnd: end });
+        }
+        const footerReserve = 180;
         const bodyCap = Math.max(240, cap - footerReserve);
         let cut = bodyCap;
         const lastNl = fullOut.lastIndexOf("\n", bodyCap);
         if (lastNl > bodyCap * 0.7) cut = lastNl;
         const kept = fullOut.slice(0, cut);
         const lastLineMatch = kept.match(/(?:^|\n)(\d+):[^\n]*$/);
-        const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : effEnd;
-        const nextLineHint = lastLineMatch ? ` Continue with start_line=${actualEnd + 1}.` : "";
+        const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : end;
+        const nextStart = actualEnd + 1;
+        const suggestedEnd = Math.min(lines.length, nextStart + 119);
+        const nextLineHint = lastLineMatch
+          ? ` total_lines=${lines.length}, shown=${start}-${actualEnd}, remaining=${nextStart}-${lines.length}. Continue with start_line=${nextStart}, end_line=${suggestedEnd}.`
+          : ` total_lines=${lines.length}.`;
         const omitted = fullOut.length - cut;
         return finishRead(
-          `${kept}\n\n...[truncated ${omitted} chars (${lines.length} lines).${nextLineHint} Pass start_line/end_line, tail_lines, or filter.]`,
-          { untruncatedRange: Boolean(lastLineMatch && actualEnd >= effStart), cacheStart: effStart, cacheEnd: actualEnd },
+          `${kept}\n\n...[truncated ${omitted} chars.${nextLineHint}]`,
+          { untruncatedRange: Boolean(lastLineMatch && actualEnd >= start), cacheStart: start, cacheEnd: actualEnd },
         );
       } catch (err) {
         return textResult(`Error reading file: ${err.message}`, true);
@@ -971,9 +1128,10 @@ export function registerFileTools(server) {
       name_pattern: z.string().optional(),
       content_query: z.string().optional(),
       max_results: z.number().int().min(1).max(MAX_SEARCH_MAX_RESULTS).optional().default(DEFAULT_SEARCH_MAX_RESULTS),
+      force_reread: z.boolean().optional(),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ directory, name_pattern, content_query, max_results }) => {
+    async ({ directory, name_pattern, content_query, max_results, force_reread = false }) => {
       try {
         const fullDir = resolveFileToolPath(directory, { preferExisting: true });
         assertPathAllowed(fullDir);
@@ -981,6 +1139,55 @@ export function registerFileTools(server) {
         if (!name_pattern && !content_query) {
           return textResult("Provide at least one of name_pattern or content_query.", true);
         }
+
+        const callerKey = resolveGovernanceClientKey();
+        const nowMs = Date.now();
+        const budgetState = getExplorationBudgetState(callerKey, { nowMs });
+        const effectiveMaxResults =
+          budgetState.enabled && budgetState.stage >= 1
+            ? Math.max(3, Math.floor((max_results || DEFAULT_SEARCH_MAX_RESULTS) / 2))
+            : max_results;
+        const searchArgs = { directory: fullDir, name_pattern: name_pattern || "", content_query: content_query || "", max_results: effectiveMaxResults };
+        const searchLookup = lookupSearchLedger({
+          clientKey: callerKey,
+          workspaceDir: fullDir,
+          args: searchArgs,
+          forceReread: Boolean(force_reread),
+          nowMs,
+        });
+        if (searchLookup.hit === "stub") {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: searchLookup.reason,
+            dedup_saved_chars: searchLookup.savedChars,
+            budget_stage: budgetState.stage,
+          });
+          return textResult(searchLookup.stub);
+        }
+        if (force_reread) {
+          setCallGovernanceMeta(callerKey, { force_reread: true, budget_stage: budgetState.stage });
+        }
+
+        const finishSearch = (outText, hitLines = []) => {
+          const sampleFilePaths = [];
+          for (const line of hitLines) {
+            const p = String(line || "").split(":")[0];
+            if (p && !sampleFilePaths.includes(p)) {
+              const abs = path.isAbsolute(p) ? p : path.resolve(fullDir, p);
+              if (fsSync.existsSync(abs)) sampleFilePaths.push(abs);
+            }
+            if (sampleFilePaths.length >= 5) break;
+          }
+          recordSearchLedger({
+            clientKey: callerKey,
+            workspaceDir: fullDir,
+            args: searchArgs,
+            hitsCount: hitLines.length,
+            rawChars: outText.length,
+            sampleFilePaths,
+            nowMs,
+          });
+          return textResult(outText);
+        };
 
         if (content_query) {
           const rgBin = findRipgrepBinary();
@@ -995,9 +1202,9 @@ export function registerFileTools(server) {
                 maxBuffer: 4 * 1024 * 1024,
               });
               const lines = stdout.trim().split("\n").filter(Boolean);
-              return textResult(formatSearchOutput(lines, max_results));
+              return finishSearch(formatSearchOutput(lines, effectiveMaxResults, "No matches found.", { namePattern: name_pattern }), lines);
             } catch (err) {
-              if (err.code === 1) return textResult("No matches found.");
+              if (err.code === 1) return finishSearch("No matches found.", []);
               // fall through to git grep / grep
             }
           }
@@ -1012,16 +1219,17 @@ export function registerFileTools(server) {
                 maxBuffer: 4 * 1024 * 1024,
               });
               const lines = stdout.trim().split("\n").filter(Boolean);
-              return textResult(formatSearchOutput(lines, max_results));
+              return finishSearch(formatSearchOutput(lines, effectiveMaxResults, "No matches found.", { namePattern: name_pattern }), lines);
             } catch (err) {
-              if (err.code === 1) return textResult("No matches found.");
+              if (err.code === 1) return finishSearch("No matches found.", []);
               // fall through to /usr/bin/grep
             }
           }
 
           if (process.platform === "win32") {
-            const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results });
-            return textResult(formatSearchOutput(raw.split("\n").filter(Boolean), max_results));
+            const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results: effectiveMaxResults });
+            const lines = raw.split("\n").filter(Boolean);
+            return finishSearch(formatSearchOutput(lines, effectiveMaxResults), lines);
           }
           const args = [
             "-rnI",
@@ -1041,14 +1249,15 @@ export function registerFileTools(server) {
               maxBuffer: 4 * 1024 * 1024,
             });
             const lines = stdout.trim().split("\n").filter(Boolean);
-            return textResult(formatSearchOutput(lines, max_results));
+            return finishSearch(formatSearchOutput(lines, effectiveMaxResults), lines);
           } catch (err) {
             if (err.code === 1) {
-              return textResult("No matches found.");
+              return finishSearch("No matches found.", []);
             }
             if (err.code === "ENOENT") {
-              const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results });
-              return textResult(formatSearchOutput(raw.split("\n").filter(Boolean), max_results));
+              const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results: effectiveMaxResults });
+              const lines = raw.split("\n").filter(Boolean);
+              return finishSearch(formatSearchOutput(lines, effectiveMaxResults), lines);
             }
             throw err;
           }
@@ -1061,16 +1270,17 @@ export function registerFileTools(server) {
                 maxBuffer: 4 * 1024 * 1024,
               });
               const lines = stdout.trim().split("\n").filter(Boolean);
-              const shown = lines.slice(0, max_results);
-              const extra = lines.length > max_results ? `\n... (${lines.length - max_results} more files)` : "";
-              return textResult(truncateText(shown.join("\n") + extra || "No matching files found."));
+              const shown = lines.slice(0, effectiveMaxResults);
+              const extra = lines.length > effectiveMaxResults ? `\n... (${lines.length - effectiveMaxResults} more files)` : "";
+              return finishSearch(truncateText(shown.join("\n") + extra || "No matching files found."), lines);
             } catch (err) {
-              if (err.code === 1) return textResult("No matching files found.");
+              if (err.code === 1) return finishSearch("No matching files found.", []);
             }
           }
 
           if (process.platform === "win32") {
-            return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, max_results })));
+            const raw = await nodeSearchFallback(fullDir, { name_pattern, max_results: effectiveMaxResults });
+            return finishSearch(truncateText(raw), raw.split("\n").filter(Boolean));
           }
           const args = [
             fullDir,
@@ -1100,9 +1310,9 @@ export function registerFileTools(server) {
             maxBuffer: 4 * 1024 * 1024,
           });
           const lines = stdout.trim().split("\n").filter(Boolean);
-          const shown = lines.slice(0, max_results);
-          const extra = lines.length > max_results ? `\n... (${lines.length - max_results} more files)` : "";
-          return textResult(truncateText(shown.join("\n") + extra || "No matching files found."));
+          const shown = lines.slice(0, effectiveMaxResults);
+          const extra = lines.length > effectiveMaxResults ? `\n... (${lines.length - effectiveMaxResults} more files)` : "";
+          return finishSearch(truncateText(shown.join("\n") + extra || "No matching files found."), lines);
         }
       } catch (err) {
         return textResult(`Error searching files: ${err.message}`, true);
@@ -1283,16 +1493,21 @@ export function registerFileTools(server) {
         .max(MAX_BATCH_READ_MAX_CHARS)
         .optional()
         .default(DEFAULT_BATCH_READ_MAX_CHARS),
+      force_reread: z.boolean().optional(),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ files, max_total_chars }) => {
+    async ({ files, max_total_chars, force_reread = false }) => {
       const tierCaps = BATCH_READ_CAPS_BY_TIER[getEffectiveBudgetTier()] || BATCH_READ_CAPS_BY_TIER.saver;
-      const requestedMax = max_total_chars ?? tierCaps.def;
-      const effectiveMaxTotal = Math.min(requestedMax, tierCaps.max);
-      const callerKey = resolveStableReadCallerKey();
+      const callerKey = resolveGovernanceClientKey();
       const nowMs = Date.now();
+      const budgetState = getExplorationBudgetState(callerKey, { nowMs });
+      const stageCap = budgetState.enabled && budgetState.stage > 0 ? budgetState.stageCap : Infinity;
+      const requestedMax = max_total_chars ?? tierCaps.def;
+      const effectiveMaxTotal = Math.min(requestedMax, tierCaps.max, stageCap);
       const rawEntries = [];
       const seenRanges = new Set();
+      let batchDedupSaved = 0;
+      let batchStubHits = 0;
       for (const item of files) {
         try {
           const fullPath = resolveFileToolPath(item.path, { preferExisting: true });
@@ -1320,8 +1535,8 @@ export function registerFileTools(server) {
           const start = item.start_line ? Math.max(1, item.start_line) : 1;
           const end = item.end_line ? Math.min(lines.length, item.end_line) : lines.length;
 
-          const stub = lookupReadFileStub({
-            callerKey,
+          const ledgerHit = lookupFileReadLedger({
+            clientKey: callerKey,
             fullPath,
             start,
             end,
@@ -1331,12 +1546,16 @@ export function registerFileTools(server) {
             stat,
             contentHash,
             totalLines: lines.length,
+            forceReread: Boolean(force_reread),
             nowMs,
           });
-          if (stub) {
+          if (ledgerHit.hit === "stub") {
+            batchStubHits += 1;
+            batchDedupSaved += ledgerHit.savedChars || 0;
             rawEntries.push({
-              body: `=== File: ${fullPath} ===\n${stub}`,
+              body: `=== File: ${fullPath} ===\n${ledgerHit.stub}`,
               ranged: true,
+              isStub: true,
             });
             continue;
           }
@@ -1411,8 +1630,8 @@ export function registerFileTools(server) {
         const cap = Math.max(180, budgets[idx] ?? bodyTotalBudget);
         if (entry.body.length <= cap) {
           if (entry.stat && entry.contentHash && entry.path && entry.start && entry.end) {
-            recordReadFileCache({
-              callerKey,
+            recordFileReadLedger({
+              clientKey: callerKey,
               fullPath: entry.path,
               start: entry.start,
               end: entry.end,
@@ -1437,8 +1656,8 @@ export function registerFileTools(server) {
         const actualEnd = lastLineMatch ? Number(lastLineMatch[1]) : null;
         const nextLine = actualEnd ? actualEnd + 1 : null;
         if (entry.stat && entry.contentHash && entry.path && entry.start && actualEnd && actualEnd >= entry.start) {
-          recordReadFileCache({
-            callerKey,
+          recordFileReadLedger({
+            clientKey: callerKey,
             fullPath: entry.path,
             start: entry.start,
             end: actualEnd,
@@ -1461,6 +1680,13 @@ export function registerFileTools(server) {
       if (joined.length > effectiveMaxTotal) {
         const tailNote = `\n...[batch capped at ${effectiveMaxTotal} chars; pass tighter start_line/end_line]`;
         joined = `${joined.slice(0, Math.max(200, effectiveMaxTotal - tailNote.length))}${tailNote}`;
+      }
+      if (batchStubHits > 0) {
+        setCallGovernanceMeta(callerKey, {
+          stub_reason: "batch_read_partial_stub",
+          dedup_saved_chars: batchDedupSaved,
+          budget_stage: budgetState.stage,
+        });
       }
       return textResult(joined);
     },
@@ -1835,6 +2061,94 @@ export function registerFileTools(server) {
         );
       } catch (err) {
         return textResult(`Error running diagnose_changes: ${err.message}`, true);
+      }
+    },
+  );
+
+  // Design F (P2): Composite one-shot exploration entry (internal tool via find_tools/invoke_tool)
+  server.tool(
+    "explore_context",
+    "One-shot composite exploration: workspace structure + matched file snippets within a single shared budget.",
+    {
+      query: z.string().min(1).describe("Keyword, symbol, or regex to explore"),
+      directory: z.string().optional().describe("Target directory (defaults to active workspace)"),
+      max_files: z.number().int().min(1).max(10).optional().default(5),
+      max_total_chars: z.number().int().min(600).max(12_000).optional().default(4_500),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ query, directory, max_files = 5, max_total_chars = 4_500 }) => {
+      try {
+        const ws = directory ? resolveFileToolPath(directory, { preferExisting: true }) : getEffectiveWorkspaceDir(undefined);
+        assertPathAllowed(ws);
+        const callerKey = resolveGovernanceClientKey();
+        const bState = getExplorationBudgetState(callerKey);
+        const effectiveCap = Math.min(max_total_chars, bState.enabled && bState.stage > 0 ? bState.stageCap : 6_000);
+
+        const topEntries = (await fs.readdir(ws, { withFileTypes: true }).catch(() => []))
+          .filter((e) => !e.name.startsWith(".") && !TREE_IGNORED_DIRS.has(e.name))
+          .slice(0, 20)
+          .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+
+        let hitLines = [];
+        const rgBin = findRipgrepBinary();
+        if (rgBin) {
+          const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "4"];
+          for (const g of SEARCH_EXCLUDED_GLOBS) rgArgs.push("--glob", g);
+          rgArgs.push("--", query, ws);
+          try {
+            const { stdout } = await execFileAsync(rgBin, rgArgs, { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+            hitLines = stdout.trim().split("\n").filter(Boolean);
+          } catch {}
+        } else {
+          const raw = await nodeSearchFallback(ws, { content_query: query, max_results: 30 });
+          hitLines = raw.split("\n").filter((l) => l.includes(":"));
+        }
+
+        const byFile = new Map();
+        for (const line of hitLines) {
+          const m = line.match(/^([^:]+):(\d+):(.*)$/);
+          if (!m) continue;
+          const abs = path.isAbsolute(m[1]) ? m[1] : path.resolve(ws, m[1]);
+          if (isNoisyAssetPath(abs)) continue;
+          if (!byFile.has(abs)) byFile.set(abs, []);
+          byFile.get(abs).push({ line: Number(m[2]), text: m[3].trim().slice(0, 140) });
+        }
+
+        const snippets = [];
+        let usedChars = 320;
+        for (const [filePath, hits] of [...byFile.entries()].slice(0, max_files)) {
+          const rel = path.relative(ws, filePath) || filePath;
+          const firstLine = hits[0].line;
+          const content = await fs.readFile(filePath, "utf8").catch(() => "");
+          const lines = content.split("\n");
+          const sStart = Math.max(1, firstLine - 3);
+          const sEnd = Math.min(lines.length, firstLine + 8);
+          const excerpt = lines.slice(sStart - 1, sEnd).map((l, i) => `${sStart + i}: ${l.slice(0, 140)}`).join("\n");
+          const entry = {
+            file: rel,
+            hit_lines: hits.slice(0, 4).map((h) => h.line),
+            excerpt_range: `${sStart}-${sEnd}/${lines.length}`,
+            excerpt,
+          };
+          const sz = JSON.stringify(entry).length + 4;
+          if (snippets.length > 0 && usedChars + sz > effectiveCap) break;
+          usedChars += sz;
+          snippets.push(entry);
+        }
+
+        return textResult(
+          JSON.stringify({
+            ok: true,
+            workspace: ws,
+            query,
+            structure: topEntries,
+            matched_files: byFile.size,
+            returned_files: snippets.length,
+            snippets,
+          }),
+        );
+      } catch (err) {
+        return textResult(`Error in explore_context: ${err.message}`, true);
       }
     },
   );

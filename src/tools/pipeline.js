@@ -1,9 +1,25 @@
+import fs from "node:fs";
 import { z } from "zod";
 import { getEffectiveBudgetTier } from "../control.js";
-import { textResult } from "../utils.js";
+import {
+  MUTATING_TOOLS,
+  checkBatchRepeat,
+  checkWaitUnchangedStub,
+  coalesceWaitTask,
+  computeArgsFingerprint,
+  getExplorationBudgetState,
+  recordBatchExecution,
+  resolveGovernanceClientKey,
+  setCallGovernanceMeta,
+} from "../exploration_governance.js";
+import { textResult, resolveWorkspacePath } from "../utils.js";
 import { spillOversizedOutput } from "../response_guard.js";
+import { readWorkspaceStateSync } from "./workspace.js";
 
 const MAX_PIPELINE_STEPS = 15;
+const MAX_READ_CONCURRENCY = 4;
+const DEFAULT_STEP_TIMEOUT_MS = 30_000;
+const PATH_EXISTENCE_CHECK_TOOLS = new Set(["read_file", "edit_file", "rollback_file"]);
 const DEFAULT_MAX_OUTPUT_CHARS = 2_500;
 const PIPELINE_BUDGET_BY_TIER = {
   saver: { def: 6_000, hard: 6_000, perStep: 2_000, errorTotal: 2_200, errorPerStep: 600 },
@@ -274,7 +290,226 @@ export function allocateWaterFillBudgets(lengths, totalBudget, perItemCap = Infi
  * tool handler from server.js, enforcing guardrails, emergency pause, PIN
  * approval, write footers, and audit logging per step with zero bypass.
  */
-export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool, freezeToolList = false }) {
+export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool, validateToolArgs = null, freezeToolList = false }) {
+  // ===== Unified Batch Execution Kernel helpers (shared by do_all_process & batch_invoke) =====
+  const hasTemplateRef = (val) => {
+    if (typeof val === "string") {
+      STEP_REF_RE.lastIndex = 0;
+      const hit = STEP_REF_RE.test(val);
+      STEP_REF_RE.lastIndex = 0;
+      return hit;
+    }
+    if (Array.isArray(val)) return val.some(hasTemplateRef);
+    if (val && typeof val === "object") return Object.values(val).some(hasTemplateRef);
+    return false;
+  };
+
+  const runWithConcurrencyLimit = async (items, limit, worker) => {
+    const results = new Array(items.length);
+    let nextIdx = 0;
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (nextIdx < items.length) {
+        const cur = nextIdx;
+        nextIdx += 1;
+        results[cur] = await worker(items[cur], cur);
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  };
+
+  const runWithStepTimeout = async (promiseFactory, timeoutMs) => {
+    if (!timeoutMs || timeoutMs <= 0) return await promiseFactory();
+    let timer = null;
+    try {
+      return await Promise.race([
+        promiseFactory(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Step timed out after ${timeoutMs}ms`)), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const preflightBatchSteps = (items, { mode = "do_all", allowCrossGroup = true, parallel = false, forbiddenTools }) => {
+    const errors = [];
+    const seenIds = new Set();
+    const declaredPriorIds = new Set();
+    const activeWs = readWorkspaceStateSync()?.activeWorkspace || null;
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const stepNum = i + 1;
+      const toolName = String(item?.tool || "").trim();
+      const rawId = item?.id;
+      const cleanId = rawId !== undefined && rawId !== "" ? String(rawId).trim() : "";
+
+      if (mode === "do_all" && cleanId) {
+        if (!STEP_ID_RE.test(cleanId) || /^\d+$/.test(cleanId) || FORBIDDEN_PATH_KEYS.has(cleanId) || seenIds.has(cleanId)) {
+          errors.push(`Step #${stepNum}: invalid or duplicate id "${rawId}".`);
+        }
+        seenIds.add(cleanId);
+      }
+
+      if (forbiddenTools.has(toolName)) {
+        errors.push(`Step #${stepNum} (${toolName}): Recursive call to "${toolName}" is not allowed.`);
+        continue;
+      }
+
+      const allowed = allowCrossGroup
+        ? (typeof hasTool === "function" ? hasTool(toolName) : isToolEnabled(toolName))
+        : isToolEnabled(toolName);
+      if (!allowed) {
+        errors.push(`Step #${stepNum}: unknown or disabled tool "${toolName}".`);
+        continue;
+      }
+
+      const argsObj = item?.args && typeof item.args === "object" ? item.args : {};
+      // Check interpolation references in sequential do_all_process
+      if (mode === "do_all") {
+        let serialized = "";
+        try { serialized = JSON.stringify(argsObj); } catch {}
+        STEP_REF_RE.lastIndex = 0;
+        let m;
+        while ((m = STEP_REF_RE.exec(serialized)) !== null) {
+          if (parallel) {
+            errors.push(`Step #${stepNum} (${toolName}): parallel=true does not support {{steps...}} interpolation.`);
+            break;
+          }
+          const refKey = String(m[1]);
+          const isNumericIdx = /^\d+$/.test(refKey);
+          const validRef = isNumericIdx ? (Number(refKey) >= 0 && Number(refKey) < i) : declaredPriorIds.has(refKey);
+          if (!validRef) {
+            errors.push(`Step #${stepNum} (${toolName}): unresolved interpolation reference "{{steps.${refKey}}}".`);
+          }
+        }
+        STEP_REF_RE.lastIndex = 0;
+      }
+
+      // Schema validation (skip when args contain {{steps...}} templates that change type at runtime)
+      if (typeof validateToolArgs === "function" && !hasTemplateRef(argsObj)) {
+        const check = validateToolArgs(toolName, argsObj);
+        if (check && check.ok === false) {
+          errors.push(`Step #${stepNum} (${toolName}): ${check.error}`);
+        }
+      }
+
+      // Path existence preflight for literal read/edit/rollback paths (only when real server validation is wired)
+      if (typeof validateToolArgs === "function" && PATH_EXISTENCE_CHECK_TOOLS.has(toolName) && typeof argsObj.path === "string" && argsObj.path.trim() && !hasTemplateRef(argsObj.path)) {
+        const earlierWritesSame = items.slice(0, i).some((prev) =>
+          (prev.tool === "write_file" || prev.tool === "run_shell") &&
+          (!prev.args?.path || prev.args.path === argsObj.path),
+        );
+        if (!earlierWritesSame) {
+          try {
+            const resolved = resolveWorkspacePath(argsObj.path, activeWs, { preferExisting: true });
+            if (!fs.existsSync(resolved)) {
+              errors.push(`Step #${stepNum} (${toolName}): file not found "${argsObj.path}".`);
+            }
+          } catch {}
+        }
+      }
+
+      if (cleanId) declaredPriorIds.add(cleanId);
+    }
+
+    return errors;
+  };
+
+  const extractNormalizedResourceKeys = (item, activeWorkspace) => {
+    const toolName = String(item?.tool || "").trim();
+    if (toolName === "run_shell" || toolName === "run_background_shell") {
+      return ["__shell_serial__"];
+    }
+    const args = item?.args && typeof item.args === "object" ? item.args : {};
+    const rawPaths = [];
+    if (typeof args.path === "string" && args.path.trim()) rawPaths.push(args.path.trim());
+    if (Array.isArray(args.edits)) {
+      for (const ed of args.edits) {
+        if (typeof ed?.path === "string" && ed.path.trim()) rawPaths.push(ed.path.trim());
+      }
+    }
+    if (Array.isArray(args.files)) {
+      for (const f of args.files) {
+        const p = typeof f === "string" ? f : f?.path;
+        if (typeof p === "string" && p.trim()) rawPaths.push(p.trim());
+      }
+    }
+    const keySet = new Set();
+    for (const rp of rawPaths) {
+      try {
+        const resolved = resolveWorkspacePath(rp, activeWorkspace);
+        keySet.add(`file:${resolved}`);
+      } catch {
+        keySet.add(`file:${rp}`);
+      }
+    }
+    if (keySet.size > 0) return [...keySet];
+    return MUTATING_TOOLS.has(toolName) ? [`mut:${toolName}`] : [];
+  };
+
+  /**
+   * Partition parallel calls by read/write classification & normalized resource keys:
+   * - Independent read-only calls run concurrently up to MAX_READ_CONCURRENCY (4)
+   * - Calls touching any mutated file path (including multi-file edit_file and
+   *   reads/writes on the same file) chain in original call order per normalized path
+   * - run_shell / run_background_shell run serially
+   */
+  const executeClassifiedParallel = async (items, runOne) => {
+    const results = new Array(items.length);
+    const activeWorkspace = readWorkspaceStateSync()?.activeWorkspace || "";
+    const meta = items.map((item, idx) => {
+      const toolName = String(item?.tool || "").trim();
+      const isMutating = MUTATING_TOOLS.has(toolName);
+      const keys = extractNormalizedResourceKeys(item, activeWorkspace);
+      return { item, idx, isMutating, keys };
+    });
+
+    const writtenResourceKeys = new Set();
+    for (const m of meta) {
+      if (m.isMutating) {
+        for (const k of m.keys) writtenResourceKeys.add(k);
+      }
+    }
+
+    const pureReadTasks = [];
+    const resourceTails = new Map(); // normalizedResourceKey -> Promise<void>
+    const chainedPromises = [];
+
+    for (const m of meta) {
+      const touchesWritten = m.keys.some((k) => writtenResourceKeys.has(k));
+      if (!m.isMutating && !touchesWritten) {
+        pureReadTasks.push({ item: m.item, idx: m.idx });
+        continue;
+      }
+      const lockKeys = m.isMutating
+        ? (m.keys.length > 0 ? m.keys : [`mut:${String(m.item?.tool || "")}`])
+        : m.keys.filter((k) => writtenResourceKeys.has(k));
+      const deps = lockKeys.map((k) => resourceTails.get(k)).filter(Boolean);
+      const taskPromise = (deps.length > 0 ? Promise.all(deps) : Promise.resolve())
+        .then(async () => {
+          results[m.idx] = await runOne(m.item, m.idx);
+        })
+        .catch(() => {
+          // runOne catches tool errors; keep dependency chain alive
+        });
+      for (const k of lockKeys) {
+        resourceTails.set(k, taskPromise);
+      }
+      chainedPromises.push(taskPromise);
+    }
+
+    const readPromise = runWithConcurrencyLimit(pureReadTasks, MAX_READ_CONCURRENCY, async ({ item, idx }) => {
+      results[idx] = await runOne(item, idx);
+    });
+
+    await Promise.all([readPromise, ...chainedPromises]);
+    return results;
+  };
+
   server.tool(
     "do_all_process",
     "Run 1-15 MCP tools in 1 round-trip (sequential w/ {{steps.<id>.text|json.a}} or parallel=true; cross-group allowed). Do: bundle edit->diagnose->verify; Don't: 3 separate calls.",
@@ -296,12 +531,13 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       max_output_chars_per_step: z.number().int().min(200).max(20_000).optional().default(DEFAULT_MAX_OUTPUT_CHARS),
       max_total_chars: z.number().int().min(1000).max(20_000).optional(),
       allow_cross_group: z.boolean().optional().default(true),
+      confirm_repeat: z.boolean().optional(),
+      force_reread: z.boolean().optional(),
     },
     {
-      // Read/write enforcement happens inside each step's own wrapped handler:
-      // an all-read pipeline still works while paused; any write step inside is
-      // individually pause-blocked / PIN-gated.
-      readOnlyHint: true,
+      // Inner steps still enforce per-tool pause/PIN/guardrails; outer hint
+      // must declare readOnlyHint=false because pipelines can invoke write/shell tools.
+      readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: true,
@@ -314,47 +550,61 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         max_output_chars_per_step = DEFAULT_MAX_OUTPUT_CHARS,
         max_total_chars,
         allow_cross_group = true,
+        confirm_repeat = false,
+        force_reread = false,
       },
       extra,
     ) => {
       const startedAt = Date.now();
-      const seenIds = new Set();
-      for (let i = 0; i < steps.length; i += 1) {
-        const rawId = steps[i].id;
-        if (rawId === undefined || rawId === "") continue;
-        const cleanId = String(rawId).trim();
-        if (!STEP_ID_RE.test(cleanId) || /^\d+$/.test(cleanId) || FORBIDDEN_PATH_KEYS.has(cleanId) || seenIds.has(cleanId)) {
-          return textResult(
-            JSON.stringify({
-              ok: false,
-              error: `Invalid or duplicate step id "${rawId}" at step ${i + 1} (must match [A-Za-z0-9_-]{1,64}, non-numeric, unique).`,
-            }),
-            true,
-          );
-        }
-        seenIds.add(cleanId);
+      const DO_ALL_FORBIDDEN = new Set(["do_all_process", "run_pipeline", "invoke_tool", "batch_invoke"]);
+
+      // Design D (P1): Full preflight validation before executing any step
+      const preflightErrors = preflightBatchSteps(steps, {
+        mode: "do_all",
+        allowCrossGroup: allow_cross_group,
+        parallel,
+        forbiddenTools: DO_ALL_FORBIDDEN,
+      });
+      if (preflightErrors.length > 0) {
+        return textResult(
+          JSON.stringify({
+            ok: false,
+            preflight_failed: true,
+            executed_steps: 0,
+            total_steps: steps.length,
+            error: preflightErrors.slice(0, 5).join(" | "),
+            errors: preflightErrors.slice(0, 8),
+          }),
+          true,
+        );
       }
 
-      if (parallel) {
-        const hasInterpolation = steps.some((s) => {
-          try {
-            return STEP_REF_RE.test(JSON.stringify(s.args || {}));
-          } catch {
-            return false;
-          } finally {
-            STEP_REF_RE.lastIndex = 0;
-          }
-        });
-        if (hasInterpolation) {
-          return textResult(
-            JSON.stringify({
-              ok: false,
-              error: "parallel=true does not support {{steps...}} interpolation; set parallel=false for dependent steps.",
-            }),
-            true,
-          );
-        }
+      // Design A: batch duplicate guard (write confirmation / read stub)
+      const callerKey = resolveGovernanceClientKey();
+      const hasWriteSteps = steps.some((s) => MUTATING_TOOLS.has(String(s.tool || "").trim()));
+      const batchFp = computeArgsFingerprint("do_all_process", { steps, parallel, stop_on_error });
+      const repeatCheck = checkBatchRepeat({
+        clientKey: callerKey,
+        toolName: "do_all_process",
+        fingerprint: batchFp,
+        hasWriteSteps,
+        confirmRepeat: Boolean(confirm_repeat),
+        forceReread: Boolean(force_reread),
+        nowMs: startedAt,
+      });
+      if (repeatCheck.action === "confirm_required") {
+        setCallGovernanceMeta(callerKey, { stub_reason: repeatCheck.reason });
+        return textResult(repeatCheck.message, true);
       }
+      if (repeatCheck.action === "stub") {
+        setCallGovernanceMeta(callerKey, { stub_reason: repeatCheck.reason, dedup_saved_chars: repeatCheck.savedChars });
+        return textResult(repeatCheck.stub);
+      }
+
+      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
+      const bState = getExplorationBudgetState(callerKey, { nowMs: startedAt });
+      const stageCap = bState.enabled && bState.stage > 0 && !hasWriteSteps ? bState.stageCap : Infinity;
+      const preStepBudget = Math.max(400, Math.floor(Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard, stageCap) / Math.max(1, steps.length)));
 
       const stepMap = new Map();
       const rawResults = [];
@@ -382,35 +632,6 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         const toolName = String(step.tool || "").trim();
         const stepStart = Date.now();
 
-        if (toolName === "do_all_process" || toolName === "run_pipeline" || toolName === "invoke_tool" || toolName === "batch_invoke") {
-          return {
-            step: stepNum,
-            ...(stepId ? { id: stepId } : {}),
-            tool: toolName,
-            ok: false,
-            duration_ms: Date.now() - stepStart,
-            rawOut: `Recursive ${toolName} calls are not allowed.`,
-            returnMode: "always",
-            handoffRequired: false,
-          };
-        }
-
-        const allowed = allow_cross_group
-          ? (typeof hasTool === "function" ? hasTool(toolName) : isToolEnabled(toolName))
-          : isToolEnabled(toolName);
-        if (!allowed) {
-          return {
-            step: stepNum,
-            ...(stepId ? { id: stepId } : {}),
-            tool: toolName,
-            ok: false,
-            duration_ms: Date.now() - stepStart,
-            rawOut: `Tool "${toolName}" is not registered or not enabled. Call find_tools(query) to inspect valid names.`,
-            returnMode: "always",
-            handoffRequired: false,
-          };
-        }
-
         const unresolved = [];
         const resolvedArgs = parallel
           ? (step.args && typeof step.args === "object" ? step.args : {})
@@ -427,16 +648,16 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
             ok: false,
             duration_ms: Date.now() - stepStart,
             rawOut: `Unresolved step interpolation reference(s): ${unresolved.slice(0, 5).join(", ")}`,
-            returnMode: "always",
+            returnMode: "error_summary",
             handoffRequired: false,
           };
         }
 
         try {
           const innerExtra = extra && typeof extra === "object"
-            ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
-            : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
-          const res = await invokeTool(toolName, resolvedArgs, innerExtra);
+            ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true, __stepBudgetChars: preStepBudget }
+            : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true, __stepBudgetChars: preStepBudget };
+          const res = await runWithStepTimeout(() => invokeTool(toolName, resolvedArgs, innerExtra), DEFAULT_STEP_TIMEOUT_MS);
           const rawOut = extractResultText(res);
           const parsed = tryParseJson(rawOut);
 
@@ -490,7 +711,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       };
 
       if (parallel) {
-        const parallelResults = await Promise.all(steps.map((s, idx) => executeOneStep(s, idx)));
+        const parallelResults = await executeClassifiedParallel(steps, executeOneStep);
         for (const r of parallelResults) {
           if (!r.ok) failedSteps += 1;
           if (r.handoffRequired) pausedForHandoff = true;
@@ -517,8 +738,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
       }
 
-      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
-      const baseMaxTotal = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
+      const baseMaxTotal = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard, stageCap);
       const effectiveMaxTotal = failedSteps > 0 ? Math.min(baseMaxTotal, tierBudget.errorTotal) : baseMaxTotal;
       const effectivePerStep = Math.min(max_output_chars_per_step ?? tierBudget.perStep, tierBudget.perStep);
       // Account for JSON envelope keys, metadata, and JSON escaping overhead inside total budget
@@ -625,17 +845,27 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         duration_ms: Date.now() - startedAt,
         results,
       };
-      return textResult(JSON.stringify(payload), failedSteps > 0);
+      const serializedPayload = JSON.stringify(payload);
+      recordBatchExecution({
+        clientKey: callerKey,
+        toolName: "do_all_process",
+        fingerprint: batchFp,
+        hasWriteSteps,
+        rawChars: serializedPayload.length,
+        ok: failedSteps === 0,
+        nowMs: Date.now(),
+      });
+      return textResult(serializedPayload, failedSteps > 0);
     },
   );
 
-  // ===== batch_invoke: parallel/sequential multi-tool call merger =====
+  // ===== batch_invoke: unified batch kernel with read/write classification, preflight, and partial success =====
   const MAX_BATCH_CALLS = 20;
   const BATCH_FORBIDDEN_TOOLS = new Set(["batch_invoke", "do_all_process", "run_pipeline"]);
 
   server.tool(
     "batch_invoke",
-    "Run 1-20 independent MCP calls in 1 round-trip. Do: batch_invoke 3 reads/searches; Don't: 3 sequential read_file calls.",
+    "Run 1-20 independent MCP calls in 1 round-trip (reads parallel<=4, writes serialized). Do: batch reads/searches; Don't: loop read_file.",
     {
       calls: z
         .array(
@@ -649,47 +879,79 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         .max(MAX_BATCH_CALLS),
       parallel: z.boolean().optional().default(true),
       stop_on_error: z.boolean().optional().default(false),
-      max_total_chars: z.number().int().min(500).max(40_000).optional(),
+      max_total_chars: z.number().int().min(500).max(18_000).optional(),
+      confirm_repeat: z.boolean().optional(),
+      force_reread: z.boolean().optional(),
     },
     {
-      // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target call.
-      readOnlyHint: true,
+      // Accurate metadata: batch_invoke can invoke mutating tools; server.js delegates
+      // pause/PIN enforcement to each inner tool's wrapped handler so pure-read batches stay unblocked.
+      readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: true,
     },
-    async ({ calls, parallel = true, stop_on_error = false, max_total_chars }, extra) => {
+    async ({ calls, parallel = true, stop_on_error = false, max_total_chars, confirm_repeat = false, force_reread = false }, extra) => {
       const startedAt = Date.now();
+
+      // Preflight validation (tool existence, recursion, schema, path existence)
+      const preflightErrors = preflightBatchSteps(calls, {
+        mode: "batch",
+        allowCrossGroup: true,
+        parallel,
+        forbiddenTools: BATCH_FORBIDDEN_TOOLS,
+      });
+      if (preflightErrors.length > 0) {
+        return textResult(
+          JSON.stringify({
+            ok: false,
+            preflight_failed: true,
+            total: calls.length,
+            executed: 0,
+            failed: calls.length,
+            error: preflightErrors.slice(0, 5).join(" | "),
+            results: [{ index: 0, tool: calls[0]?.tool || "", ok: false, output: preflightErrors[0] }],
+          }),
+          true,
+        );
+      }
+
+      // Design A: batch duplicate guard (write confirmation / read stub)
+      const callerKey = resolveGovernanceClientKey();
+      const hasWriteSteps = calls.some((c) => MUTATING_TOOLS.has(String(c.tool || "").trim()));
+      const batchFp = computeArgsFingerprint("batch_invoke", { calls, parallel, stop_on_error });
+      const repeatCheck = checkBatchRepeat({
+        clientKey: callerKey,
+        toolName: "batch_invoke",
+        fingerprint: batchFp,
+        hasWriteSteps,
+        confirmRepeat: Boolean(confirm_repeat),
+        forceReread: Boolean(force_reread),
+        nowMs: startedAt,
+      });
+      if (repeatCheck.action === "confirm_required") {
+        setCallGovernanceMeta(callerKey, { stub_reason: repeatCheck.reason });
+        return textResult(repeatCheck.message, true);
+      }
+      if (repeatCheck.action === "stub") {
+        setCallGovernanceMeta(callerKey, { stub_reason: repeatCheck.reason, dedup_saved_chars: repeatCheck.savedChars });
+        return textResult(repeatCheck.stub);
+      }
+
+      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
+      const bState = getExplorationBudgetState(callerKey, { nowMs: startedAt });
+      const stageCap = bState.enabled && bState.stage > 0 && !hasWriteSteps ? bState.stageCap : Infinity;
+      const baseBatchBudget = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard, stageCap);
+      const preStepBudget = Math.max(400, Math.floor(baseBatchBudget / Math.max(1, calls.length)));
+
       const innerBatchExtra = extra && typeof extra === "object"
-        ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
-        : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
+        ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true, __stepBudgetChars: preStepBudget }
+        : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true, __stepBudgetChars: preStepBudget };
       const runOne = async (call, index) => {
         const t0 = Date.now();
         const toolName = String(call.tool || "").trim();
-        if (BATCH_FORBIDDEN_TOOLS.has(toolName)) {
-          return {
-            index,
-            ...(call.id ? { id: call.id } : {}),
-            tool: toolName,
-            ok: false,
-            duration_ms: Date.now() - t0,
-            rawOut: `Recursive call to '${toolName}' is not allowed inside batch_invoke.`,
-            parsed: { ok: false, value: null },
-          };
-        }
-        if (typeof hasTool === "function" && !hasTool(toolName)) {
-          return {
-            index,
-            ...(call.id ? { id: call.id } : {}),
-            tool: toolName,
-            ok: false,
-            duration_ms: Date.now() - t0,
-            rawOut: `Unknown tool '${toolName}'. Use find_tools to list available tools.`,
-            parsed: { ok: false, value: null },
-          };
-        }
         try {
-          const res = await invokeTool(toolName, call.args || {}, innerBatchExtra);
+          const res = await runWithStepTimeout(() => invokeTool(toolName, call.args || {}, innerBatchExtra), DEFAULT_STEP_TIMEOUT_MS);
           const rawOut = extractResultText(res);
           const isErr = Boolean(res?.isError);
           return {
@@ -717,7 +979,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       const rawItems = [];
       let stoppedEarly = false;
       if (parallel) {
-        const settled = await Promise.all(calls.map((c, idx) => runOne(c, idx)));
+        const settled = await executeClassifiedParallel(calls, runOne);
         rawItems.push(...settled);
       } else {
         for (let i = 0; i < calls.length; i += 1) {
@@ -730,16 +992,14 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
       }
 
-      const tierBudget = PIPELINE_BUDGET_BY_TIER[getEffectiveBudgetTier()] || PIPELINE_BUDGET_BY_TIER.saver;
       const failedCount = rawItems.filter((r) => !r.ok).length;
-      const baseBatchBudget = Math.min(max_total_chars ?? tierBudget.def, tierBudget.hard);
       const effectiveBatchBudget =
         failedCount === rawItems.length
           ? Math.min(baseBatchBudget, tierBudget.errorTotal)
           : failedCount > 0
             ? Math.min(baseBatchBudget, Math.round(tierBudget.hard * 0.75))
             : baseBatchBudget;
-      const envelopeReserve = 240 + rawItems.length * 160;
+      const envelopeReserve = 200 + rawItems.length * 120;
       const contentBudget = Math.max(400, Math.floor((effectiveBatchBudget - envelopeReserve) * 0.85));
       const budgets = allocateWaterFillBudgets(
         rawItems.map((r) => (!r.ok ? Math.min(r.rawOut.length, tierBudget.errorPerStep) : r.rawOut.length)),
@@ -771,31 +1031,40 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           }
         }
         return {
-          index: r.index,
-          ...(r.id ? { id: r.id } : {}),
+          ...(r.id ? { id: r.id } : { index: r.index }),
           tool: r.tool,
           ok: r.ok,
-          duration_ms: r.duration_ms,
-          truncated,
+          ...(truncated ? { truncated: true } : {}),
           ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
           ...(!truncated && r.parsed.ok ? { json: r.parsed.value } : { output }),
         };
       });
 
-      return textResult(
-        JSON.stringify({
-          ok: failed === 0,
-          mode: parallel ? "parallel" : "sequential",
-          total: calls.length,
-          executed: results.length,
-          succeeded: results.length - failed,
-          failed,
-          stopped_early: stoppedEarly,
-          duration_ms: Date.now() - startedAt,
-          results,
-        }),
-        failed > 0,
-      );
+      const succeeded = results.length - failed;
+      const allFailed = failed > 0 && succeeded === 0;
+      const partialFailure = failed > 0 && succeeded > 0;
+      const outPayload = JSON.stringify({
+        ok: !allFailed,
+        ...(partialFailure ? { partial_failure: true } : {}),
+        mode: parallel ? "parallel" : "sequential",
+        total: calls.length,
+        executed: results.length,
+        succeeded,
+        failed,
+        ...(stoppedEarly ? { stopped_early: true } : {}),
+        duration_ms: Date.now() - startedAt,
+        results,
+      });
+      recordBatchExecution({
+        clientKey: callerKey,
+        toolName: "batch_invoke",
+        fingerprint: batchFp,
+        hasWriteSteps,
+        rawChars: outPayload.length,
+        ok: failed === 0,
+        nowMs: Date.now(),
+      });
+      return textResult(outPayload, allFailed);
     },
   );
 
@@ -852,9 +1121,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
     },
     { readOnlyHint: true },
     async ({ task_id, kind = "auto", timeout_seconds = 15, poll_interval_ms = 1000 }, extra) => {
-      const startedAt = Date.now();
-      const effectiveTimeoutSec = freezeToolList ? Math.min(timeout_seconds, 20) : timeout_seconds;
-      const deadline = startedAt + Math.round(effectiveTimeoutSec * 1000);
+      const callerKey = resolveGovernanceClientKey();
       const spec = resolveWaitTool(kind, task_id);
       if (typeof hasTool === "function" && !hasTool(spec.tool)) {
         return textResult(
@@ -863,89 +1130,114 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         );
       }
 
-      let polls = 0;
-      let lastText = "";
-      let lastJson = null;
-      let lastStatus = "running";
-      let reachedTerminal = false;
-      const pollExtra = extra && typeof extra === "object"
-        ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
-        : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
+      const waitKey = `${callerKey}|${spec.kind}|${task_id}`;
+      return coalesceWaitTask(waitKey, async () => {
+        const startedAt = Date.now();
+        const effectiveTimeoutSec = Math.min(timeout_seconds, 60);
+        const deadline = startedAt + Math.round(effectiveTimeoutSec * 1000);
 
-      while (true) {
-        if (extra?.signal?.aborted) break;
-        polls += 1;
-        const res = await invokeTool(spec.tool, spec.args, pollExtra);
-        lastText = extractResultText(res);
-        const parsed = tryParseJson(lastText);
-        lastJson = parsed.ok ? parsed.value : null;
-        const stateInfo = extractTaskState(lastJson);
-        lastStatus = stateInfo.status;
-        if (stateInfo.terminal || res?.isError) {
-          reachedTerminal = true;
-          break;
+        let polls = 0;
+        let lastText = "";
+        let lastJson = null;
+        let lastStatus = "running";
+        let reachedTerminal = false;
+        const pollExtra = extra && typeof extra === "object"
+          ? { ...extra, __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true }
+          : { __inPipeline: true, __suppressAudit: true, __suppressBudgetRecord: true };
+
+        while (true) {
+          if (extra?.signal?.aborted) break;
+          polls += 1;
+          const res = await invokeTool(spec.tool, spec.args, pollExtra);
+          lastText = extractResultText(res);
+          const parsed = tryParseJson(lastText);
+          lastJson = parsed.ok ? parsed.value : null;
+          const stateInfo = extractTaskState(lastJson);
+          lastStatus = stateInfo.status;
+          if (stateInfo.terminal || res?.isError) {
+            reachedTerminal = true;
+            break;
+          }
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) break;
+          await new Promise((r) => setTimeout(r, Math.min(poll_interval_ms, remainingMs)));
         }
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) break;
-        await new Promise((r) => setTimeout(r, Math.min(poll_interval_ms, remainingMs)));
-      }
 
-      const timedOut = !reachedTerminal;
-      const isFailure = ["failed", "error", "cancelled", "canceled", "not_found", "timeout", "timed_out"].includes(lastStatus);
-      let compactPayload = {};
-      if (lastJson) {
-        const serialized = JSON.stringify(lastJson);
-        const mustSummarizeFailure = isFailure && serialized.length > 900;
-        if (!mustSummarizeFailure && serialized.length <= WAIT_COMPACT_THRESHOLD_CHARS) {
-          compactPayload = { json: lastJson };
-        } else {
-          const fullOutputPath = lastJson.full_log_path || lastJson.full_output_path || lastJson.log_path || spillOversizedOutput(`wait_${spec.kind}`, serialized);
-          const rawBody = String(lastJson.response || lastJson.output_tail || lastJson.output || lastJson.result_markdown || lastJson.result || lastJson.error || "");
-          const tailLimit = isFailure ? 600 : 1_400;
+        const timedOut = !reachedTerminal;
+        const isFailure = ["failed", "error", "cancelled", "canceled", "not_found", "timeout", "timed_out"].includes(lastStatus);
+
+        // Design A & D: if task status is unchanged across repeated wait_for_task polls, return <=200 char minimal status
+        const unchangedStub = checkWaitUnchangedStub({
+          clientKey: callerKey,
+          taskId: task_id,
+          status: lastStatus,
+          timedOut,
+          rawChars: lastText.length,
+          nowMs: Date.now(),
+        });
+        if (unchangedStub) {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: unchangedStub.reason,
+            dedup_saved_chars: unchangedStub.savedChars,
+          });
+          return textResult(unchangedStub.stub, false);
+        }
+
+        let compactPayload = {};
+        if (lastJson) {
+          const serialized = JSON.stringify(lastJson);
+          const mustSummarizeFailure = isFailure && serialized.length > 900;
+          if (!mustSummarizeFailure && serialized.length <= WAIT_COMPACT_THRESHOLD_CHARS) {
+            compactPayload = { json: lastJson };
+          } else {
+            const fullOutputPath = lastJson.full_log_path || lastJson.full_output_path || lastJson.log_path || spillOversizedOutput(`wait_${spec.kind}`, serialized);
+            const rawBody = String(lastJson.response || lastJson.output_tail || lastJson.output || lastJson.result_markdown || lastJson.result || lastJson.error || "");
+            const tailLimit = isFailure ? 600 : 1_400;
+            compactPayload = {
+              truncated: true,
+              ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+              summary: {
+                ...(lastJson.exit_code !== undefined ? { exit_code: lastJson.exit_code } : {}),
+                ...(lastJson.error ? { error: String(lastJson.error).slice(0, 300) } : {}),
+                ...(rawBody ? { tail: rawBody.length > tailLimit ? rawBody.slice(-tailLimit) : rawBody } : { head: serialized.slice(0, 600) }),
+              },
+              hint: fullOutputPath ? `Full task result saved to ${fullOutputPath}; inspect via read_file(start_line/end_line/filter).` : "Result summarized; call the underlying status tool with tighter range if needed.",
+            };
+          }
+        } else if (isFailure && lastText.length > 800) {
+          const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
+          const summary = summarizeFailureOutput(lastText, spec.tool, 600);
           compactPayload = {
             truncated: true,
             ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
-            summary: {
-              ...(lastJson.exit_code !== undefined ? { exit_code: lastJson.exit_code } : {}),
-              ...(lastJson.error ? { error: String(lastJson.error).slice(0, 300) } : {}),
-              ...(rawBody ? { tail: rawBody.length > tailLimit ? rawBody.slice(-tailLimit) : rawBody } : { head: serialized.slice(0, 600) }),
-            },
-            hint: fullOutputPath ? `Full task result saved to ${fullOutputPath}; inspect via read_file(start_line/end_line/filter).` : "Result summarized; call the underlying status tool with tighter range if needed.",
+            output: `${summary}\n... [error summarized${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
           };
+        } else if (lastText.length > DEFAULT_MAX_OUTPUT_CHARS) {
+          const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
+          compactPayload = {
+            truncated: true,
+            ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
+            output: `${lastText.slice(0, DEFAULT_MAX_OUTPUT_CHARS)}\n... [truncated ${lastText.length - DEFAULT_MAX_OUTPUT_CHARS} chars${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
+          };
+        } else {
+          compactPayload = { output: lastText };
         }
-      } else if (isFailure && lastText.length > 800) {
-        const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
-        const summary = summarizeFailureOutput(lastText, spec.tool, 600);
-        compactPayload = {
-          truncated: true,
-          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
-          output: `${summary}\n... [error summarized${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
-        };
-      } else if (lastText.length > DEFAULT_MAX_OUTPUT_CHARS) {
-        const fullOutputPath = spillOversizedOutput(`wait_${spec.kind}`, lastText);
-        compactPayload = {
-          truncated: true,
-          ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
-          output: `${lastText.slice(0, DEFAULT_MAX_OUTPUT_CHARS)}\n... [truncated ${lastText.length - DEFAULT_MAX_OUTPUT_CHARS} chars${fullOutputPath ? `; full_output_path=${fullOutputPath}` : ""}]`,
-        };
-      } else {
-        compactPayload = { output: lastText };
-      }
-      return textResult(
-        JSON.stringify({
-          ok: !isFailure,
-          timed_out: timedOut,
-          kind: spec.kind,
-          status_tool: spec.tool,
-          task_id,
-          status: lastStatus,
-          polls,
-          elapsed_ms: Date.now() - startedAt,
-          ...(timedOut ? { next_hint: `Task still running after ${effectiveTimeoutSec}s; call wait_for_task(task_id="${task_id}", kind="${spec.kind}") again to continue waiting.` } : {}),
-          ...compactPayload,
-        }),
-        isFailure,
-      );
+        return textResult(
+          JSON.stringify({
+            ok: !isFailure,
+            timed_out: timedOut,
+            kind: spec.kind,
+            status_tool: spec.tool,
+            task_id,
+            status: lastStatus,
+            polls,
+            elapsed_ms: Date.now() - startedAt,
+            ...(timedOut ? { next_hint: `Task still running after ${effectiveTimeoutSec}s; call wait_for_task(task_id="${task_id}", kind="${spec.kind}") again to continue waiting.` } : {}),
+            ...compactPayload,
+          }),
+          isFailure,
+        );
+      });
     },
   );
 }

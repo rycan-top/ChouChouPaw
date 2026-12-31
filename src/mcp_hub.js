@@ -702,7 +702,8 @@ export function registerExternalMcpHubTool(server) {
         .describe("Server config for action='upsert_server'"),
     },
     {
-      readOnlyHint: true,
+      // External MCP hub can invoke mutating tools and manage server configs.
+      readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: true,

@@ -75,7 +75,7 @@ export async function handleMobileAdminRoutes(req, res, pathname, _url, ctx = {}
       const pairUrl = `${channel.public_origin}/m?pair=${encodeURIComponent(code.token)}`;
       pairing = {
         pair_url: pairUrl,
-        qr_svg: renderQrSvg(pairUrl, { sizePx: 204 }),
+        qr_svg: renderQrSvg(pairUrl, { sizePx: 220 }),
         created_at: code.created_at,
         expires_at: code.expires_at,
         ttl_ms: code.ttl_ms,
@@ -105,7 +105,7 @@ export async function handleMobileAdminRoutes(req, res, pathname, _url, ctx = {}
       const pairUrl = `${channel.public_origin}/m?pair=${encodeURIComponent(code.token)}`;
       pairing = {
         pair_url: pairUrl,
-        qr_svg: renderQrSvg(pairUrl, { sizePx: 204 }),
+        qr_svg: renderQrSvg(pairUrl, { sizePx: 220 }),
         created_at: code.created_at,
         expires_at: code.expires_at,
         ttl_ms: code.ttl_ms,
@@ -146,7 +146,7 @@ export async function handleMobileAdminRoutes(req, res, pathname, _url, ctx = {}
       channel,
       pairing: {
         pair_url: pairUrl,
-        qr_svg: renderQrSvg(pairUrl, { sizePx: 204 }),
+        qr_svg: renderQrSvg(pairUrl, { sizePx: 220 }),
         created_at: code.created_at,
         expires_at: code.expires_at,
         ttl_ms: code.ttl_ms,

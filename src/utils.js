@@ -3,6 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { appendAuditLog, emitToolEvent, emitWorkspaceChange, redactSecrets } from "./audit.js";
 import { currentCaller, callerLabel } from "./caller_context.js";
+import {
+  computeArgsFingerprint,
+  consumeCallGovernanceMeta,
+  resolveGovernanceClientKey,
+} from "./exploration_governance.js";
 import { expandTilde, homeDir, splitPathList } from "./platform.js";
 
 /**
@@ -409,18 +414,37 @@ export function withAudit(toolName, handler) {
       const ok = outcome === "ok";
       const errorSummary = ok ? undefined : extractToolErrorSummary(result, toolName);
       const batchMeta = extractBatchMeta(toolName, result);
+      const argsFingerprint = computeArgsFingerprint(toolName, args);
+      let argsRawChars = 0;
+      try { argsRawChars = args ? JSON.stringify(args).length : 0; } catch {}
+      const govClientKey = resolveGovernanceClientKey(caller.clientId || callerName);
+      const govMeta = consumeCallGovernanceMeta(govClientKey) || {};
+      const subSteps =
+        batchMeta.batch_steps ||
+        (toolName === "batch_read_files" && Array.isArray(args?.files) ? args.files.length : 1);
       appendAuditLog({
         tool: toolName,
         args,
+        args_fingerprint: argsFingerprint,
+        args_raw_chars: argsRawChars,
+        sub_steps: subSteps,
         ok,
         outcome,
-        ...(error_kind ? { error_kind } : {}),
+        ...(error_kind ? { error_kind, error_category: error_kind } : {}),
         durationMs,
         response_chars: responseChars,
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
         ...batchMeta,
+        ...(govMeta.stub_reason ? { stub_reason: govMeta.stub_reason } : {}),
+        ...(typeof govMeta.dedup_saved_chars === "number" && govMeta.dedup_saved_chars > 0 ? { dedup_saved_chars: govMeta.dedup_saved_chars } : {}),
+        ...(typeof govMeta.budget_stage === "number" ? { budget_stage: govMeta.budget_stage } : {}),
+        ...(govMeta.force_reread ? { force_reread: true } : {}),
+        ...(typeof govMeta.fanout_pool_used === "number" && govMeta.fanout_pool_used > 0 ? { fanout_pool_used: govMeta.fanout_pool_used } : {}),
+        ...(typeof govMeta.failure_summary_chars === "number" && govMeta.failure_summary_chars > 0 ? { failure_summary_chars: govMeta.failure_summary_chars } : {}),
+        ...(govMeta.shadow_batch_hit ? { shadow_batch_hit: true } : {}),
+        ...(govMeta.node_eval_script ? { node_eval_script: true } : {}),
         ...(errorSummary ? { error: errorSummary } : {}),
       });
       emitToolEvent({

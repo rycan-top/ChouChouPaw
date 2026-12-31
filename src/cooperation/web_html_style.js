@@ -437,7 +437,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.08em;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     white-space: nowrap;
     flex-shrink: 0;
     transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
@@ -473,7 +473,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-xs);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     white-space: nowrap;
     flex-shrink: 0;
     transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease, transform 120ms ease;
@@ -512,7 +512,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--text);
     font-size: 12px;
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     white-space: nowrap;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
   }
@@ -581,7 +581,7 @@ export const COOPERATION_STYLE = `  :root {
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
     box-shadow: var(--shadow-lg), inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     opacity: 0;
     transform: translateY(10px) scale(0.96);
     pointer-events: none;
@@ -631,7 +631,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-sm);
     font-family: inherit;
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 180ms ease, color 180ms ease;
   }
   .style-seg-btn + .style-seg-btn {
@@ -745,7 +745,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--muted);
     padding: 6px 8px 11px;
     border-radius: 0;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-size: var(--fs-sm);
     font-weight: 500;
     font-family: inherit;
@@ -785,7 +785,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--muted);
     padding: 6px 8px 11px;
     border-radius: 0;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-size: var(--fs-sm);
     font-weight: 500;
     font-family: inherit;
@@ -901,7 +901,7 @@ export const COOPERATION_STYLE = `  :root {
     font-weight: 500;
     font-family: inherit;
     letter-spacing: 0.03em;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     white-space: nowrap;
     transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, opacity 200ms ease;
   }
@@ -1014,7 +1014,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-sm);
     font-weight: 500;
     letter-spacing: 0.03em;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease;
   }
   .pill:hover { color: var(--text); border-color: var(--border-strong); background: var(--panel-2); }
@@ -1029,7 +1029,7 @@ export const COOPERATION_STYLE = `  :root {
     padding: 2px 8px;
     font-size: var(--fs-xs);
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 200ms ease, color 200ms ease;
   }
   .preset-chip:hover { background: var(--accent); color: var(--ink-on); }
@@ -1065,7 +1065,7 @@ export const COOPERATION_STYLE = `  :root {
     gap: 6px;
     padding: 6px 8px;
     border-radius: var(--r-md);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     color: var(--muted);
     border: 1px solid transparent;
     user-select: none;
@@ -1150,7 +1150,7 @@ export const COOPERATION_STYLE = `  :root {
     border: 1px solid var(--border);
     border-radius: var(--r-md);
     padding: 8px 10px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: border-color 200ms ease;
   }
   .prompt-preview:hover { border-color: var(--border-strong); }
@@ -1301,7 +1301,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-sm);
     font-weight: 600;
     white-space: nowrap;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 160ms ease, color 160ms ease;
   }
   .queue-subtab:hover { color: var(--text); }
@@ -1331,7 +1331,7 @@ export const COOPERATION_STYLE = `  :root {
     background: transparent;
     color: inherit;
     font: inherit;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
   }
   .queue-session-chevron {
@@ -1380,7 +1380,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: 50%;
     background: transparent;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     line-height: 1;
   }
   .queue-file-chip-rm:hover { color: var(--danger); }
@@ -1683,7 +1683,7 @@ export const COOPERATION_STYLE = `  :root {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     box-shadow: var(--shadow);
     transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
   }
@@ -1836,7 +1836,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: 7px;
     font-size: 11.5px;
     color: var(--preview-sub);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
     position: relative;
   }
@@ -1864,7 +1864,7 @@ export const COOPERATION_STYLE = `  :root {
     background: transparent;
     border: none;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-size: 11px;
     padding: 0 2px;
     line-height: 1;
@@ -2038,7 +2038,7 @@ export const COOPERATION_STYLE = `  :root {
     font-weight: 500;
     letter-spacing: 0.02em;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: border-color 200ms ease, color 200ms ease;
   }
   .sync-pill:hover { color: var(--text); border-color: var(--border-strong); }
@@ -2060,7 +2060,7 @@ export const COOPERATION_STYLE = `  :root {
     font-family: inherit;
     font-variant-numeric: tabular-nums;
     color: var(--accent);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     white-space: nowrap;
     transition: background-color 200ms ease, border-color 200ms ease;
   }
@@ -2220,7 +2220,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--muted);
     font-size: var(--fs-xs);
     padding: 1px 6px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-family: inherit;
   }
   .outline-filter-btn.active {
@@ -2274,7 +2274,7 @@ export const COOPERATION_STYLE = `  :root {
     background: transparent;
     border: 1px solid transparent;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease;
   }
   .more-btn:hover, .more-menu[open] .more-btn {
@@ -2307,7 +2307,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-sm);
     font-family: inherit;
     color: var(--text);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     display: flex;
     align-items: center;
     gap: 7px;
@@ -2324,7 +2324,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: var(--fs-md);
     line-height: 1;
     color: var(--tertiary);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: color 200ms ease;
   }
   .star-btn:hover { color: var(--warn); }
@@ -2337,7 +2337,7 @@ export const COOPERATION_STYLE = `  :root {
     width: 15px;
     height: 15px;
     accent-color: var(--accent);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     flex-shrink: 0;
   }
   .batch-bar {
@@ -2405,7 +2405,7 @@ export const COOPERATION_STYLE = `  :root {
   }
   .settings-advanced-summary {
     list-style: none;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     padding: 10px 13px;
     font-size: var(--fs-sm);
     font-weight: 600;
@@ -2510,7 +2510,7 @@ export const COOPERATION_STYLE = `  :root {
   .profile-dropdown-item {
     width: 100%; text-align: left; background: transparent; border: none;
     border-radius: var(--r-md); padding: 7px 10px; font-family: inherit;
-    color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 1px;
+    color: var(--text); cursor: var(--ccp-cursor-pointer, pointer); display: flex; flex-direction: column; gap: 1px;
   }
   .profile-dropdown-item:hover { background: var(--panel-hover); }
   .profile-dropdown-item.active { background: var(--accent-soft); }
@@ -2548,6 +2548,45 @@ export const COOPERATION_STYLE = `  :root {
   }
   .queue-composer-card { overflow: visible !important; position: relative; z-index: 30; background: var(--panel-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .unified-input-box { position: relative; overflow: visible !important; }
+  .session-continue-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--panel-solid);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: var(--fs-sm);
+    line-height: 1.4;
+  }
+  .session-continue-hint-text { flex: 1; min-width: 0; color: var(--text); }
+  .session-continue-hint-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .queue-heavy-task-hint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    margin: 4px 8px 0;
+    border-radius: 8px;
+    background: var(--panel-hover);
+    border: 1px solid var(--border);
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .queue-heavy-task-hint-text { flex: 1; min-width: 0; }
+  .queue-heavy-task-hint-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mcp-segment-stats-line {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-xs);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
   .composer-cmd-popover {
     display: none;
     position: absolute;
@@ -2606,7 +2645,7 @@ export const COOPERATION_STYLE = `  :root {
     gap: 9px;
     padding: 7px 9px;
     border-radius: 8px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-size: 13px;
     line-height: 1.4;
     color: var(--text);
@@ -2810,7 +2849,7 @@ export const COOPERATION_STYLE = `  :root {
     border: 1px solid var(--border);
     background: var(--panel-2);
     color: var(--text);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-family: inherit;
     transition: border-color 160ms ease, background-color 160ms ease;
   }
@@ -2865,7 +2904,7 @@ export const COOPERATION_STYLE = `  :root {
     border: 1px solid var(--border);
     background: var(--panel-2);
     color: var(--text);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-family: inherit;
     display: flex;
     flex-direction: column;
@@ -3025,7 +3064,7 @@ export const COOPERATION_STYLE = `  :root {
     font-family: inherit;
     padding: 2px 9px;
     border-radius: 6px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background-color 150ms ease, color 150ms ease;
   }
   .queue-sched-btn.active {
@@ -3144,7 +3183,7 @@ export const COOPERATION_STYLE = `  :root {
     border-left: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
     background: transparent;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     border-radius: 0 7px 7px 0;
     transition: color 120ms ease, background-color 120ms ease;
   }
@@ -3218,7 +3257,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: 6px;
     font-size: 11px;
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -3251,7 +3290,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: 7px;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -3333,7 +3372,7 @@ export const COOPERATION_STYLE = `  :root {
     height: 24px;
     flex: 0 0 24px;
     border-radius: 6px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: center;
     transition: background-color 100ms ease, color 100ms ease;
   }
@@ -3410,7 +3449,7 @@ export const COOPERATION_STYLE = `  :root {
     white-space: nowrap;
   }
   .q-sched-time.is-clickable {
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-decoration: underline dotted;
     text-underline-offset: 2px;
   }
@@ -3559,7 +3598,7 @@ export const COOPERATION_STYLE = `  :root {
     font-family: inherit;
     padding: 5px 9px;
     border-radius: 7px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     line-height: 1.3;
     white-space: nowrap;
   }
@@ -3666,7 +3705,7 @@ export const COOPERATION_STYLE = `  :root {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     flex-shrink: 0;
   }
   .sidebar-toggle-btn:hover { background: var(--sidebar-hover); color: var(--text); }
@@ -3708,7 +3747,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     border-radius: var(--r-md);
     text-align: left;
   }
@@ -3763,7 +3802,7 @@ export const COOPERATION_STYLE = `  :root {
     font-weight: 500;
     letter-spacing: 0.01em;
     text-align: left;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
   }
   .sidebar-nav-item.tab-btn::after { content: none !important; display: none !important; }
@@ -3888,7 +3927,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--muted);
     font-size: 12.5px;
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
   }
   .sidebar-settings-drawer .settings-nav-item:hover {
@@ -3943,7 +3982,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--text);
     font-size: 13px;
     font-weight: 500;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
   }
   .sidebar-settings-btn:hover { background: var(--sidebar-hover); }
@@ -3976,7 +4015,7 @@ export const COOPERATION_STYLE = `  :root {
     background: transparent;
     color: var(--muted);
     font-size: 11.5px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
   }
   .sidebar-status-line:hover { background: var(--sidebar-hover); color: var(--text); }
@@ -4102,7 +4141,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: 12px;
     background: transparent;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-family: inherit;
   }
   .theme-quick-opt:hover { color: var(--text); }
@@ -4137,7 +4176,7 @@ export const COOPERATION_STYLE = `  :root {
     padding: 6px 10px;
     border-radius: 6px;
     text-align: left;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
   }
   .sidebar-ctx-item:hover:not(:disabled) { background: var(--panel-hover); }
   .sidebar-ctx-item:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -4217,7 +4256,7 @@ export const COOPERATION_STYLE = `  :root {
     border: 0;
     background: transparent;
     color: var(--muted);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-size: 14px;
     line-height: 1;
     padding: 2px 4px;
@@ -4240,7 +4279,7 @@ export const COOPERATION_STYLE = `  :root {
     border: 1px solid var(--border);
     background: var(--panel-solid);
     color: var(--text);
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
     font-family: inherit;
   }
@@ -4272,7 +4311,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: 50%;
     border: 2px solid transparent;
     background: var(--dot-c, var(--text));
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     padding: 0;
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
   }
@@ -4295,7 +4334,7 @@ export const COOPERATION_STYLE = `  :root {
     background: var(--panel-solid);
     color: var(--text);
     font-size: 12px;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     font-family: inherit;
   }
   .sidebar-page-toggle-chip.is-hidden-page {
@@ -4357,7 +4396,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: 12.5px;
     font-weight: 450;
     line-height: 1;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
     white-space: nowrap;
   }
@@ -4381,7 +4420,7 @@ export const COOPERATION_STYLE = `  :root {
     align-items: center;
     width: auto !important;
     height: auto !important;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     transform: none !important;
   }
   #view-settings .hig-switch input[type="checkbox"] {
@@ -4526,7 +4565,7 @@ export const COOPERATION_STYLE = `  :root {
     font-size: 13px;
     font-weight: 500;
     font-family: inherit;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
     text-align: left;
     transition: background 120ms ease, color 120ms ease;
   }
@@ -4581,7 +4620,7 @@ export const COOPERATION_STYLE = `  :root {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
+    cursor: var(--ccp-cursor-pointer, pointer);
   }
   .magpie-modal-close:hover {
     background: var(--panel-hover);
@@ -4715,8 +4754,16 @@ export const COOPERATION_STYLE = `  :root {
     cursor: var(--ccp-cursor-default);
   }
   a, button, summary, select, label[for], [role="button"], [role="tab"], [role="menuitem"],
-  .btn, .tab-btn, .sidebar-nav-item, .sidebar-toggle-btn, .style-quick-btn, .clickable, [onclick] {
+  input[type="checkbox"], input[type="radio"], input[type="range"],
+  .btn, .tab-btn, .sidebar-nav-item, .sidebar-toggle-btn, .style-quick-btn, .clickable, [onclick],
+  [style*="cursor:pointer"], [style*="cursor: pointer"],
+  [data-prov-toggle-card], [data-prov-collapse-head], .prov-card.is-ring-mode, .prov-card-head.is-collapsible,
+  .prov-menu-item, .prov-acct-pill, .prov-brand-tab, .prov-empty-card {
     cursor: var(--ccp-cursor-pointer) !important;
+  }
+  a *, button *, summary *, [role="button"] *, [role="tab"] *, [role="menuitem"] *,
+  [data-prov-toggle-card] *, [data-prov-collapse-head] *, .prov-card.is-ring-mode * {
+    cursor: inherit;
   }
   input[type="text"], input[type="search"], input[type="password"], input[type="url"],
   input[type="email"], input[type="number"], textarea, [contenteditable="true"] {

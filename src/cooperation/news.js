@@ -1851,7 +1851,7 @@ export function syncNewsPayloadToDb(payload) {
   if (nowMs - lastPruneAt > 12 * 3600_000) {
     lastPruneAt = nowMs;
     try {
-      pruneOldIntelItems({ readDays: 90, deletedDays: 180 });
+      pruneOldIntelItems({ unreadDays: 30, readDays: 90, deletedDays: 180 });
     } catch {
       // ignore cleanup errors
     }

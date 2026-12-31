@@ -1985,65 +1985,75 @@
     }
   }
 
-  // Server-side context-weight 3-tier handoff controller (auto | remind | off; pure chat never triggers)
+  // Boundary-only lossless continuation & automatic segmentation controller
   let quotaSaverControlState = {
     quotaSaverEnabled: true,
+    explorationGuardEnabled: true,
     budgetTier: "saver",
     effectiveBudgetTier: "saver",
     handoffMode: "remind",
-    contextWeightCharThreshold: 50_000,
-    contextWeightCallThreshold: 15,
+    handoffRemindLevel: "standard",
+    segmentCharThreshold: 250_000,
+    heavyTaskHintEnabled: true,
   };
   let latestSessionBudgetStats = null;
-  let ctxWeightDismissed = false;
-  let ctxWeightSnoozeUntilCalls = 0;
-  let autoHandoffCancelled = false;
-  let autoHandoffInFlight = false;
+  let boundaryHintState = {
+    visible: false,
+    noProgressSignal: false,
+    segmentId: "",
+  };
+  let autoContinueNoticeState = {
+    visible: false,
+    previousSession: null,
+  };
+  let boundaryHandoffInFlight = false;
 
-  function renderContextWeightBanner() {
-    const banner = document.getElementById("contextWeightHandoffBanner");
-    const textEl = document.getElementById("contextWeightBannerText");
-    const btnNow = document.getElementById("btnCtxWeightHandoffNow");
-    const btnSnooze = document.getElementById("btnCtxWeightSnooze");
-    const btnDismiss = document.getElementById("btnCtxWeightDismiss");
-    const btnCancel = document.getElementById("btnCtxWeightCancelAuto");
-    if (!banner || !textEl) return;
-
-    if (autoHandoffInFlight) {
-      banner.style.display = "flex";
-      textEl.textContent = "正在生成结构化检查点总结并准备新会话续接…（可随时取消并保留旧会话）";
-      if (btnNow) btnNow.style.display = "none";
-      if (btnSnooze) btnSnooze.style.display = "none";
-      if (btnDismiss) btnDismiss.style.display = "none";
-      if (btnCancel) btnCancel.style.display = "inline-flex";
-      return;
+  function renderSessionContinueHint() {
+    const bar = document.getElementById("sessionContinueHintBar");
+    const textEl = document.getElementById("sessionContinueHintText");
+    if (bar && textEl) {
+      const mode = quotaSaverControlState.handoffMode || "remind";
+      const show = Boolean(
+        boundaryHintState.visible &&
+        mode === "remind" &&
+        window.__MCP_ENABLED__ !== false,
+      );
+      bar.style.display = show ? "flex" : "none";
+      if (show) {
+        textEl.textContent = boundaryHintState.noProgressSignal
+          ? "这个会话探索内容比较多、也已经比较长了，续接到新会话可以让额度消耗慢下来，进度会自动带过去。"
+          : "这个会话已经比较长了，续接到新会话可以让额度消耗慢下来，进度会自动带过去。";
+      }
     }
-
-    if (btnNow) btnNow.style.display = "";
-    if (btnSnooze) btnSnooze.style.display = "";
-    if (btnDismiss) btnDismiss.style.display = "";
-    if (btnCancel) btnCancel.style.display = "none";
-
-    const mode = quotaSaverControlState.handoffMode || "remind";
-    if (mode !== "remind" || ctxWeightDismissed || window.__MCP_ENABLED__ === false) {
-      banner.style.display = "none";
-      return;
+    const notice = document.getElementById("sessionAutoContinueNotice");
+    const noticeText = document.getElementById("sessionAutoContinueNoticeText");
+    const btnRollback = document.getElementById("btnSessionRollbackOld");
+    if (notice && noticeText) {
+      const showNotice = Boolean(autoContinueNoticeState.visible && window.__MCP_ENABLED__ !== false);
+      notice.style.display = showNotice ? "flex" : "none";
+      if (showNotice) {
+        const prevTitle = autoContinueNoticeState.previousSession?.title || "旧会话";
+        noticeText.textContent = "已为你续接到新会话，进度已带过去。";
+        if (btnRollback) {
+          btnRollback.style.display = autoContinueNoticeState.previousSession ? "inline-flex" : "none";
+          btnRollback.title = "回到「" + prevTitle + "」";
+        }
+      }
     }
-    const st = latestSessionBudgetStats;
-    const calls = Number(st?.call_count ?? st?.entries ?? 0);
-    const chars = Number(st?.total_chars ?? 0);
-    const charThresh = Number(st?.warn_threshold_chars || quotaSaverControlState.contextWeightCharThreshold || 50_000);
-    const callThresh = Number(st?.call_threshold || quotaSaverControlState.contextWeightCallThreshold || 15);
-    const exceeded = calls > 0 && (chars >= charThresh || calls >= callThresh);
-    if (!exceeded || (ctxWeightSnoozeUntilCalls > 0 && calls < ctxWeightSnoozeUntilCalls)) {
-      banner.style.display = "none";
-      return;
-    }
-    const charsK = (chars / 1000).toFixed(1);
-    const estTokK = (Math.round(chars / 3.8) / 1000).toFixed(1);
-    textEl.textContent =
-      "近 30 分钟 MCP 已回传 " + charsK + "k 字（" + calls + " 次调用，约 " + estTokK + "k tok 估算），建议结构化交接新开会话以省额度";
-    banner.style.display = "flex";
+  }
+
+  function renderMcpSegmentStatsLine() {
+    const lineEl = document.getElementById("mcpSegmentStatsLine");
+    if (!lineEl) return;
+    const st = latestSessionBudgetStats || {};
+    const segChars = Number(st.segment_chars ?? st.total_chars ?? 0);
+    const saved = Number(st.dedup_saved_chars || 0);
+    const forceRatePct = Math.round(Number(st.force_reread_rate || 0) * 100);
+    const shadowActive = Boolean(st.shadow_mode_active);
+    const fmtChars = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + " 万" : (n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n)));
+    const shadowTag = shadowActive ? " · 影子模式" : "";
+    lineEl.textContent =
+      "本片段累计回传 " + fmtChars(segChars) + " 字 · 已节省 " + fmtChars(saved) + " 字 · 强读比例 " + forceRatePct + "%" + shadowTag;
   }
 
   async function refreshSessionBudgetStats() {
@@ -2051,13 +2061,19 @@
       const res = await api("/api/cooperation/session-budget");
       if (res && res.ok) {
         latestSessionBudgetStats = res;
-        renderContextWeightBanner();
+        if (res.reminder_active && quotaSaverControlState.handoffMode === "remind") {
+          boundaryHintState.visible = true;
+          boundaryHintState.noProgressSignal = Boolean(res.no_progress_signal);
+          boundaryHintState.segmentId = String(res.segment_id || "");
+        }
+        renderSessionContinueHint();
+        renderMcpSegmentStatsLine();
       }
     } catch {}
   }
 
   let ctxWeightRefreshTimer = null;
-  function scheduleSessionBudgetRefresh(delayMs = 1200) {
+  function scheduleSessionBudgetRefresh(delayMs = 1500) {
     if (ctxWeightRefreshTimer) clearTimeout(ctxWeightRefreshTimer);
     ctxWeightRefreshTimer = setTimeout(() => {
       ctxWeightRefreshTimer = null;
@@ -2065,121 +2081,183 @@
     }, delayMs);
   }
 
-  async function maybeRunAutoContextWeightHandoff({ target, userMessage } = {}) {
-    const mode = quotaSaverControlState.handoffMode || "remind";
-    if (mode !== "auto" || ctxWeightDismissed || window.__MCP_ENABLED__ === false) {
-      return { handedOff: false, cancelled: false };
-    }
-    await refreshSessionBudgetStats();
-    const st = latestSessionBudgetStats;
-    const calls = Number(st?.call_count ?? st?.entries ?? 0);
-    const chars = Number(st?.total_chars ?? 0);
-    const charThresh = Number(st?.warn_threshold_chars || quotaSaverControlState.contextWeightCharThreshold || 50_000);
-    const callThresh = Number(st?.call_threshold || quotaSaverControlState.contextWeightCallThreshold || 15);
-    if (!(calls > 0 && (chars >= charThresh || calls >= callThresh))) {
-      return { handedOff: false, cancelled: false };
-    }
-    if (ctxWeightSnoozeUntilCalls > 0 && calls < ctxWeightSnoozeUntilCalls) {
-      return { handedOff: false, cancelled: false };
-    }
-
-    autoHandoffCancelled = false;
-    autoHandoffInFlight = true;
-    renderContextWeightBanner();
+  async function performSegmentHandoff({ target = null, reason = "manual_switch" } = {}) {
+    if (boundaryHandoffInFlight) return { ok: false, in_flight: true };
+    boundaryHandoffInFlight = true;
     try {
-      const qs = new URLSearchParams();
-      if (target?.session_key) qs.set("session_key", target.session_key);
-      if (target?.gemini_conv_id) qs.set("gemini_conv_id", target.gemini_conv_id);
-      if (target?.session_title) qs.set("title", target.session_title);
-      const handoff = await api("/api/cooperation/sessions/handoff?" + qs.toString());
-      if (autoHandoffCancelled) return { handedOff: false, cancelled: true };
-      const summaryText = String(handoff?.text || handoff?.assembled_text || "").trim();
-      if (!summaryText) return { handedOff: false, cancelled: false };
-      // Only reset server context-weight counter AFTER structured handoff payload is confirmed ready
-      await api("/api/cooperation/session-budget/reset", { method: "POST", body: "{}" }).catch(() => {});
-      if (autoHandoffCancelled) return { handedOff: false, cancelled: true };
-      latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), total_chars: 0, call_count: 0, entries: 0, exceeded: false };
-      ctxWeightSnoozeUntilCalls = 0;
-      const composed = summaryText + "\n\n" + String(userMessage || "").trim();
-      toast("✓ 已生成结构化交接并切换新会话发送");
-      return { handedOff: true, cancelled: false, composedText: composed };
+      const res = await api("/api/cooperation/session-segment/handoff", {
+        method: "POST",
+        body: JSON.stringify({
+          session_key: target?.session_key || "",
+          conv_id: target?.conv_id || "",
+          gemini_conv_id: target?.gemini_conv_id || "",
+          title: target?.session_title || target?.title || "",
+          reason,
+        }),
+      });
+      if (!res || !res.ok || !res.capsule) {
+        toast("检查点保存失败，已保留当前会话");
+        return { ok: false };
+      }
+      boundaryHintState.visible = false;
+      autoContinueNoticeState = {
+        visible: true,
+        previousSession: res.previous_session || null,
+      };
+      // Attach lossless checkpoint capsule to queue composer & switch target to New Chat
+      if (typeof window.__COOPERATION_HUD__?.setHandoffCapsule === "function") {
+        window.__COOPERATION_HUD__.setHandoffCapsule(res.capsule, { autoExpand: false });
+      }
+      if (typeof window.__gcSwitchQueueTargetToNewChat === "function") {
+        window.__gcSwitchQueueTargetToNewChat();
+      }
+      latestSessionBudgetStats = {
+        ...(latestSessionBudgetStats || {}),
+        segment_id: res.segment_id,
+        segment_chars: 0,
+        segment_calls: 0,
+        pending_handoff: false,
+        reminder_active: false,
+        previous_session: res.previous_session || null,
+      };
+      renderSessionContinueHint();
+      renderMcpSegmentStatsLine();
+      return { ok: true, res };
     } catch {
-      return { handedOff: false, cancelled: false };
+      toast("检查点保存失败，已保留当前会话");
+      return { ok: false };
     } finally {
-      autoHandoffInFlight = false;
-      renderContextWeightBanner();
+      boundaryHandoffInFlight = false;
     }
   }
 
-  document.getElementById("btnCtxWeightHandoffNow")?.addEventListener("click", () => {
-    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-    setTimeout(() => window.__openUnifiedHandoffPicker?.(), 60);
+  async function evaluateSessionBoundary({ trigger = "reply_idle", target = null } = {}) {
+    if (window.__MCP_ENABLED__ === false) return { ok: false };
+    const mode = quotaSaverControlState.handoffMode || "remind";
+    if (mode === "off") return { ok: true, action: "none" };
+    try {
+      const res = await api("/api/cooperation/session-budget/evaluate-boundary", {
+        method: "POST",
+        body: JSON.stringify({
+          trigger,
+          session_key: target?.session_key || "",
+          conv_id: target?.conv_id || "",
+          gemini_conv_id: target?.gemini_conv_id || "",
+          title: target?.session_title || target?.title || "",
+        }),
+      });
+      if (!res || !res.ok) return { ok: false };
+      if (res.should_remind && mode === "remind") {
+        boundaryHintState = {
+          visible: true,
+          noProgressSignal: Boolean(res.no_progress_signal),
+          segmentId: String(res.segment_id || ""),
+        };
+        renderSessionContinueHint();
+      } else if (res.should_auto_handoff && mode === "auto") {
+        await performSegmentHandoff({ target, reason: "auto_boundary_" + trigger });
+      }
+      return res;
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async function handleSnoozeCurrentSegment() {
+    boundaryHintState.visible = false;
+    renderSessionContinueHint();
+    try {
+      await api("/api/cooperation/session-budget/snooze", { method: "POST", body: "{}" });
+    } catch {}
+  }
+
+  document.getElementById("btnSessionContinueSwitch")?.addEventListener("click", async () => {
+    const target = typeof window.__gcResolveCurrentQueueTarget === "function"
+      ? window.__gcResolveCurrentQueueTarget()
+      : null;
+    await performSegmentHandoff({ target, reason: "user_click_switch" });
   });
-  document.getElementById("btnCtxWeightSnooze")?.addEventListener("click", () => {
-    const curCalls = Number(latestSessionBudgetStats?.call_count ?? latestSessionBudgetStats?.entries ?? 0);
-    ctxWeightSnoozeUntilCalls = curCalls + 10;
-    renderContextWeightBanner();
-    toast("已延后 10 次 MCP 调用再提醒");
+  document.getElementById("btnSessionContinueStay")?.addEventListener("click", () => {
+    handleSnoozeCurrentSegment();
   });
-  document.getElementById("btnCtxWeightDismiss")?.addEventListener("click", () => {
-    ctxWeightDismissed = true;
-    renderContextWeightBanner();
-    toast("本会话不再弹出上下文交接提醒");
+  document.getElementById("btnSessionContinueClose")?.addEventListener("click", () => {
+    // Closing (×) behaves identically to "继续本会话"
+    handleSnoozeCurrentSegment();
   });
-  document.getElementById("btnCtxWeightCancelAuto")?.addEventListener("click", () => {
-    autoHandoffCancelled = true;
-    autoHandoffInFlight = false;
-    renderContextWeightBanner();
+  document.getElementById("btnSessionAutoNoticeClose")?.addEventListener("click", () => {
+    autoContinueNoticeState.visible = false;
+    renderSessionContinueHint();
+  });
+  document.getElementById("btnSessionRollbackOld")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/cooperation/session-segment/rollback", { method: "POST", body: "{}" });
+      const prev = res?.previous_session || autoContinueNoticeState.previousSession;
+      if (prev && typeof window.__gcSelectQueueTargetSession === "function") {
+        window.__gcSelectQueueTargetSession(prev);
+      }
+      autoContinueNoticeState.visible = false;
+      renderSessionContinueHint();
+      toast("已切回旧会话");
+    } catch {
+      toast("未能切回旧会话，可在目标会话中手动选择");
+    }
   });
 
   window.__onLongSessionTurnUpdate = () => {};
   window.__onSessionBudgetEvent = (payload) => {
     if (payload && typeof payload === "object") {
       latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), ...payload };
-      renderContextWeightBanner();
+      renderMcpSegmentStatsLine();
     }
   };
 
   function applyQuotaSaverUi(control) {
     if (!control) return;
     const saverOn = control.quotaSaverEnabled !== undefined ? Boolean(control.quotaSaverEnabled) : true;
+    const expGuardOn = control.explorationGuardEnabled !== undefined ? Boolean(control.explorationGuardEnabled) : true;
     const tier = String(control.budgetTier || "saver");
     const hMode = String(control.handoffMode || "remind");
-    const charThresh = Number(control.contextWeightCharThreshold || 50_000);
-    const callThresh = Number(control.contextWeightCallThreshold || 15);
+    const hLevel = String(control.handoffRemindLevel || "standard");
+    const heavyHintOn = control.heavyTaskHintEnabled !== undefined ? Boolean(control.heavyTaskHintEnabled) : true;
+    const segThresh = Number(control.segmentCharThreshold || (hLevel === "quiet" ? 500_000 : 250_000));
     quotaSaverControlState = {
       quotaSaverEnabled: saverOn,
+      explorationGuardEnabled: expGuardOn,
       budgetTier: tier,
       effectiveBudgetTier: saverOn ? tier : "full",
       handoffMode: hMode,
-      contextWeightCharThreshold: charThresh,
-      contextWeightCallThreshold: callThresh,
+      handoffRemindLevel: hLevel,
+      segmentCharThreshold: segThresh,
+      heavyTaskHintEnabled: heavyHintOn,
     };
-    const chkSaver = document.getElementById("chkQuotaSaverEnabled");
-    if (chkSaver) chkSaver.checked = saverOn;
-    const tierRow = document.getElementById("settingsBudgetTierRow");
-    if (tierRow) tierRow.classList.toggle("is-disabled", !saverOn);
+    const chkExpGuard = document.getElementById("chkExplorationGuardEnabled");
+    if (chkExpGuard) chkExpGuard.checked = expGuardOn;
+    const chkHeavyHint = document.getElementById("chkHeavyTaskHintEnabled");
+    if (chkHeavyHint) chkHeavyHint.checked = heavyHintOn;
     document.querySelectorAll("[data-budget-tier]").forEach((btn) => {
-      const active = btn.dataset.budgetTier === (saverOn ? tier : "full");
-      btn.classList.toggle("active", active);
-      btn.disabled = !saverOn;
+      btn.classList.toggle("active", btn.dataset.budgetTier === (saverOn ? tier : "full"));
     });
     document.querySelectorAll("[data-handoff-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.handoffMode === hMode);
     });
-    const threshRow = document.getElementById("settingsCtxWeightThresholdRow");
-    if (threshRow) threshRow.classList.toggle("is-disabled", hMode === "off");
-    const inpChars = document.getElementById("inpCtxWeightCharsK");
-    if (inpChars && document.activeElement !== inpChars) inpChars.value = String(Math.round(charThresh / 1000));
-    const inpCalls = document.getElementById("inpCtxWeightCalls");
-    if (inpCalls && document.activeElement !== inpCalls) inpCalls.value = String(callThresh);
+    document.querySelectorAll("[data-handoff-remind-level]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.handoffRemindLevel === hLevel);
+    });
+    const remindLevelRow = document.getElementById("settingsHandoffRemindLevelRow");
+    if (remindLevelRow) {
+      remindLevelRow.style.display = hMode === "remind" ? "" : "none";
+    }
     const badge = document.getElementById("quotaSaverStateBadge");
     if (badge) {
       const tierLbl = !saverOn ? "完整" : (tier === "saver" ? "省额度" : (tier === "balanced" ? "均衡" : "完整"));
-      const modeLbl = hMode === "auto" ? "自动交接" : (hMode === "remind" ? "提醒交接" : "交接关");
+      const modeLbl = hMode === "auto" ? "自动续接" : (hMode === "remind" ? "轻提醒" : "已关闭");
       badge.textContent = tierLbl + " · " + modeLbl;
     }
-    renderContextWeightBanner();
+    if (hMode !== "remind") {
+      boundaryHintState.visible = false;
+    }
+    renderSessionContinueHint();
+    window.__gcOnHeavyTaskHintSettingChanged?.(heavyHintOn);
   }
 
   async function saveQuotaSaverConfig(partial) {
@@ -2189,14 +2267,14 @@
         body: JSON.stringify(partial),
       });
       applyMcpIdentityUi(res?.control);
-      toast("✓ 已保存省额度与交接配置");
+      toast("✓ 已保存省额度配置");
     } catch (err) {
       toast("保存省额度配置失败：" + (err?.message || err));
     }
   }
 
-  document.getElementById("chkQuotaSaverEnabled")?.addEventListener("change", (e) => {
-    saveQuotaSaverConfig({ quota_saver_enabled: Boolean(e.currentTarget.checked) });
+  document.getElementById("chkExplorationGuardEnabled")?.addEventListener("change", (e) => {
+    saveQuotaSaverConfig({ exploration_guard_enabled: Boolean(e.currentTarget.checked) });
   });
   document.querySelectorAll("[data-budget-tier]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2205,18 +2283,17 @@
   });
   document.querySelectorAll("[data-handoff-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      ctxWeightDismissed = false;
-      ctxWeightSnoozeUntilCalls = 0;
+      boundaryHintState.visible = false;
       saveQuotaSaverConfig({ handoff_mode: btn.dataset.handoffMode });
     });
   });
-  document.getElementById("inpCtxWeightCharsK")?.addEventListener("change", (e) => {
-    const valK = Math.max(15, Math.min(500, Number(e.currentTarget.value) || 50));
-    saveQuotaSaverConfig({ context_weight_char_threshold: valK * 1000 });
+  document.querySelectorAll("[data-handoff-remind-level]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveQuotaSaverConfig({ handoff_remind_level: btn.dataset.handoffRemindLevel });
+    });
   });
-  document.getElementById("inpCtxWeightCalls")?.addEventListener("change", (e) => {
-    const valC = Math.max(5, Math.min(200, Number(e.currentTarget.value) || 15));
-    saveQuotaSaverConfig({ context_weight_call_threshold: valC });
+  document.getElementById("chkHeavyTaskHintEnabled")?.addEventListener("change", (e) => {
+    saveQuotaSaverConfig({ heavy_task_hint_enabled: Boolean(e.currentTarget.checked) });
   });
 
   function applyMcpIdentityUi(control) {
@@ -4786,17 +4863,39 @@
         refreshExternalMcpHub();
       }
     } else if (evtName === "tool_event" && payload?.status && payload.status !== "running") {
-      scheduleSessionBudgetRefresh(1200);
-    } else if (evtName === "session_budget_warn" || evtName === "session_budget_reset") {
-      if (evtName === "session_budget_reset") {
-        ctxWeightDismissed = false;
-        ctxWeightSnoozeUntilCalls = 0;
-      }
+      scheduleSessionBudgetRefresh(1500);
+    } else if (evtName === "session_budget_reset") {
+      boundaryHintState.visible = false;
       if (payload && typeof payload === "object") {
         latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), ...payload };
-        renderContextWeightBanner();
-      } else {
-        refreshSessionBudgetStats();
+      }
+      renderSessionContinueHint();
+      renderMcpSegmentStatsLine();
+    } else if (evtName === "session_boundary_remind" && payload) {
+      if (quotaSaverControlState.handoffMode === "remind") {
+        boundaryHintState = {
+          visible: true,
+          noProgressSignal: Boolean(payload.no_progress_signal),
+          segmentId: String(payload.segment_id || ""),
+        };
+        renderSessionContinueHint();
+      }
+    } else if (evtName === "session_boundary_snoozed") {
+      boundaryHintState.visible = false;
+      renderSessionContinueHint();
+    } else if (evtName === "session_segment_handoff" && payload) {
+      boundaryHintState.visible = false;
+      autoContinueNoticeState = {
+        visible: true,
+        previousSession: payload.previous_session || null,
+      };
+      renderSessionContinueHint();
+      refreshSessionBudgetStats();
+    } else if (evtName === "session_budget_warn") {
+      // Mid-task warnings are disabled; only update passive MCP stats line
+      if (payload && typeof payload === "object") {
+        latestSessionBudgetStats = { ...(latestSessionBudgetStats || {}), ...payload };
+        renderMcpSegmentStatsLine();
       }
     } else if (evtName === "research_job") {
       refreshResearchJobs();
@@ -4819,7 +4918,9 @@
     refreshResearchJobs,
     refreshToolCatalog,
     refreshSessionBudgetStats,
-    maybeRunAutoContextWeightHandoff,
+    evaluateSessionBoundary,
+    performSegmentHandoff,
+    getQuotaSaverControlState: () => ({ ...quotaSaverControlState }),
     refreshAgentQuotaBadges: () => {
       if (localAgentsLastData) renderLocalAgentsView(localAgentsLastData);
     },

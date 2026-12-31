@@ -7,6 +7,19 @@ import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { getEffectiveBudgetTier } from "../control.js";
+import {
+  getExplorationBudgetState,
+  isNodeEvalCommand,
+  isTestShellCommand,
+  lookupCommandCache,
+  lookupFileReadLedger,
+  parseShellReadCommand,
+  recordCommandCache,
+  recordFileReadLedger,
+  recordProgressRefill,
+  resolveGovernanceClientKey,
+  setCallGovernanceMeta,
+} from "../exploration_governance.js";
 import { distillAndPersistLog, escapeRegExp, persistFullLog, stripAnsiAndProgress } from "../harness.js";
 import { currentCaller } from "../caller_context.js";
 import { readWorkspaceStateSync } from "./workspace.js";
@@ -334,6 +347,7 @@ export function registerShellTools(server) {
       timeout_ms: z.number().int().min(1000).max(300_000).optional().default(defaultTimeout),
       output_mode: z.enum(["auto", "head", "tail", "filter"]).optional().default("auto"),
       filter: z.string().min(1).optional(),
+      force_rerun: z.boolean().optional(),
     },
     {
       readOnlyHint: false,
@@ -341,12 +355,98 @@ export function registerShellTools(server) {
       idempotentHint: false,
       openWorldHint: true,
     },
-    async ({ command, cwd, timeout_ms, output_mode = "auto", filter }) => {
+    async ({ command, cwd, timeout_ms, output_mode = "auto", filter, force_rerun = false }) => {
       try {
         const policy = checkShellPolicy(command);
         if (!policy.allowed) {
           return textResult(`Blocked by shell policy: ${policy.reason}`, true);
         }
+
+        const defaultWsForGov = readWorkspaceStateSync()?.activeWorkspace || "~";
+        const resolvedGovCwd = cwd ? resolvePath(cwd) : resolvePath(defaultWsForGov);
+        const callerKey = resolveGovernanceClientKey();
+        const nowMs = Date.now();
+        const budgetState = getExplorationBudgetState(callerKey, { nowMs });
+
+        // Hidden issue #1: intercept read-only shell file reads (cat/head/sed -n) into the same read ledger
+        const shellRead = parseShellReadCommand(command, resolvedGovCwd);
+        if (shellRead && (shellRead.kind === "file_range" || shellRead.kind === "file_whole") && !force_rerun) {
+          try {
+            const st = await fsp.stat(shellRead.path);
+            if (st.isFile()) {
+              const totalLines = shellRead.end || Math.max(1, (await fsp.readFile(shellRead.path, "utf8")).split("\n").length);
+              const readHit = lookupFileReadLedger({
+                clientKey: callerKey,
+                fullPath: shellRead.path,
+                start: shellRead.start,
+                end: shellRead.end || totalLines,
+                stat: st,
+                totalLines,
+                forceReread: false,
+                nowMs,
+              });
+              if (readHit.hit === "stub") {
+                setCallGovernanceMeta(callerKey, {
+                  stub_reason: `shell_${readHit.reason}`,
+                  dedup_saved_chars: readHit.savedChars,
+                  budget_stage: budgetState.stage,
+                });
+                return textResult(readHit.stub);
+              }
+            }
+          } catch {}
+        }
+
+        // Design E: idempotent build/test/install command cache
+        const cmdCache = await lookupCommandCache({
+          command,
+          cwd: resolvedGovCwd,
+          forceRerun: Boolean(force_rerun),
+          nowMs,
+        });
+        if (cmdCache.hit) {
+          setCallGovernanceMeta(callerKey, {
+            stub_reason: cmdCache.reason,
+            dedup_saved_chars: cmdCache.savedChars,
+            budget_stage: budgetState.stage,
+          });
+          return textResult(cmdCache.text, !cmdCache.ok);
+        }
+
+        const isNodeEval = isNodeEvalCommand(command);
+        const finalizeShellOut = async (formattedText, ok, actualCwd) => {
+          let out = formattedText;
+          if (ok && isTestShellCommand(command)) {
+            recordProgressRefill({ clientKey: callerKey, kind: "test_pass", nowMs: Date.now() });
+          }
+          if (shellRead && (shellRead.kind === "file_range" || shellRead.kind === "file_whole") && ok) {
+            try {
+              const st = await fsp.stat(shellRead.path);
+              if (st.isFile()) {
+                const linesCount = shellRead.end || Math.max(1, (await fsp.readFile(shellRead.path, "utf8")).split("\n").length);
+                recordFileReadLedger({
+                  clientKey: callerKey,
+                  fullPath: shellRead.path,
+                  start: shellRead.start,
+                  end: shellRead.end || linesCount,
+                  stat: st,
+                  totalLines: linesCount,
+                  outputChars: out.length,
+                  untruncatedRange: !out.includes("[truncated"),
+                  nowMs: Date.now(),
+                });
+              }
+            } catch {}
+          }
+          await recordCommandCache({ command, cwd: actualCwd || resolvedGovCwd, ok, outputText: out, nowMs: Date.now() }).catch(() => {});
+          if (isNodeEval) {
+            setCallGovernanceMeta(callerKey, { node_eval_script: true, budget_stage: budgetState.stage });
+            if (budgetState.enabled && budgetState.stage >= 1) {
+              out += `\n[提示] 探索预算已进入 L${budgetState.stage}，优先使用已有工具（file_outline / search_files / find_symbol_refs）替代临时 node -e 脚本。`;
+            }
+          }
+          return textResult(out, !ok);
+        };
 
         const softLimit = getDefaultShellSoftTimeoutMs();
         const allowSoftPromote = process.env.MAC_MCP_DISABLE_SOFT_PROMOTE !== "1" && (timeout_ms ?? defaultTimeout) > softLimit;
@@ -497,9 +597,10 @@ export function registerShellTools(server) {
           const sections = [`Exit code: ${race.code ?? -1}`, `CWD: ${resolvedCwd}`];
           if (rawLog.trim()) sections.push(`--- OUTPUT ---\n${rawLog.trimEnd()}`);
           else sections.push("(no output)");
-          return textResult(
+          return await finalizeShellOut(
             formatShellOutputByMode(sections.join("\n\n"), { ok, output_mode, filter, label: "run-shell" }),
-            !ok,
+            ok,
+            resolvedCwd,
           );
         }
 
@@ -512,8 +613,10 @@ export function registerShellTools(server) {
           if (res.stdout?.trim()) sections.push(`--- STDOUT ---\n${res.stdout.trimEnd()}`);
           if (res.stderr?.trim()) sections.push(`--- STDERR ---\n${res.stderr.trimEnd()}`);
           if (!res.stdout?.trim() && !res.stderr?.trim()) sections.push("(no output)");
-          return textResult(
+          return await finalizeShellOut(
             formatShellOutputByMode(sections.join("\n\n"), { ok: true, output_mode, filter, label: "run-shell" }),
+            true,
+            res.cwd,
           );
         }
         const sections = [
@@ -525,9 +628,10 @@ export function registerShellTools(server) {
         if (!res.stdout?.trim() && !res.stderr?.trim()) {
           sections.push(`Error: ${res.error}`);
         }
-        return textResult(
+        return await finalizeShellOut(
           formatShellOutputByMode(sections.join("\n\n"), { ok: false, output_mode, filter, label: "run-shell" }),
-          true,
+          false,
+          res.cwd,
         );
       } catch (err) {
         return textResult(`Error running command: ${err.message}`, true);

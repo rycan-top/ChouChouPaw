@@ -24,6 +24,25 @@ import {
 export const DISCOVERY_CONSENT_KEY = "providers_account_discovery_consent";
 export const DISCOVERY_IGNORED_KEY = "providers_account_discovery_ignored";
 
+// In-memory mtime+fingerprint cache for delta scans so unchanged login files are skipped on repeated checks.
+const _deltaScanMtimeCache = new Map();
+
+function getSlotFileMtimeMs(slotRef, homeDirStr) {
+  const s = String(slotRef || "").trim();
+  if (!s || (!s.startsWith("~") && !s.startsWith("/"))) return 0;
+  const fullPath = s.startsWith("~/") ? path.join(homeDirStr, s.slice(2)) : s;
+  try {
+    const st = fs.statSync(fullPath);
+    return Number.isFinite(st.mtimeMs) ? st.mtimeMs : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function resetDiscoveryDeltaCache() {
+  _deltaScanMtimeCache.clear();
+}
+
 export function computeAccountFingerprint(providerId, slotRef, identityLabel) {
   const norm = `${String(providerId || "").trim().toLowerCase()}|${String(slotRef || "").trim()}|${String(identityLabel || "").trim().toLowerCase()}`;
   return crypto.createHash("sha256").update(norm).digest("hex").slice(0, 16);
@@ -173,6 +192,8 @@ export function discoverLocalAccounts({
   consentOverride = undefined,
   ignoredOverride = null,
   allowKeychain = undefined,
+  delta = false,
+  persistSwitchState = true,
   nowMs = Date.now(),
   getSettingFn = getSetting,
 } = {}) {
@@ -954,15 +975,27 @@ export function discoverLocalAccounts({
     }
   }
 
-  // Reconcile against existing providers config (deduplicate + detect account change + filter ignored)
+  // Reconcile against existing providers config (deduplicate + detect account change + filter ignored + pause/resume local switches)
   let alreadyAddedCount = 0;
   let ignoredCount = 0;
+  let skippedUnchangedFiles = 0;
+  let cfgMutated = false;
   const candidates = [];
   const existingMatched = [];
+  const seenSlots = new Set();
 
   for (const cand of rawCandidates) {
+    if (cand.slotRef) seenSlots.add(`${cand.providerId}|${cand.slotRef}`);
+    const mtimeMs = getSlotFileMtimeMs(cand.slotRef, h);
+    const cacheKey = `${h}|${cand.providerId}|${cand.slotRef || ""}`;
+    const prevCache = _deltaScanMtimeCache.get(cacheKey);
+    const fileUnchanged = Boolean(delta && mtimeMs > 0 && prevCache && prevCache.mtimeMs === mtimeMs && prevCache.candidateId === cand.candidateId);
+    if (mtimeMs > 0) {
+      _deltaScanMtimeCache.set(cacheKey, { mtimeMs, candidateId: cand.candidateId });
+    }
     if (ignoredSet.has(cand.candidateId)) {
       ignoredCount += 1;
+      if (fileUnchanged) skippedUnchangedFiles += 1;
       continue;
     }
     const prov = cfg.providers.find((p) => p.id === cand.providerId);
@@ -974,11 +1007,18 @@ export function discoverLocalAccounts({
       (normIdentity && String(a.label || "").trim().toLowerCase() === normIdentity && prov?.enabled !== false),
     );
     if (exactMatch) {
+      if (exactMatch.pausedBySwitch) {
+        exactMatch.pausedBySwitch = false;
+        delete exactMatch.pausedAt;
+        cfgMutated = true;
+      }
       alreadyAddedCount += 1;
+      if (fileUnchanged) skippedUnchangedFiles += 1;
       existingMatched.push({
         ...cand,
         alreadyAdded: true,
         accountId: exactMatch.id,
+        resumedFromSwitch: Boolean(cfgMutated),
         changedFromAccountId: "",
         changedFromLabel: "",
       });
@@ -988,13 +1028,18 @@ export function discoverLocalAccounts({
     // Slot matches an existing account, but the logged-in identity changed (e.g. user ran codex login with a new email)
     const slotMatch = accts.find((a) => a.slotRef && a.slotRef === cand.slotRef);
     if (slotMatch && String(slotMatch.label || "").trim().toLowerCase() !== normIdentity) {
+      if (slotMatch.authType !== "api_key" && !slotMatch.pausedBySwitch) {
+        slotMatch.pausedBySwitch = true;
+        slotMatch.pausedAt = new Date(nowMs).toISOString();
+        cfgMutated = true;
+      }
       candidates.push({
         ...cand,
         alreadyAdded: false,
         changedFromAccountId: slotMatch.id,
         changedFromLabel: slotMatch.label,
         status: "changed",
-        statusNote: `检测到本机登录账号已变更（原：${slotMatch.label} → 现：${cand.identityLabel}），确认后可更新原账号或新建账号`,
+        statusNote: `检测到本机登录账号已变更（原：${slotMatch.label} → 现：${cand.identityLabel}），原账号已暂停同步，确认后可更新原账号或接入新账号`,
       });
       continue;
     }
@@ -1011,6 +1056,7 @@ export function discoverLocalAccounts({
       : null;
     if (manualEnabledMatch) {
       alreadyAddedCount += 1;
+      if (fileUnchanged) skippedUnchangedFiles += 1;
       existingMatched.push({
         ...cand,
         alreadyAdded: true,
@@ -1028,6 +1074,32 @@ export function discoverLocalAccounts({
       changedFromLabel: "",
     });
   }
+
+  // Detect disappeared local-login accounts (previously connected via slotRef, now missing locally)
+  const disappeared = [];
+  for (const prov of cfg.providers) {
+    if (!prov || prov.enabled === false) continue;
+    for (const acct of (Array.isArray(prov.accounts) ? prov.accounts : [])) {
+      if (!acct || acct.authType === "api_key" || !acct.slotRef) continue;
+      if (!seenSlots.has(`${prov.id}|${acct.slotRef}`)) {
+        disappeared.push({
+          providerId: prov.id,
+          providerName: prov.name || prov.id,
+          accountId: acct.id,
+          accountLabel: acct.label || "本机账号",
+          slotRef: acct.slotRef,
+        });
+      }
+    }
+  }
+
+  if (cfgMutated && persistSwitchState && !config && (!homeOverride || process.env.GC_PROVIDERS_DIR)) {
+    try { saveProvidersConfig(cfg); } catch {}
+  }
+
+  const actionableNewCount = candidates.filter((c) => c.status !== "changed" && c.status !== "discontinued" && c.status !== "proxy").length;
+  const changedCount = candidates.filter((c) => c.status === "changed").length;
+  const hasChanges = actionableNewCount > 0 || changedCount > 0 || disappeared.length > 0;
 
   // Build concise installed-but-not-logged-in guidance (NEVER list uninstalled tools)
   const discoveredProvIds = new Set(rawCandidates.map((c) => c.providerId));
@@ -1062,10 +1134,19 @@ export function discoverLocalAccounts({
     needsConsent: false,
     candidates,
     existingMatched,
+    disappeared,
     alreadyAddedCount,
     ignoredCount,
     notLoggedInTools,
     installedToolCount: installed.filter((x) => x.detected).length,
+    delta: {
+      hasChanges,
+      addedCount: actionableNewCount,
+      changedCount,
+      disappearedCount: disappeared.length,
+      skippedUnchangedFiles,
+      noChanges: !hasChanges,
+    },
     scannedAt: new Date(nowMs).toISOString(),
   };
 }
@@ -1249,7 +1330,19 @@ export async function confirmDiscoveredAccounts(
       targetAcct.fingerprint = cand.candidateId;
       targetAcct.slotRef = cand.slotRef;
       targetAcct.sourceTool = cand.sourceTool;
+      targetAcct.pausedBySwitch = false;
+      delete targetAcct.pausedAt;
     } else {
+      // Pause any previous local-login account on the same slotRef (preserve last data)
+      if (cand.slotRef) {
+        const nowIso = new Date().toISOString();
+        for (const oldAcct of prov.accounts) {
+          if (oldAcct && oldAcct.authType !== "api_key" && oldAcct.slotRef === cand.slotRef) {
+            oldAcct.pausedBySwitch = true;
+            oldAcct.pausedAt = nowIso;
+          }
+        }
+      }
       const aid = `${prov.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       targetAcct = {
         id: aid,

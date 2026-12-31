@@ -16,7 +16,7 @@ import { broadcastCooperationEvent, handleCooperationRequest, startCooperationQu
 import { handleMobileRemoteRequest } from "./cooperation/mobile_routes.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
-import { appendTransportTrace } from "./audit.js";
+import { appendTransportAuditEvent, appendTransportTrace } from "./audit.js";
 import { restoreSavedTunnelIfNeeded, startTunnelHealthWatchdog } from "./tunnel.js";
 import { getEmbeddedTailscaleManager } from "./component_manager.js";
 
@@ -473,6 +473,30 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           ? { clientId: "static", clientName: detectedClient || "静态令牌客户端", detail: detectedClient ? null : (ua || remote) }
           : { clientId: oauthRecord.clientId || "oauth", clientName: detectedClient || oauthRecord.client_name || oauthRecord.clientId, detail: (viaTunnel || detectedClient) ? null : ua }
         : { clientId: "local-direct", clientName: detectedClient || "本机直连", detail: detectedClient ? null : (ua || remote) };
+      if (rpcMethod === "initialize" || rpcMethod === "tools/list") {
+        let transportRespBytes = 0;
+        const origWrite = res.write.bind(res);
+        const origEnd = res.end.bind(res);
+        res.write = (chunk, ...rest) => {
+          if (chunk) transportRespBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), "utf8");
+          return origWrite(chunk, ...rest);
+        };
+        res.end = (chunk, ...rest) => {
+          if (chunk) transportRespBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk), "utf8");
+          return origEnd(chunk, ...rest);
+        };
+        res.once("finish", () => {
+          appendTransportAuditEvent({
+            rpcMethod,
+            caller: caller.clientName,
+            clientId: caller.clientId || null,
+            responseChars: transportRespBytes,
+            durationMs: Date.now() - reqStartMs,
+            status: res.statusCode || 200,
+            ok: (res.statusCode || 200) < 400,
+          });
+        });
+      }
       await runWithCaller(caller, () => transport.handleRequest(req, res, body));
     } catch (err) {
       traceError = err?.message || String(err);

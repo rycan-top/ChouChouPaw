@@ -14,6 +14,7 @@ import { removeConversationFromFts, indexConversationContent, stripHtml } from "
 import {
   appendQueueAttachmentSections,
   buildQueueAttachmentSection,
+  dedupeAndMeterQueueAttachments,
   normalizeQueueFileAttachments,
 } from "./queue_attachments.js";
 
@@ -1606,28 +1607,37 @@ function removeAllQueueRowAttachments(row) {
 }
 
 /** Inline sections for a queue item's file attachments, ready to append to the message. */
-export function readQueueItemAttachmentSections(id) {
+export function readQueueItemAttachmentSections(id, { sessionKey = "", dedupe = false } = {}) {
   const db = getDb();
   const row = db.prepare("SELECT attachments_json FROM queue_items WHERE id = ?").get(id);
   if (!row) return [];
-  const sections = [];
+  const rawAtts = [];
   for (const att of parseStoredQueueAttachments(row)) {
     if (att.cleaned || !att.path || !fs.existsSync(att.path)) continue;
     try {
-      sections.push(buildQueueAttachmentSection(att.name, fs.readFileSync(att.path, "utf8")));
+      const text = fs.readFileSync(att.path, "utf8");
+      rawAtts.push({ name: att.name, text, size: att.size || Buffer.byteLength(text, "utf8") });
     } catch {
       // skip unreadable attachment; metadata stays visible in the queue UI
     }
   }
-  return sections;
+  if (!rawAtts.length) return [];
+  if (dedupe && sessionKey) {
+    return dedupeAndMeterQueueAttachments({ sessionKey, attachments: rawAtts }).sections;
+  }
+  return rawAtts.map((a) => buildQueueAttachmentSection(a.name, a.text));
 }
 
 export const SKIP_MCP_SEND_PREFIX = "[纯文本回答：本任务无需调用任何 MCP 工具，直接回答即可]";
 
 /** Compose the exact text delivered to Gemini for a queue item (content + file sections + optional skip-MCP hint). */
-export function composeQueueItemSendText(item) {
+export function composeQueueItemSendText(item, { sessionKey = "", dedupe = true } = {}) {
   if (!item) return "";
-  const base = appendQueueAttachmentSections(item.content || "", readQueueItemAttachmentSections(item.id));
+  const effectiveSessionKey = String(sessionKey || item.target_session_key || item.session_key || "").trim();
+  const base = appendQueueAttachmentSections(
+    item.content || "",
+    readQueueItemAttachmentSections(item.id, { sessionKey: effectiveSessionKey, dedupe: Boolean(dedupe && effectiveSessionKey) }),
+  );
   if (item.skip_mcp && base && !base.startsWith(SKIP_MCP_SEND_PREFIX)) {
     return `${SKIP_MCP_SEND_PREFIX}\n\n${base}`;
   }

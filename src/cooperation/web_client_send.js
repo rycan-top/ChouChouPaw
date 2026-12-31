@@ -5455,6 +5455,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           autoDrainTurboMode = true;
           continue;
         }
+        // Boundary trigger: reply finished & session became idle -> evaluate continuation
+        if (st.seenBusyAfterSend && st.consecutiveIdle === 2) {
+          window.__COOPERATION_OPS__?.evaluateSessionBoundary?.({
+            trigger: "reply_idle",
+            target: {
+              session_key: sKey,
+              session_title: openSess?.session_title || firstTarget?.session_title || "",
+              gemini_conv_id: firstConvId || "",
+            },
+          });
+        }
 
         // Verify Gate self-healing: generation for a sent item has ended
         // (session idle here) -> run its verify_cmd locally before sending
@@ -5913,28 +5924,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       ? window.__COOPERATION_HUD__.composeFinalMessage(rawVal)
       : rawVal;
     const SKIP_MCP_PREFIX = "[纯文本回答：本任务无需调用任何 MCP 工具，直接回答即可]";
-    // Seamless auto-handoff intercept: when handoffMode==="auto" and server-side context weight
-    // exceeded threshold on an existing session, generate/reuse structured summary, switch to a new
-    // chat, and only reset server budget AFTER summary is ready/saved (cancellable -> rolls back).
-    if (
-      val &&
-      !skipMcpFlag &&
-      selectedQueueTarget.mode !== "new" &&
-      typeof window.__COOPERATION_OPS__?.maybeRunAutoContextWeightHandoff === "function"
-    ) {
-      const autoRes = await window.__COOPERATION_OPS__.maybeRunAutoContextWeightHandoff({
-        target: resolveQueueTargetSession(),
-        userMessage: val,
-      });
-      if (autoRes?.cancelled) {
-        toast("已取消自动交接，保留原会话");
-        return;
-      }
-      if (autoRes?.handedOff && autoRes.composedText) {
-        val = autoRes.composedText;
-        selectedQueueTarget = { mode: "new", session_key: "", session_title: "", gemini_conv_id: "" };
-      }
-    }
+    // Never intercept or block sending with a modal/popup; boundary continuation
+    // runs at Q&A completion / idle and attaches the checkpoint capsule ready to send.
     const imgsPayload = pendingImageAttachments.map((im) => ({ base64: im.base64, name: im.name }));
     const imgsB64 = imgsPayload.map((im) => im.base64);
     const filesPayload = pendingFileAttachments.map((f) => ({ name: f.name, size: f.size, text: f.text }));
@@ -6637,6 +6628,81 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   document.getElementById("btnQueueNewChat")?.addEventListener("click", () => {
     selectNewChatTarget({ toggle: true, focusInput: true });
+  });
+
+  // Expose queue target helpers for boundary continuation & rollback
+  window.__gcResolveCurrentQueueTarget = () => {
+    try { return resolveQueueTargetSession(); } catch { return { ...selectedQueueTarget }; }
+  };
+  window.__gcSwitchQueueTargetToNewChat = () => {
+    selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
+    try { renderQueueTargetInput(); } catch {}
+    window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
+  };
+  window.__gcSelectQueueTargetSession = (prev) => {
+    if (!prev || typeof prev !== "object") return;
+    selectedQueueTarget = {
+      mode: prev.session_key ? "session" : "auto",
+      session_key: String(prev.session_key || ""),
+      session_title: String(prev.title || prev.session_title || ""),
+      gemini_conv_id: String(prev.gemini_conv_id || ""),
+    };
+    try { renderQueueTargetInput(); } catch {}
+    window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
+  };
+
+  // P2: Lightweight non-blocking heavy-task front-end hint
+  let heavyTaskHintDismissedForText = "";
+  let heavyTaskHintEnabledState = true;
+  const HEAVY_TASK_KEYWORDS_RE = /(?:重构|全部|逐项|迁移|全量|批量|全面重做|端到端重写)/;
+
+  function detectHeavyTaskDraft(text, attachCount) {
+    const clean = String(text || "").trim();
+    if (!clean && attachCount < 3) return false;
+    if (clean.length >= 300) return true;
+    if (HEAVY_TASK_KEYWORDS_RE.test(clean)) return true;
+    if (attachCount >= 3) return true;
+    return false;
+  }
+
+  function updateHeavyTaskHint() {
+    const hintEl = document.getElementById("queueHeavyTaskHint");
+    const inputEl = document.getElementById("queueInput");
+    if (!hintEl || !inputEl) return;
+    const text = String(inputEl.value || "");
+    if (!heavyTaskHintEnabledState || !text.trim() || text === heavyTaskHintDismissedForText) {
+      hintEl.style.display = "none";
+      return;
+    }
+    const attachCount = (pendingImageAttachments?.length || 0) + (pendingFileAttachments?.length || 0);
+    hintEl.style.display = detectHeavyTaskDraft(text, attachCount) ? "flex" : "none";
+  }
+
+  window.__gcOnHeavyTaskHintSettingChanged = (enabled) => {
+    heavyTaskHintEnabledState = Boolean(enabled);
+    updateHeavyTaskHint();
+  };
+
+  document.getElementById("queueInput")?.addEventListener("input", () => {
+    if (heavyTaskHintDismissedForText && document.getElementById("queueInput")?.value !== heavyTaskHintDismissedForText) {
+      heavyTaskHintDismissedForText = "";
+    }
+    updateHeavyTaskHint();
+  });
+  document.getElementById("btnHeavyTaskSendAsIs")?.addEventListener("click", () => {
+    heavyTaskHintDismissedForText = String(document.getElementById("queueInput")?.value || "");
+    const hintEl = document.getElementById("queueHeavyTaskHint");
+    if (hintEl) hintEl.style.display = "none";
+    submitQueueInput();
+  });
+  document.getElementById("btnHeavyTaskDispatchAgy")?.addEventListener("click", () => {
+    const hintEl = document.getElementById("queueHeavyTaskHint");
+    if (hintEl) hintEl.style.display = "none";
+    document.querySelector('.tab-btn[data-tab="mcp"]')?.click();
+    setTimeout(() => {
+      document.getElementById("mcpCollabTabAgents")?.click();
+      toast("已切到「派单给本机 AI」，可直接派给桌面版 agy");
+    }, 60);
   });
 
   document.getElementById("btnClearSentQueue").onclick = async () => {

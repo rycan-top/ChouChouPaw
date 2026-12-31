@@ -201,7 +201,7 @@ assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
     assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
-    assert.equal(enabledNames().length, 76);
+    assert.equal(enabledNames().length, 77);
   } finally {
     if (prevEnvFile === undefined) delete process.env.CHOUCHOUPAW_ENV_FILE;
     else process.env.CHOUCHOUPAW_ENV_FILE = prevEnvFile;

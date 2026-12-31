@@ -22,6 +22,7 @@ import {
   legacySnapshotToUnifiedRecord,
   redactSensitiveText,
 } from "./quota_model.js";
+import { recordQuotaSnapshotSample } from "./quota_snapshots.js";
 
 const execFileAsync = promisify(execFile);
 const KEYCHAIN_SERVICE = "com.gemini.cooperation.providers";
@@ -1164,6 +1165,14 @@ export function sanitizeConfig(raw) {
       // B3: manual calibration and authType "manual" are retired; Muse.app AX sync is preserved via museSync
       const museSync = (id === "muse" || adapter === "muse_app") ? sanitizeMuseSync(a?.museSync) : null;
       const workbuddySync = (id === "workbuddy" || id === "workbuddy-intl") ? sanitizeWorkBuddyPanelSync(a?.workbuddySync) : null;
+      const extraIds = a?.extraIds && typeof a.extraIds === "object"
+        ? {
+            ...(String(a.extraIds.groupId || "").trim() ? { groupId: String(a.extraIds.groupId).trim().slice(0, 80) } : {}),
+            ...(String(a.extraIds.orgId || "").trim() ? { orgId: String(a.extraIds.orgId).trim().slice(0, 80) } : {}),
+            ...(String(a.extraIds.projectId || "").trim() ? { projectId: String(a.extraIds.projectId).trim().slice(0, 80) } : {}),
+          }
+        : null;
+      const hasExtraIds = extraIds && Object.keys(extraIds).length > 0;
       return {
         id: String(a?.id || `${id}-main`).trim(),
         label: String(a?.label || "主账号").slice(0, 40),
@@ -1173,6 +1182,9 @@ export function sanitizeConfig(raw) {
         ...(a?.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
         ...(a?.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
         ...(a?.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
+        ...(a?.pausedBySwitch ? { pausedBySwitch: true } : {}),
+        ...(a?.pausedBySwitch && a?.pausedAt ? { pausedAt: String(a.pausedAt).slice(0, 40) } : {}),
+        ...(hasExtraIds ? { extraIds } : {}),
         ...(museSync ? { museSync } : {}),
         ...(workbuddySync ? { workbuddySync } : {}),
       };
@@ -1303,7 +1315,7 @@ export function hasAccountSecret(authRef) {
   return Boolean(loadFileSecrets()[ref]);
 }
 
-function getAccountSecret(authRef) {
+export function getAccountSecret(authRef) {
   const ref = String(authRef || "").trim();
   if (!ref) return "";
   if (shouldUseKeychain() && loadKeychainIndex().has(ref)) {
@@ -3676,6 +3688,13 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
   const exhaustedModels = models.filter((m) => !m.expired && m.exhausted).length;
   const totalRemainingTokens = activeList.reduce((sum, m) => sum + m.remaining, 0);
   const totalGrantTokens = activeList.reduce((sum, m) => sum + (m.total !== null ? m.total : 0), 0);
+  const activeWithDenom = activeList.filter((m) => m.total !== null && m.total > 0);
+  const denomRemSum = activeWithDenom.reduce((sum, m) => sum + m.remaining, 0);
+  const denomTotSum = activeWithDenom.reduce((sum, m) => sum + m.total, 0);
+  const hasDenominator = denomTotSum > 0;
+  const weightedRemainingPct = hasDenominator
+    ? Math.max(0, Math.min(100, Math.round((denomRemSum / denomTotSum) * 1000) / 10))
+    : null;
   let earliestExpiresAt = null;
   let earliestMs = Number.POSITIVE_INFINITY;
   for (const m of activeList) {
@@ -3703,6 +3722,8 @@ export function parseBailianFreeTierOutput(stdout, nowMs = Date.now()) {
       expiredModels,
       totalRemainingTokens,
       totalGrantTokens,
+      hasDenominator,
+      weightedRemainingPct,
       earliestExpiresAt,
       stopOnExhaust: rootStop,
       autoStopOffModels,
@@ -4747,6 +4768,31 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   const force = options?.force !== undefined ? Boolean(options.force) : !auto;
   const reason = String(options?.reason || "");
 
+  // Local login switched to another account: preserve last-good data and pause sync without erroring.
+  if (account?.pausedBySwitch === true) {
+    const pausedRecord = applyErrorTransition(prevUnified, "account_switched", {
+      providerId: pid,
+      accountId: account?.id || `${pid}-main`,
+      accountLabel: account?.label || "主账号",
+      source: prevUnified?.source || meta.source || "local_cache",
+      toolName: meta.toolName || provider?.name || pid,
+    });
+    if (useUnified) defaultQuotaEngine.putRecord(pausedRecord);
+    const preserved = unifiedRecordToThrottledSnapshot(provider, account, pausedRecord, { reason: "account_switched", retryAfterMs: 0 });
+    return {
+      ...preserved,
+      throttled: false,
+      throttleReason: "",
+      retryAfterMs: 0,
+      pausedBySwitch: true,
+      status: "paused_switched",
+      errorCode: "account_switched",
+      stale: Boolean(pausedRecord.stale),
+      note: "本机已切换其他账号 · 已暂停同步",
+      unifiedRecord: pausedRecord,
+    };
+  }
+
   // Respect per-provider, per-account unofficial channel switch before making any request.
   // Exception 1: WorkBuddy C-route panel sync (workbuddySync) is local read-only AX (5x rule) and does NOT hit any unofficial API.
   // Exception 2: Plan-window providers with a user-configured official API Key use the official key channel.
@@ -4813,6 +4859,18 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   });
   defaultQuotaEngine.recordThrottleOutcome(pid, unifiedRecord, { accountId: account?.id });
   defaultQuotaEngine.putRecord(unifiedRecord);
+  try {
+    recordQuotaSnapshotSample({
+      provider: pid,
+      accountId: account?.id || `${pid}-main`,
+      accountLabel: safeResult.accountLabel || account?.label || "",
+      status: safeResult.status || unifiedRecord.status || "",
+      source: safeResult.source || meta.source || "",
+      snapshot: safeResult,
+    });
+  } catch {
+    // non-fatal: never interrupt quota fetch
+  }
   const hasFreshMetrics = (Array.isArray(safeResult.windows) && safeResult.windows.length > 0)
     || (safeResult.balance && safeResult.balance.amount !== null && safeResult.balance.amount !== undefined)
     || (safeResult.credits && Number.isFinite(Number(safeResult.credits.remaining)))
@@ -4889,14 +4947,15 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       note: "这家查不到额度，cooperation 不显示猜测数字。",
     };
   }
-  // B7: Bailian Plan (CN & Alibaba Cloud INTL) uses official `bl` CLI for Coding/Token Plan only (free tier lives on bailian-api)
+  // B7: Bailian Plan (CN uses shared unofficial `bl` CLI switch; Alibaba Cloud INTL stays independent official CLI)
   if (pid === "bailian-plan" || pid === "bailian-intl") {
     const isBailianIntl = pid === "bailian-intl";
+    const bailianSource = isBailianIntl ? "official" : "unofficial";
     const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
     if (!blBin) {
       return {
         ...base,
-        source: "official",
+        source: bailianSource,
         status: "not_installed",
         note: isBailianIntl
           ? "未安装阿里云百炼 CLI：请执行 npm i -g bailian-cli 并登录国际站（bl auth login --console）后自动读取额度（套餐 API Key 无法查询额度）。"
@@ -4953,15 +5012,15 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
         plan: base.plan || detectedPlan || (isBailianIntl ? "百炼国际站套餐" : "百炼套餐"),
         windows: allWindows,
-        source: "official",
-        note: isBailianIntl ? "阿里云百炼国际站官方 CLI（bl usage）" : "阿里云百炼官方 CLI（bl usage）",
+        source: bailianSource,
+        note: isBailianIntl ? "阿里云百炼国际站官方 CLI（bl usage）" : "阿里云百炼本机 CLI（bl usage · 非官方通道）",
       });
     }
     if (sawAuthExpired) {
       return {
         ...base,
         ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
-        source: "official",
+        source: bailianSource,
         error: "HTTP 401",
         note: "百炼 CLI 会话已过期，请在终端重新运行 bl auth login --console 后自动恢复。",
       };
@@ -4970,7 +5029,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       return {
         ...base,
         ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
-        source: "official",
+        source: bailianSource,
         status: "not_logged_in",
         note: "当前百炼账号未订阅 Coding Plan / Token Plan（官方未返回该窗口）。",
       };
@@ -4978,7 +5037,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     return {
       ...base,
       ...(detectedAccountLabel ? { accountLabel: detectedAccountLabel } : {}),
-      source: "official",
+      source: bailianSource,
       status: sawBroken ? "channel_invalid" : "not_logged_in",
       ...(sawBroken ? { error: "输出格式变化" } : {}),
       note: sawBroken ? "百炼 CLI 输出格式变化，官方未返回该窗口。" : "请运行 bl auth login --console 登录后自动读取额度。",

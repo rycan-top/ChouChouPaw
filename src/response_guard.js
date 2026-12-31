@@ -15,6 +15,21 @@ import path from "node:path";
 import { getAuditLogPath, redactSecrets } from "./audit.js";
 import { currentCaller } from "./caller_context.js";
 import { getControlState, getEffectiveBudgetTier } from "./control.js";
+import {
+  EXPLORATION_TOOLS,
+  buildStageHint,
+  clearClientLedger,
+  getAggregatedExplorationStats,
+  getExplorationBudgetState,
+  getSegmentState,
+  maybeCleanupOldDistilledLogs,
+  recordSegmentChars,
+  resetSegmentState,
+  resolveGovernanceClientKey,
+  saveSegmentState,
+  sealFirstTurnAfterHandoff,
+  snoozeSegmentReminder,
+} from "./exploration_governance.js";
 import { getDistilledLogsDir } from "./harness.js";
 import { homeDir } from "./platform.js";
 
@@ -188,39 +203,52 @@ export const BUDGET_TIER_MULTIPLIERS = {
   },
 };
 
-export function resolveEffectiveToolBudget(toolName, tierOverride = null) {
+export function resolveEffectiveToolBudget(toolName, tierOverride = null, { clientId = "", now = Date.now(), stepBudgetChars = null } = {}) {
   const base = TOOL_OUTPUT_BUDGETS[toolName] || DEFAULT_TOOL_BUDGET;
   const tier = tierOverride || getEffectiveBudgetTier();
   const mult = BUDGET_TIER_MULTIPLIERS[tier] || BUDGET_TIER_MULTIPLIERS.saver;
+  let resolved = base;
   if (toolName === "do_all_process" || toolName === "batch_invoke") {
-    return { ...base, maxChars: mult.batchJsonCap, jsonMaxChars: mult.batchJsonCap };
-  }
-  if (toolName === "invoke_tool") {
-    return { ...base, maxChars: Math.min(base.maxChars, mult.invokeJsonCap), jsonMaxChars: mult.invokeJsonCap };
-  }
-  if (toolName === "mcp_hub") {
-    return { ...base, maxChars: mult.mcpHubJsonCap, jsonMaxChars: mult.mcpHubJsonCap };
-  }
-  if (toolName === "read_file") {
-    return { ...base, maxChars: mult.readFileCap };
-  }
-  if (toolName === "batch_read_files") {
-    return { ...base, maxChars: mult.batchReadCap };
-  }
-  if (toolName === "get_git_review_summary") {
-    return { ...base, maxChars: mult.gitReviewCap };
-  }
-  if (toolName === "wait_for_task") {
-    return { ...base, maxChars: mult.waitTaskCap, jsonMaxChars: mult.waitTaskCap };
-  }
-  if (tier === "full") {
-    return {
+    resolved = { ...base, maxChars: mult.batchJsonCap, jsonMaxChars: mult.batchJsonCap };
+  } else if (toolName === "invoke_tool") {
+    resolved = { ...base, maxChars: Math.min(base.maxChars, mult.invokeJsonCap), jsonMaxChars: mult.invokeJsonCap };
+  } else if (toolName === "mcp_hub") {
+    resolved = { ...base, maxChars: mult.mcpHubJsonCap, jsonMaxChars: mult.mcpHubJsonCap };
+  } else if (toolName === "read_file") {
+    resolved = { ...base, maxChars: mult.readFileCap };
+  } else if (toolName === "batch_read_files") {
+    resolved = { ...base, maxChars: mult.batchReadCap };
+  } else if (toolName === "get_git_review_summary") {
+    resolved = { ...base, maxChars: mult.gitReviewCap };
+  } else if (toolName === "wait_for_task") {
+    resolved = { ...base, maxChars: mult.waitTaskCap, jsonMaxChars: mult.waitTaskCap };
+  } else if (tier === "full") {
+    resolved = {
       ...base,
       maxChars: Math.round(base.maxChars * 1.5),
       ...(base.jsonMaxChars ? { jsonMaxChars: Math.round(base.jsonMaxChars * 1.5) } : {}),
     };
   }
-  return base;
+  // Design B: tighten exploration tools by 4-stage exploration budget
+  if (EXPLORATION_TOOLS.has(toolName) && tier !== "full") {
+    const govKey = resolveGovernanceClientKey(clientId);
+    const bState = getExplorationBudgetState(govKey, { nowMs: now, tierOverride: tier });
+    if (bState.enabled && bState.stage > 0 && Number.isFinite(bState.stageCap)) {
+      resolved = {
+        ...resolved,
+        maxChars: Math.min(resolved.maxChars, bState.stageCap),
+        ...(resolved.jsonMaxChars ? { jsonMaxChars: Math.min(resolved.jsonMaxChars, bState.stageCap) } : {}),
+      };
+    }
+  }
+  if (typeof stepBudgetChars === "number" && stepBudgetChars >= 200) {
+    resolved = {
+      ...resolved,
+      maxChars: Math.min(resolved.maxChars, Math.round(stepBudgetChars)),
+      ...(resolved.jsonMaxChars ? { jsonMaxChars: Math.min(resolved.jsonMaxChars, Math.round(stepBudgetChars)) } : {}),
+    };
+  }
+  return resolved;
 }
 
 const recentOutputs = [];
@@ -232,26 +260,21 @@ const REAL_WALLCLOCK_EPOCH = 1_600_000_000_000;
 function getEffectiveWarnConfig() {
   try {
     const ctrl = getControlState();
-    const rawChar = Number(ctrl?.contextWeightCharThreshold || ctrl?.longSessionCharThreshold);
-    const charThreshold = Number.isFinite(rawChar) && rawChar >= 15_000 && rawChar <= 500_000
-      ? Math.round(rawChar)
-      : GLOBAL_GUARD_LIMITS.windowWarnChars;
-    const rawCall = Number(ctrl?.contextWeightCallThreshold);
-    const callThreshold = Number.isFinite(rawCall) && rawCall >= 5 && rawCall <= 200
-      ? Math.round(rawCall)
-      : 15;
+    const charThreshold = Number(ctrl?.segmentCharThreshold || 250_000);
     return {
       charThreshold,
-      callThreshold,
       handoffMode: ctrl?.handoffMode || "remind",
+      handoffRemindLevel: ctrl?.handoffRemindLevel || "standard",
+      heavyTaskHintEnabled: ctrl?.heavyTaskHintEnabled !== false,
       budgetTier: ctrl?.effectiveBudgetTier || "saver",
       quotaSaverEnabled: ctrl?.quotaSaverEnabled !== false,
     };
   } catch {
     return {
-      charThreshold: GLOBAL_GUARD_LIMITS.windowWarnChars,
-      callThreshold: 15,
+      charThreshold: 250_000,
       handoffMode: "remind",
+      handoffRemindLevel: "standard",
+      heavyTaskHintEnabled: true,
       budgetTier: "saver",
       quotaSaverEnabled: true,
     };
@@ -368,6 +391,7 @@ function readAuditWindowEntries(now, resetAt = 0) {
       const tsMs = rec.timestamp ? Date.parse(rec.timestamp) : 0;
       if (!Number.isFinite(tsMs) || tsMs < floor) break;
       if (tsMs > now + 5_000) continue;
+      if (rec.kind === "transport" || String(rec.tool || "").startsWith("__transport__:")) continue;
       if (rec.client_id === "local-test" || String(rec.caller || "").includes("本地测试")) continue;
       const chars = Number(rec.response_chars || 0);
       if (!Number.isFinite(chars) || chars <= 0) continue;
@@ -393,35 +417,9 @@ export function onSessionBudgetWarn(listener) {
   return () => budgetWarnListeners.delete(listener);
 }
 
-function notifyBudgetWarnIfNeeded({ clientId, totalChars, callCount, charThreshold, callThreshold, handoffMode, now }) {
-  const exceeded = totalChars >= charThreshold || callCount >= callThreshold;
-  if (!exceeded) {
-    lastWarnByClient.delete(clientId);
-    return;
-  }
-  const prev = lastWarnByClient.get(clientId) || { chars: 0, calls: 0 };
-  if (prev.chars > 0 && totalChars - prev.chars < BUDGET_WARN_STEP_CHARS && callCount - prev.calls < 5) return;
-  lastWarnByClient.set(clientId, { chars: totalChars, calls: callCount });
-  const payload = {
-    window_ms: GLOBAL_GUARD_LIMITS.windowMs,
-    client_id: clientId,
-    entries: callCount,
-    call_count: callCount,
-    total_chars: totalChars,
-    est_tokens: Math.round(totalChars / 3.8),
-    warn_threshold_chars: charThreshold,
-    call_threshold: callThreshold,
-    handoff_mode: handoffMode,
-    exceeded: true,
-    at: now,
-  };
-  for (const fn of budgetWarnListeners) {
-    try {
-      fn(payload);
-    } catch {
-      // never fail tool response because of a telemetry listener
-    }
-  }
+function notifyBudgetWarnIfNeeded() {
+  // Mid-task alerts are intentionally disabled: reminders & auto-handoff only evaluate
+  // at task boundaries (Q&A completion / idle / queue completion / verify gate pass).
 }
 
 function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName = "", suppressRecord = false } = {}) {
@@ -438,6 +436,7 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
   const cKey = resolveClientKey(clientId);
   if (!suppressRecord && chars > 0) {
     recentOutputs.push({ ts: now, chars, clientId: cKey, tool: toolName || "" });
+    recordSegmentChars(chars, { nowMs: now });
   }
   const cutoff = Math.max(now - GLOBAL_GUARD_LIMITS.windowMs, resetAt);
   while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
@@ -458,40 +457,147 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
     }
   }
   const cfg = getEffectiveWarnConfig();
-  // In unit-test synthetic timestamps (now < REAL_WALLCLOCK_EPOCH), use GLOBAL_GUARD_LIMITS.windowWarnChars
-  // so rolling-window threshold tests stay deterministic regardless of sandbox env paths.
+  const seg = getSegmentState(now);
   const effectiveCharThreshold =
     now < REAL_WALLCLOCK_EPOCH
       ? GLOBAL_GUARD_LIMITS.windowWarnChars
       : cfg.charThreshold;
-  const shouldWarnSession = clientChars >= effectiveCharThreshold || clientCalls >= cfg.callThreshold;
-  const shouldWarnSoft = !shouldWarnSession && (clientChars >= Math.round(effectiveCharThreshold * 0.7) || clientCalls >= Math.max(8, cfg.callThreshold - 5));
-  if (!suppressRecord) {
-    notifyBudgetWarnIfNeeded({
-      clientId: cKey,
-      totalChars: clientChars,
-      callCount: clientCalls,
-      charThreshold: effectiveCharThreshold,
-      callThreshold: cfg.callThreshold,
-      handoffMode: cfg.handoffMode,
-      now,
-    });
-  }
+  const shouldWarnSession =
+    now < REAL_WALLCLOCK_EPOCH
+      ? clientChars >= effectiveCharThreshold
+      : seg.segment_chars >= seg.next_remind_at_chars;
+  const shouldWarnSoft = !shouldWarnSession && (
+    now < REAL_WALLCLOCK_EPOCH
+      ? clientChars >= Math.round(effectiveCharThreshold * 0.7)
+      : seg.segment_chars >= Math.round(seg.next_remind_at_chars * 0.7)
+  );
   return {
     totalChars,
     clientChars,
     clientCalls,
+    segmentChars: seg.segment_chars,
+    segmentCalls: seg.segment_calls,
     charThreshold: effectiveCharThreshold,
-    callThreshold: cfg.callThreshold,
     shouldWarnSession,
     shouldWarnSoft,
   };
 }
 
-export function resetResponseGuardState(now = Date.now()) {
+export function resetResponseGuardState(now = Date.now(), { keepLedger = false } = {}) {
+  recentOutputs.length = 0;
+  lastWarnByClient.clear();
+  if (!keepLedger) {
+    clearClientLedger();
+  }
+  resetSegmentState(now);
+  writeDiskBudgetEntries([], now, { resetAt: now });
+}
+
+export function clearRollingWindowForNewSegment(now = Date.now()) {
   recentOutputs.length = 0;
   lastWarnByClient.clear();
   writeDiskBudgetEntries([], now, { resetAt: now });
+}
+
+export function evaluateSegmentBoundary({ now = Date.now(), trigger = "reply_idle" } = {}) {
+  const cfg = getEffectiveWarnConfig();
+  sealFirstTurnAfterHandoff(now);
+  const seg = getSegmentState(now);
+  const govStats = getAggregatedExplorationStats(now);
+  const stepChars = cfg.charThreshold;
+  const effectiveNext = Math.max(stepChars, Number(seg.next_remind_at_chars || stepChars));
+  const noProgressSignal =
+    Number(govStats.exploration_chars || 0) >= Math.min(80_000, Math.round(stepChars * 0.4)) &&
+    Number(govStats.edit_count || 0) === 0;
+  const reached = seg.segment_chars > 0 && seg.segment_chars >= effectiveNext;
+
+  if (cfg.handoffMode === "off" || !reached) {
+    return {
+      ok: true,
+      action: "none",
+      should_remind: false,
+      should_auto_handoff: false,
+      no_progress_signal: noProgressSignal,
+      segment_id: seg.segment_id,
+      segment_chars: seg.segment_chars,
+      segment_calls: seg.segment_calls,
+      step_chars: stepChars,
+      next_remind_at_chars: effectiveNext,
+      handoff_mode: cfg.handoffMode,
+      trigger: String(trigger || "reply_idle"),
+    };
+  }
+
+  if (cfg.handoffMode === "auto") {
+    return {
+      ok: true,
+      action: "auto_handoff",
+      should_remind: false,
+      should_auto_handoff: true,
+      no_progress_signal: noProgressSignal,
+      segment_id: seg.segment_id,
+      segment_chars: seg.segment_chars,
+      segment_calls: seg.segment_calls,
+      step_chars: stepChars,
+      next_remind_at_chars: effectiveNext,
+      handoff_mode: cfg.handoffMode,
+      trigger: String(trigger || "reply_idle"),
+    };
+  }
+
+  // Remind mode: only remind once per step; once active or snoozed, do not re-trigger until next full step
+  if (seg.reminder_active) {
+    return {
+      ok: true,
+      action: "remind",
+      should_remind: true,
+      already_active: true,
+      should_auto_handoff: false,
+      no_progress_signal: noProgressSignal,
+      segment_id: seg.segment_id,
+      segment_chars: seg.segment_chars,
+      segment_calls: seg.segment_calls,
+      step_chars: stepChars,
+      next_remind_at_chars: effectiveNext,
+      handoff_mode: cfg.handoffMode,
+      trigger: String(trigger || "reply_idle"),
+    };
+  }
+
+  seg.reminder_active = true;
+  seg.remind_count = Number(seg.remind_count || 0) + 1;
+  seg.last_reminded_at = Math.round(now);
+  seg.step_chars = stepChars;
+  seg.next_remind_at_chars = effectiveNext;
+  saveSegmentState(seg, now);
+
+  return {
+    ok: true,
+    action: "remind",
+    should_remind: true,
+    already_active: false,
+    should_auto_handoff: false,
+    no_progress_signal: noProgressSignal,
+    segment_id: seg.segment_id,
+    segment_chars: seg.segment_chars,
+    segment_calls: seg.segment_calls,
+    step_chars: stepChars,
+    next_remind_at_chars: effectiveNext,
+    handoff_mode: cfg.handoffMode,
+    trigger: String(trigger || "reply_idle"),
+  };
+}
+
+export function snoozeCurrentSegmentReminder(now = Date.now()) {
+  const seg = snoozeSegmentReminder(now);
+  return {
+    ok: true,
+    segment_id: seg.segment_id,
+    segment_chars: seg.segment_chars,
+    step_chars: seg.step_chars,
+    next_remind_at_chars: seg.next_remind_at_chars,
+    reminder_active: false,
+  };
 }
 
 export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) {
@@ -524,14 +630,19 @@ export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) 
     b.total_chars += item.chars;
   }
   const cfg = getEffectiveWarnConfig();
+  const seg = getSegmentState(now);
+  const govStats = getAggregatedExplorationStats(now);
   const byClient = [...byClientMap.values()]
     .map((b) => ({
       ...b,
       est_tokens: Math.round(b.total_chars / 3.8),
-      exceeded: b.total_chars >= cfg.charThreshold || b.calls >= cfg.callThreshold,
+      exceeded: b.total_chars >= cfg.charThreshold,
     }))
     .sort((a, b) => b.total_chars - a.total_chars);
-  const maxClient = byClient[0] || { calls: 0, total_chars: 0, exceeded: false };
+  const pendingHandoff = seg.segment_chars > 0 && seg.segment_chars >= Math.max(cfg.charThreshold, seg.next_remind_at_chars);
+  const noProgressSignal =
+    Number(govStats.exploration_chars || 0) >= Math.min(80_000, Math.round(cfg.charThreshold * 0.4)) &&
+    Number(govStats.edit_count || 0) === 0;
   return {
     window_ms: GLOBAL_GUARD_LIMITS.windowMs,
     entries: totalCalls,
@@ -539,11 +650,27 @@ export function getResponseGuardStats(now = Date.now(), { clientId = "" } = {}) 
     total_chars: totalChars,
     est_tokens: Math.round(totalChars / 3.8),
     warn_threshold_chars: cfg.charThreshold,
-    call_threshold: cfg.callThreshold,
     handoff_mode: cfg.handoffMode,
+    handoff_remind_level: cfg.handoffRemindLevel,
+    heavy_task_hint_enabled: cfg.heavyTaskHintEnabled,
     budget_tier: cfg.budgetTier,
     quota_saver_enabled: cfg.quotaSaverEnabled,
-    exceeded: clientId ? (totalChars >= cfg.charThreshold || totalCalls >= cfg.callThreshold) : Boolean(maxClient.exceeded),
+    exceeded: pendingHandoff,
+    // Cumulative segment metrics (single source of truth for boundary continuation)
+    segment_id: seg.segment_id,
+    segment_chars: seg.segment_chars,
+    segment_calls: seg.segment_calls,
+    segment_started_at: seg.segment_started_at,
+    segment_threshold_chars: cfg.charThreshold,
+    next_remind_at_chars: Math.max(cfg.charThreshold, seg.next_remind_at_chars),
+    pending_handoff: pendingHandoff,
+    reminder_active: Boolean(seg.reminder_active),
+    remind_count: seg.remind_count,
+    no_progress_signal: noProgressSignal,
+    previous_session: seg.previous_session || null,
+    first_turn_after_handoff_chars: seg.first_turn_after_handoff_chars || 0,
+    segment_history: seg.history || [],
+    ...govStats,
     ...(resetAt ? { reset_at: resetAt } : {}),
     source: useAudit ? "audit.jsonl" : (disk ? "session-budget.json" : "memory"),
     by_client: byClient,
@@ -560,14 +687,15 @@ function tryParseJsonPayload(text) {
   }
 }
 
-export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRecord = false, clientId = "", tier = null } = {}) {
+export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRecord = false, clientId = "", tier = null, stepBudgetChars = null } = {}) {
+  maybeCleanupOldDistilledLogs(now);
   const text = redactSecrets(String(rawText ?? ""));
   const effectiveTier =
     tier ||
     (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_TIER
       ? "balanced"
       : null);
-  const budget = resolveEffectiveToolBudget(toolName, effectiveTier);
+  const budget = resolveEffectiveToolBudget(toolName, effectiveTier, { clientId, now, stepBudgetChars });
   const originalLen = text.length;
 
   if (originalLen > GLOBAL_GUARD_LIMITS.warnThresholdChars && process.env.MAC_MCP_QUIET_GUARD !== "1") {
@@ -643,9 +771,15 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
   });
   let tokenGuardNote = "";
   if (!suppressRecord && shouldWarnSession) {
-    tokenGuardNote = `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
+    tokenGuardNote = `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls, tool outputs only); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
   } else if (!suppressRecord && shouldWarnSoft && out.length > 2000) {
     tokenGuardNote = `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); batch reads/edits or consider delegating >3-file edits to Antigravity Desktop.`;
+  }
+  if (!suppressRecord && EXPLORATION_TOOLS.has(toolName) && !tokenGuardNote) {
+    const govKey = resolveGovernanceClientKey(clientId);
+    const bState = getExplorationBudgetState(govKey, { nowMs: now, tierOverride: effectiveTier });
+    const stageHint = buildStageHint(bState);
+    if (stageHint) tokenGuardNote = stageHint;
   }
   if (tokenGuardNote) {
     if (out.length + tokenGuardNote.length <= budget.maxChars) {

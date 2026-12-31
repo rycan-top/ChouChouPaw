@@ -10,9 +10,23 @@
 // Anything else is rejected up front with a clear message instead of being
 // silently dropped at send time.
 
+import crypto from "node:crypto";
+
 export const MAX_QUEUE_FILE_ATTACHMENTS = 5;
 export const MAX_QUEUE_FILE_BYTES = 512 * 1024;
 export const MAX_QUEUE_FILES_TOTAL_BYTES = 1536 * 1024;
+export const QUEUE_ATTACHMENT_DEDUP_TTL_MS = 30 * 60 * 1000;
+
+const sentQueueAttachmentCache = new Map(); // `${sessionKey}|${name}` -> { hash, size, ts }
+
+export function computeAttachmentHash(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ""), "utf8");
+  return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+}
+
+export function resetQueueAttachmentDedupCache() {
+  sentQueueAttachmentCache.clear();
+}
 
 export const QUEUE_FILE_EXTENSIONS = new Set([
   "txt", "text", "md", "markdown", "mdx", "rst", "org",
@@ -74,6 +88,7 @@ export function normalizeQueueFileAttachments(input, { existingCount = 0, existi
     throw new Error(`单条消息最多附带 ${MAX_QUEUE_FILE_ATTACHMENTS} 个文件附件`);
   }
   const out = [];
+  const seenHashes = new Set();
   let total = existingBytes;
   for (const entry of list) {
     const name = sanitizeQueueAttachmentName(entry?.name);
@@ -88,6 +103,9 @@ export function normalizeQueueFileAttachments(input, { existingCount = 0, existi
     if (buffer.length > MAX_QUEUE_FILE_BYTES) {
       throw new Error(`附件「${name}」超过 ${Math.round(MAX_QUEUE_FILE_BYTES / 1024)} KB 上限（当前 ${Math.ceil(buffer.length / 1024)} KB）`);
     }
+    const hash = computeAttachmentHash(buffer);
+    if (seenHashes.has(hash)) continue; // intra-message exact duplicate
+    seenHashes.add(hash);
     total += buffer.length;
     if (total > MAX_QUEUE_FILES_TOTAL_BYTES) {
       throw new Error(`文件附件总大小超过 ${Math.round(MAX_QUEUE_FILES_TOTAL_BYTES / 1024)} KB 上限`);
@@ -101,7 +119,7 @@ export function normalizeQueueFileAttachments(input, { existingCount = 0, existi
     if (replacements > Math.max(4, text.length / 50)) {
       throw new Error(`附件「${name}」不是 UTF-8 文本，暂不支持随队列发送`);
     }
-    out.push({ name, ext: queueAttachmentExtension(name), size: buffer.length, buffer, text });
+    out.push({ name, ext: queueAttachmentExtension(name), size: buffer.length, hash, buffer, text });
   }
   return out;
 }
@@ -121,4 +139,56 @@ export function appendQueueAttachmentSections(content, sections = []) {
   const parts = (Array.isArray(sections) ? sections : []).filter(Boolean);
   if (!parts.length) return clean;
   return [clean, ...parts].filter(Boolean).join("\n\n");
+}
+
+/**
+ * Deduplicate and meter queue attachments per session/target so unchanged
+ * HANDOFF.md / repo maps / images are not re-sent verbatim in the same session.
+ */
+export function dedupeAndMeterQueueAttachments({
+  sessionKey = "default",
+  attachments = [],
+  ttlMs = QUEUE_ATTACHMENT_DEDUP_TTL_MS,
+  nowMs = Date.now(),
+} = {}) {
+  const sKey = String(sessionKey || "default");
+  const sections = [];
+  const items = [];
+  let totalBytes = 0;
+  let sentBytes = 0;
+  let savedBytes = 0;
+  let dedupedCount = 0;
+
+  for (const att of Array.isArray(attachments) ? attachments : []) {
+    const name = sanitizeQueueAttachmentName(att?.name);
+    const text = typeof att?.text === "string" ? att.text : "";
+    const bytes = Number.isFinite(Number(att?.size)) ? Number(att.size) : Buffer.byteLength(text, "utf8");
+    const hash = att?.hash || computeAttachmentHash(text);
+    totalBytes += bytes;
+
+    const cacheKey = `${sKey}|${name}`;
+    const prev = sentQueueAttachmentCache.get(cacheKey);
+    if (prev && prev.hash === hash && nowMs - prev.ts <= ttlMs) {
+      const kb = (bytes / 1024).toFixed(1);
+      const stub = `[附件未变，已去重] File: \`${name}\` (${kb} KB, hash:${hash.slice(0, 8)}) 本会话刚发过相同内容，不再重复附带。`;
+      sections.push(stub);
+      savedBytes += Math.max(0, bytes - Buffer.byteLength(stub, "utf8"));
+      sentBytes += Buffer.byteLength(stub, "utf8");
+      dedupedCount += 1;
+      items.push({ name, bytes, hash, deduped: true });
+      prev.ts = nowMs;
+    } else {
+      const fullSection = buildQueueAttachmentSection(name, text);
+      sections.push(fullSection);
+      sentBytes += bytes;
+      sentQueueAttachmentCache.set(cacheKey, { hash, size: bytes, ts: nowMs });
+      if (sentQueueAttachmentCache.size > 300) {
+        const oldest = sentQueueAttachmentCache.keys().next().value;
+        sentQueueAttachmentCache.delete(oldest);
+      }
+      items.push({ name, bytes, hash, deduped: false });
+    }
+  }
+
+  return { sections, totalBytes, sentBytes, savedBytes, dedupedCount, items };
 }

@@ -59,6 +59,7 @@ export const QUOTA_STATUSES = Object.freeze([
   "login_expired",
   "channel_invalid",
   "disabled",
+  "paused_switched",
   "unavailable",
 ]);
 
@@ -68,10 +69,30 @@ export const ERROR_CODES = Object.freeze([
   "not_installed",
   "not_logged_in",
   "channel_disabled",
+  "account_switched",
   "unavailable",
   "network",
   "rate_limited",
 ]);
+
+export const SHARED_LOGIN_SWITCH_GROUPS = Object.freeze([
+  Object.freeze(["zcode", "zhipu-coding"]),
+]);
+
+export function getCanonicalSwitchPair(providerId, accountId = "") {
+  const pid = String(providerId || "").trim().toLowerCase();
+  const aid = String(accountId || "").trim();
+  return { providerId: pid, accountId: aid };
+}
+
+export function getSharedLoginSwitchSiblings(providerId) {
+  const pid = String(providerId || "").trim().toLowerCase();
+  if (!pid) return [];
+  for (const grp of SHARED_LOGIN_SWITCH_GROUPS) {
+    if (grp.includes(pid)) return grp.filter((x) => x !== pid);
+  }
+  return [];
+}
 
 export const COPY_UNOFFICIAL_NOTICE =
   "通过本机登录凭据调用厂商未公开接口，接口可能变更，账号风险自担；凭据仅在本机使用、不上传。";
@@ -147,7 +168,7 @@ export const PROVIDER_CHANNEL_META = Object.freeze({
   qoder: { name: "Qoder", source: "official", defaultEnabled: true, toggleable: false, toolName: "Qoder" },
   amp: { name: "Amp", source: "official", defaultEnabled: true, toggleable: false, toolName: "Amp" },
   "factory-droid": { name: "Factory Droid", source: "official", defaultEnabled: true, toggleable: false, toolName: "Factory Droid" },
-  "bailian-plan": { name: "阿里云百炼", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼 CLI" },
+  "bailian-plan": { name: "阿里云百炼", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "百炼 CLI" },
   "bailian-intl": { name: "阿里云百炼（国际站）", source: "official", defaultEnabled: true, toggleable: false, toolName: "百炼国际站" },
   "bailian-api": { name: "阿里云百炼 按量 API", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "百炼 CLI" },
   supergrok: { name: "SuperGrok", source: "unofficial", defaultEnabled: false, toggleable: true, toolName: "Grok" },
@@ -343,6 +364,13 @@ export function normalizeFreeTier(raw) {
   const totalGrantTokens = Number.isFinite(Number(raw.totalGrantTokens))
     ? Math.max(0, Math.round(Number(raw.totalGrantTokens)))
     : models.filter((m) => m.active && m.total !== null).reduce((s, m) => s + m.total, 0);
+  const activeWithDenom = models.filter((m) => m.active && m.total !== null && m.total > 0);
+  const denomRemSum = activeWithDenom.reduce((s, m) => s + m.remaining, 0);
+  const denomTotSum = activeWithDenom.reduce((s, m) => s + m.total, 0);
+  const hasDenominator = denomTotSum > 0;
+  const weightedRemainingPct = hasDenominator
+    ? Math.max(0, Math.min(100, Math.round((denomRemSum / denomTotSum) * 1000) / 10))
+    : null;
   return {
     totalModels,
     activeModels,
@@ -350,6 +378,8 @@ export function normalizeFreeTier(raw) {
     expiredModels,
     totalRemainingTokens,
     totalGrantTokens,
+    hasDenominator,
+    weightedRemainingPct,
     earliestExpiresAt: raw.earliestExpiresAt ? String(raw.earliestExpiresAt).slice(0, 64) : null,
     stopOnExhaust: raw.stopOnExhaust === true ? true : (raw.stopOnExhaust === false ? false : null),
     models,
@@ -384,6 +414,9 @@ export function statusMessageForRecord(record, toolName = "") {
   }
   if (record?.status === "unavailable" || record?.errorCode === "unavailable") {
     return COPY_UNAVAILABLE;
+  }
+  if (record?.status === "paused_switched" || record?.errorCode === "account_switched") {
+    return "本机已切换其他账号 · 已暂停同步";
   }
   if (record?.status === "disabled" || record?.errorCode === "channel_disabled") {
     const hasSaved = Boolean((Array.isArray(record?.windows) && record.windows.length > 0) || (Array.isArray(record?.packages) && record.packages.length > 0) || (record?.freeTier && record.freeTier.totalModels > 0) || record?.updatedAt);
@@ -493,6 +526,10 @@ export function applyErrorTransition(prevRecord, errorCode, {
       break;
     case "channel_disabled":
       nextStatus = "disabled";
+      keepLastGood = true;
+      break;
+    case "account_switched":
+      nextStatus = "paused_switched";
       keepLastGood = true;
       break;
     case "unavailable":
@@ -639,8 +676,9 @@ export function createQuotaEngine({
   }
 
   function normalizeAccountSwitchKey(providerId, accountId = "") {
-    const pid = String(providerId || "").trim().toLowerCase();
-    const aid = String(accountId || "").trim();
+    const canon = getCanonicalSwitchPair(providerId, accountId);
+    const pid = canon.providerId;
+    const aid = canon.accountId;
     if (!pid || !aid || pid === "*" || pid === "all" || aid === "*" || aid.toLowerCase() === "all") {
       return "";
     }
@@ -670,6 +708,7 @@ export function createQuotaEngine({
     if (!rawObj || rawObj.version !== 2 || !rawObj.accounts || typeof rawObj.accounts !== "object" || Array.isArray(rawObj.accounts)) {
       return {
         version: 2,
+        bailianSplitMigrated: true,
         accounts: {},
       };
     }
@@ -681,16 +720,42 @@ export function createQuotaEngine({
         droppedWildcards.push(String(k));
         continue;
       }
-      cleanAccounts[String(k)] = v;
+      const rawKey = String(k);
+      const sep = rawKey.indexOf(":");
+      const rawPid = sep > 0 ? rawKey.slice(0, sep).trim().toLowerCase() : "";
+      const rawAid = sep > 0 ? rawKey.slice(sep + 1).trim() : "";
+      const normKey = normalizeAccountSwitchKey(rawPid, rawAid);
+      if (!normKey) continue;
+      cleanAccounts[normKey] = v;
     }
+
+    // One-time migration from unified bailian-api:* switch storage to independent
+    // bailian-plan:* and bailian-api:* switches: preserve user's existing choice on both.
+    let migratedBailianSplit = false;
+    if (rawObj.bailianSplitMigrated !== true) {
+      for (const [k, v] of Object.entries(cleanAccounts)) {
+        if (!k.startsWith("bailian-api:")) continue;
+        const aid = k.slice("bailian-api:".length);
+        const planAid = aid === "bailian-api-main" ? "bailian-plan-main" : aid;
+        const planKey = `bailian-plan:${planAid}`;
+        if (!Object.prototype.hasOwnProperty.call(cleanAccounts, planKey)) {
+          cleanAccounts[planKey] = v;
+          migratedBailianSplit = true;
+        }
+      }
+    }
+
     const store = {
       version: 2,
+      bailianSplitMigrated: true,
       accounts: cleanAccounts,
     };
-    if (droppedWildcards.length > 0) {
-      try {
-        logger?.warn?.(`[quota] dropped legacy wildcard channel switches: ${droppedWildcards.join(", ")}`);
-      } catch {}
+    if (droppedWildcards.length > 0 || migratedBailianSplit) {
+      if (droppedWildcards.length > 0) {
+        try {
+          logger?.warn?.(`[quota] dropped legacy wildcard channel switches: ${droppedWildcards.join(", ")}`);
+        } catch {}
+      }
       saveSwitchStore(store);
     }
     return store;
@@ -703,6 +768,7 @@ export function createQuotaEngine({
     }
     const payload = {
       version: 2,
+      bailianSplitMigrated: true,
       accounts: cleanAccounts,
     };
     if (typeof setSettingFn === "function") {
@@ -752,7 +818,7 @@ export function createQuotaEngine({
     return info.defaultEnabled;
   }
 
-  function setChannelEnabled(providerId, enabled, accountId = "") {
+  function setChannelEnabled(providerId, enabled, accountId = "", { syncSiblings = true } = {}) {
     const pid = String(providerId || "").trim().toLowerCase();
     const aid = String(accountId || "").trim();
     const key = normalizeAccountSwitchKey(pid, aid);
@@ -762,22 +828,46 @@ export function createQuotaEngine({
     const info = getProviderChannelMeta(pid);
     const store = loadSwitchStore();
     store.accounts[key] = Boolean(enabled);
+    const targetPairs = [[pid, aid]];
+    if (syncSiblings) {
+      for (const sibPid of getSharedLoginSwitchSiblings(pid)) {
+        const sibMeta = getProviderChannelMeta(sibPid);
+        if (!sibMeta.toggleable) continue;
+        // Sync matching accountId and any existing switch keys for that sibling provider
+        const sibExactKey = normalizeAccountSwitchKey(sibPid, aid);
+        if (sibExactKey) store.accounts[sibExactKey] = Boolean(enabled);
+        const prefix = `${sibPid}:`;
+        for (const existingKey of Object.keys(store.accounts)) {
+          if (existingKey.startsWith(prefix)) {
+            store.accounts[existingKey] = Boolean(enabled);
+          }
+        }
+        targetPairs.push([sibPid, aid]);
+        if (aid === `${pid}-main`) {
+          targetPairs.push([sibPid, `${sibPid}-main`]);
+        }
+      }
+    }
     saveSwitchStore(store);
-    if (enabled) {
-      clearThrottleKeys(pid, aid);
+    for (const [tPid, tAid] of targetPairs) {
+      if (enabled) {
+        clearThrottleKeys(tPid, tAid);
+      }
     }
     if (!enabled && info.toggleable) {
-      // Transition cached records for this provider/account to disabled while preserving last-good numbers & updatedAt
+      // Transition cached records for this provider/account (and synced siblings) to disabled while preserving last-good numbers & updatedAt
       const map = loadCacheMap();
       let changed = false;
+      const pidSet = new Set(targetPairs.map(([p]) => p));
       for (const [k, rec] of map.entries()) {
-        if (rec.providerId === pid && (!aid || rec.accountId === aid)) {
+        if (pidSet.has(rec.providerId) && (!aid || rec.accountId === aid || rec.providerId !== pid)) {
+          const recMeta = getProviderChannelMeta(rec.providerId);
           map.set(k, applyErrorTransition(rec, "channel_disabled", {
-            providerId: pid,
+            providerId: rec.providerId,
             accountId: rec.accountId,
             accountLabel: rec.accountLabel,
             source: rec.source || "unofficial",
-            toolName: info.toolName,
+            toolName: recMeta.toolName,
           }));
           changed = true;
         }

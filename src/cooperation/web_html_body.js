@@ -129,7 +129,7 @@ export function renderCooperationBody() {
         <span id="gearUpdateDot" class="update-blue-dot gear-dot" style="display:none;" aria-hidden="true"></span>
       </button>
 
-      <button id="sidebarStatusLine" class="sidebar-status-line" type="button" title="本机服务运行中 · 点击查看服务器，右键复制本机地址">
+      <button id="sidebarStatusLine" class="sidebar-status-line" type="button" title="本机服务运行中 · 点击查看 MCP 网络连接，右键复制本机地址">
         <span id="sidebarStatusDot" class="sidebar-status-dot ok" aria-hidden="true"></span>
         <span id="sidebarStatusText" class="sidebar-status-text">本机服务运行中</span>
       </button>
@@ -217,18 +217,6 @@ export function renderCooperationBody() {
   </div>
 </div>
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
-<div id="contextWeightHandoffBanner" class="home-update-banner" style="display:none;" role="status" aria-live="polite">
-  <div class="home-update-left">
-    <span class="update-blue-dot" aria-hidden="true"></span>
-    <span id="contextWeightBannerText">近期 MCP 上下文较重，建议结构化交接新开会话以省额度</span>
-  </div>
-  <div class="home-update-actions">
-    <button id="btnCtxWeightHandoffNow" class="btn xs primary" type="button">现在交接</button>
-    <button id="btnCtxWeightSnooze" class="btn xs" type="button" title="延后 10 次 MCP 调用再提醒">继续(+10次)</button>
-    <button id="btnCtxWeightDismiss" class="btn xs ghost" type="button" title="本会话不再提醒">不再提醒</button>
-    <button id="btnCtxWeightCancelAuto" class="btn xs danger" type="button" style="display:none;">取消并回滚</button>
-  </div>
-</div>
 </div>
 
 <main>
@@ -308,6 +296,21 @@ export function renderCooperationBody() {
 
   <!-- TAB 3: STREAMLINED GEMINI UNIFIED MULTI-IMAGE COMPOSER + SESSION-MAPPED QUEUE -->
   <section id="view-queue" class="view">
+    <div id="sessionContinueHintBar" class="session-continue-hint" style="display:none;" role="status" aria-live="polite">
+      <div class="session-continue-hint-text" id="sessionContinueHintText">这个会话已经比较长了，续接到新会话可以让额度消耗慢下来，进度会自动带过去。</div>
+      <div class="session-continue-hint-actions">
+        <button id="btnSessionContinueSwitch" class="btn xs primary" type="button">续接并切换</button>
+        <button id="btnSessionContinueStay" class="btn xs" type="button">继续本会话</button>
+        <button id="btnSessionContinueClose" class="btn xs ghost" type="button" aria-label="关闭提示">×</button>
+      </div>
+    </div>
+    <div id="sessionAutoContinueNotice" class="session-continue-hint" style="display:none;" role="status" aria-live="polite">
+      <div class="session-continue-hint-text" id="sessionAutoContinueNoticeText">已自动续接到新会话，进度已带过去。</div>
+      <div class="session-continue-hint-actions">
+        <button id="btnSessionRollbackOld" class="btn xs" type="button">回到旧会话</button>
+        <button id="btnSessionAutoNoticeClose" class="btn xs ghost" type="button" aria-label="关闭通知">×</button>
+      </div>
+    </div>
     <div class="section-box queue-composer-card" style="margin-bottom:10px;">
       <div class="queue-target-bar">
         <div class="queue-target-left">
@@ -337,6 +340,13 @@ export function renderCooperationBody() {
           </button>
         </div>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
+        <div id="queueHeavyTaskHint" class="queue-heavy-task-hint" style="display:none;" role="status" aria-live="polite">
+          <span class="queue-heavy-task-hint-text">这个任务可能比较重，可以派给桌面版 agy，或拆成几个子任务分开发送。</span>
+          <span class="queue-heavy-task-hint-actions">
+            <button id="btnHeavyTaskDispatchAgy" class="btn xs" type="button">派 agy</button>
+            <button id="btnHeavyTaskSendAsIs" class="btn xs ghost" type="button">就这样发</button>
+          </span>
+        </div>
         <div id="queueVoiceNotice" class="queue-voice-banner" style="display:none;" role="status" aria-live="polite"></div>
         <div id="queueScheduleBar" class="queue-schedule-bar">
           <div class="queue-schedule-mode-row">
@@ -533,6 +543,7 @@ flowchart LR
         <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span>本地 MCP 服务 · 检测中</span></span>
         <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span>公网通道 · 检测中</span></span>
       </div>
+      <div id="mcpSegmentStatsLine" class="mcp-segment-stats-line" aria-live="polite">本片段累计回传 0 字 · 已节省 0 字 · 强读比例 0%</div>
     </div>
 
     <!-- 1. 协同与扩展（分组容器） -->
@@ -1242,29 +1253,29 @@ flowchart LR
           </div>
 
           <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-            <span>MCP 省额度与长会话交接</span>
-            <span id="quotaSaverStateBadge" class="tag-quiet">省额度 · 提醒交接</span>
+            <span>省额度</span>
+            <span id="quotaSaverStateBadge" class="tag-quiet">省额度 · 轻提醒</span>
           </div>
           <div class="settings-group">
-            <div class="settings-row">
+            <div class="settings-row" id="settingsExplorationGuardRow">
               <div class="settings-row-info">
-                <div class="settings-row-label">省额度模式（默认开启） <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">收紧工具返回上限、启用重复读存根并引导通用问题不调 MCP；关闭后恢复完整返回上限。</div>
+                <div class="settings-row-label">探索治理 <span class="settings-eff-tag">立即生效</span></div>
+                <div class="settings-row-desc">重复读拦截与探索预算，关则恢复旧行为。</div>
               </div>
               <div class="settings-row-actions">
-                <label class="hig-switch" aria-label="省额度模式">
-                  <input id="chkQuotaSaverEnabled" type="checkbox" checked />
+                <label class="hig-switch" aria-label="探索治理">
+                  <input id="chkExplorationGuardEnabled" type="checkbox" checked />
                   <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
                 </label>
               </div>
             </div>
             <div class="settings-row" id="settingsBudgetTierRow">
               <div class="settings-row-info">
-                <div class="settings-row-label">工具返回上限档位 <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">省额度（批 6k / 读 6–10k）、均衡（批 9k / 读 8–14k）、完整（批 14–20k）；超限均给出续读路径。</div>
+                <div class="settings-row-label">省额度档位 <span class="settings-eff-tag">立即生效</span></div>
+                <div class="settings-row-desc">单次回传上限，沿用现有省额度 / 均衡 / 完整三档。</div>
               </div>
               <div class="settings-row-actions">
-                <div class="style-seg" role="group" aria-label="工具返回上限档位">
+                <div class="style-seg" role="group" aria-label="省额度档位">
                   <button type="button" class="style-seg-btn active" data-budget-tier="saver">省额度</button>
                   <button type="button" class="style-seg-btn" data-budget-tier="balanced">均衡</button>
                   <button type="button" class="style-seg-btn" data-budget-tier="full">完整</button>
@@ -1273,32 +1284,38 @@ flowchart LR
             </div>
             <div class="settings-row">
               <div class="settings-row-info">
-                <div class="settings-row-label">长会话上下文交接模式 <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">按服务端 MCP 累计返回字符量/调用次数触发（纯聊天不调 MCP 不触发）；总结保存成功后才清零计数，可取消回滚。</div>
+                <div class="settings-row-label">长会话续接 <span class="settings-eff-tag">立即生效</span></div>
+                <div class="settings-row-desc">会话很长时续接到新会话，进度自动带过去。</div>
               </div>
               <div class="settings-row-actions">
-                <div class="style-seg" role="group" aria-label="长会话交接模式">
-                  <button type="button" class="style-seg-btn" data-handoff-mode="auto" title="下一条消息发出时自动拦截，先结构化总结并新开会话续接（可取消）">自动交接</button>
-                  <button type="button" class="style-seg-btn active" data-handoff-mode="remind" title="达到上下文重量阈值后弹出横幅，由你选择继续或现在交接">提醒我选</button>
-                  <button type="button" class="style-seg-btn" data-handoff-mode="off" title="仅保留手动 /handoff 或「续接」按钮">关闭</button>
+                <div class="style-seg" role="group" aria-label="长会话续接">
+                  <button type="button" class="style-seg-btn" data-handoff-mode="off">关闭</button>
+                  <button type="button" class="style-seg-btn active" data-handoff-mode="remind">问答结束时轻提醒</button>
+                  <button type="button" class="style-seg-btn" data-handoff-mode="auto">自动续接</button>
                 </div>
               </div>
             </div>
-            <div class="settings-row" id="settingsCtxWeightThresholdRow">
+            <div class="settings-row" id="settingsHandoffRemindLevelRow">
               <div class="settings-row-info">
-                <div class="settings-row-label">服务端上下文重量触发阈值 <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">近 30 分钟单客户端累计返回字符或顶层 MCP 调用次数达到任一阈值即触发（多会话并行按时间窗近似）。</div>
+                <div class="settings-row-label">提醒程度 <span class="settings-eff-tag">立即生效</span></div>
+                <div class="settings-row-desc">仅轻提醒模式可见；标准为 25 万字台阶，更少打扰为 50 万字台阶。</div>
               </div>
-              <div class="settings-row-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-                <label class="settings-inline-num" title="累计 MCP 返回字符阈值（千字）">
-                  <span>返回 ≥</span>
-                  <input id="inpCtxWeightCharsK" class="quota-alert-pct-input" type="number" min="15" max="500" step="5" value="50" aria-label="累计返回字符阈值（千字）" />
-                  <span>k字</span>
-                </label>
-                <label class="settings-inline-num" title="顶层 MCP 调用次数阈值">
-                  <span>或调用 ≥</span>
-                  <input id="inpCtxWeightCalls" class="quota-alert-pct-input" type="number" min="5" max="200" step="1" value="15" aria-label="顶层调用次数阈值" />
-                  <span>次</span>
+              <div class="settings-row-actions">
+                <div class="style-seg" role="group" aria-label="提醒程度">
+                  <button type="button" class="style-seg-btn active" data-handoff-remind-level="standard">标准</button>
+                  <button type="button" class="style-seg-btn" data-handoff-remind-level="quiet">更少打扰</button>
+                </div>
+              </div>
+            </div>
+            <div class="settings-row" id="settingsHeavyTaskHintRow">
+              <div class="settings-row-info">
+                <div class="settings-row-label">重任务提示 <span class="settings-eff-tag">立即生效</span></div>
+                <div class="settings-row-desc">入队时提示可派 agy 或拆分，不阻断发送。</div>
+              </div>
+              <div class="settings-row-actions">
+                <label class="hig-switch" aria-label="重任务提示">
+                  <input id="chkHeavyTaskHintEnabled" type="checkbox" checked />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
                 </label>
               </div>
             </div>

@@ -20,6 +20,8 @@ import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { readFileIfExists, readJsonBody, runGit, sendJson, sendMacNotification } from "./helpers.js";
 import { computeGitSnapshot, errorFingerprint, appendHandoffProgress } from "../queue_automation.js";
+import { evaluateSegmentBoundary } from "../../response_guard.js";
+import { refreshAndSaveSessionCheckpoint } from "../session_checkpoint.js";
 
 // Remember last auto-recorded git snapshot per workspace so pure chat turns
 // on an already-dirty repo never write duplicate HANDOFF.md entries.
@@ -443,6 +445,21 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             last_output: tail80.slice(-4000),
           });
           ctx.broadcastSse("verify_gate", run);
+          // Boundary evaluation on Verify Gate pass: refresh zero-quota checkpoint & evaluate continuation
+          try {
+            const item = queueItemId ? getQueueItemById(queueItemId) : null;
+            refreshAndSaveSessionCheckpoint({
+              sessionKey: sKey,
+              title: item?.session_title || "",
+              workspaceDir: verifyCwd,
+            }).catch(() => {});
+            const bEval = evaluateSegmentBoundary({ trigger: "verify_gate_passed" });
+            if (bEval.should_remind && !bEval.already_active) {
+              ctx.broadcastSse("session_boundary_remind", bEval);
+            } else if (bEval.should_auto_handoff) {
+              ctx.broadcastSse("session_boundary_auto_handoff", bEval);
+            }
+          } catch { /* boundary evaluation must never break verify gate */ }
           sendJson(res, 200, {
             ok: true,
             passed: true,
@@ -671,10 +688,11 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         const body = await readJsonBody(req);
         const control = setControlQuotaSaver({
           quotaSaverEnabled: body.quota_saver_enabled ?? body.quotaSaverEnabled,
+          explorationGuardEnabled: body.exploration_guard_enabled ?? body.explorationGuardEnabled,
           budgetTier: body.budget_tier ?? body.budgetTier,
           handoffMode: body.handoff_mode ?? body.handoffMode,
-          contextWeightCharThreshold: body.context_weight_char_threshold ?? body.contextWeightCharThreshold,
-          contextWeightCallThreshold: body.context_weight_call_threshold ?? body.contextWeightCallThreshold,
+          handoffRemindLevel: body.handoff_remind_level ?? body.handoffRemindLevel,
+          heavyTaskHintEnabled: body.heavy_task_hint_enabled ?? body.heavyTaskHintEnabled,
         });
         ctx.broadcastSse("control_state", { control, interrupted: 0 });
         sendJson(res, 200, { ok: true, control });

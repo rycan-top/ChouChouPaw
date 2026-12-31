@@ -82,7 +82,7 @@ try {
     { id: "bl-1", label: "主账号", authRef: "keychain:quota:bl-1" },
     async () => { throw new Error("bailian-plan must not query key balance"); },
   );
-  assert.ok(blSnap.source === "unavailable" || blSnap.status === "not_installed", "bailian-plan must never query HTTP key balance");
+  assert.ok(blSnap.source === "unavailable" || blSnap.status === "not_installed" || blSnap.status === "disabled", "bailian-plan must never query HTTP key balance");
 
   // Qoder must NOT map to qwen; no-quota/unavailable tools keep dispatch entries with providerId null
   const qoderEntry = AGENT_DICTIONARY.find((a) => a.id === "qoder");

@@ -16,15 +16,23 @@ export const SHARED_SYNC_MUTATING_TOOLS = new Set([
   "manage_antigravity_worktree",
 ]);
 
+function isSyncTestRuntime() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  if (process.env.MAC_MCP_AUDIT_LOG?.trim()) return true;
+  return process.argv.some((a) => /(?:^|[\\/])test[\\/].*\.test\.m?js$/i.test(String(a || "")));
+}
+
 function getSyncStatePath(overridePath) {
   if (overridePath) return overridePath;
   const envPath = process.env.MAC_MCP_SYNC_STATE_PATH?.trim();
   if (envPath) return envPath;
+  if (isSyncTestRuntime()) return null;
   return path.join(homeDir(), ".chouchoupaw", "client-sync-state.json");
 }
 
 function readState(overridePath) {
   const file = getSyncStatePath(overridePath);
+  if (!file) return { seq: 0, entries: [], watermarks: {} };
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     return {
@@ -39,6 +47,7 @@ function readState(overridePath) {
 
 function writeStateAtomic(state, overridePath) {
   const file = getSyncStatePath(overridePath);
+  if (!file) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 6)}`;

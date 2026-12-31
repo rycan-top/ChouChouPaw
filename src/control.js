@@ -23,6 +23,12 @@ function clampInt(val, min, max, fallback) {
 
 const VALID_BUDGET_TIERS = new Set(["saver", "balanced", "full"]);
 const VALID_HANDOFF_MODES = new Set(["remind", "auto", "off"]);
+const VALID_HANDOFF_REMIND_LEVELS = new Set(["standard", "quiet"]);
+
+export const HANDOFF_REMIND_THRESHOLDS = Object.freeze({
+  standard: 250_000,
+  quiet: 500_000,
+});
 
 function normalizeBudgetTier(raw, fallback = "saver") {
   const v = String(raw ?? "").trim().toLowerCase();
@@ -34,8 +40,24 @@ function normalizeHandoffMode(raw, fallback = "remind") {
   return VALID_HANDOFF_MODES.has(v) ? v : fallback;
 }
 
+function normalizeHandoffRemindLevel(raw, fallback = "standard") {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return VALID_HANDOFF_REMIND_LEVELS.has(v) ? v : fallback;
+}
+
+export function getSegmentThresholdForLevel(level = "standard") {
+  const envOverride = Number(process.env.MAC_MCP_SEGMENT_THRESHOLD_CHARS);
+  if (Number.isFinite(envOverride) && envOverride >= 1_000 && envOverride <= 5_000_000) {
+    return Math.round(envOverride);
+  }
+  const norm = normalizeHandoffRemindLevel(level, "standard");
+  return HANDOFF_REMIND_THRESHOLDS[norm] || HANDOFF_REMIND_THRESHOLDS.standard;
+}
+
 /**
  * Read current local pause/emergency-stop control state and custom MCP server name.
+ * Legacy numeric handoff thresholds (contextWeightCharThreshold / contextWeightCallThreshold)
+ * are intentionally dropped on load/migration so small legacy thresholds never carry over.
  */
 export function getControlState(overridePath) {
   const filePath = getControlStatePath(overridePath);
@@ -44,8 +66,12 @@ export function getControlState(overridePath) {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     const savedName = typeof raw?.serverName === "string" ? sanitizeServerName(raw.serverName) : "";
     const quotaSaverEnabled = raw?.quotaSaverEnabled !== undefined ? Boolean(raw.quotaSaverEnabled) : true;
+    const explorationGuardEnabled = raw?.explorationGuardEnabled !== undefined ? Boolean(raw.explorationGuardEnabled) : true;
     const budgetTier = normalizeBudgetTier(raw?.budgetTier, "saver");
     const handoffMode = normalizeHandoffMode(raw?.handoffMode, "remind");
+    const handoffRemindLevel = normalizeHandoffRemindLevel(raw?.handoffRemindLevel, "standard");
+    const heavyTaskHintEnabled = raw?.heavyTaskHintEnabled !== undefined ? Boolean(raw.heavyTaskHintEnabled) : true;
+    const segmentCharThreshold = getSegmentThresholdForLevel(handoffRemindLevel);
     return {
       paused: Boolean(raw?.paused),
       reason: typeof raw?.reason === "string" ? raw.reason : "",
@@ -57,16 +83,19 @@ export function getControlState(overridePath) {
       longSessionTurnThreshold: clampInt(raw?.longSessionTurnThreshold, 5, 200, 20),
       longSessionCharThreshold: clampInt(raw?.longSessionCharThreshold, 20_000, 500_000, 70_000),
       quotaSaverEnabled,
+      explorationGuardEnabled,
       budgetTier,
       effectiveBudgetTier: quotaSaverEnabled ? budgetTier : "full",
       handoffMode,
-      contextWeightCharThreshold: clampInt(raw?.contextWeightCharThreshold, 15_000, 500_000, 50_000),
-      contextWeightCallThreshold: clampInt(raw?.contextWeightCallThreshold, 5, 200, 15),
+      handoffRemindLevel,
+      segmentCharThreshold,
+      heavyTaskHintEnabled,
       transportTraceEnabled: typeof raw?.transportTraceEnabled === "boolean" ? raw.transportTraceEnabled : null,
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
     };
   } catch {
+    const segmentCharThreshold = getSegmentThresholdForLevel("standard");
     return {
       paused: false,
       reason: "",
@@ -78,11 +107,13 @@ export function getControlState(overridePath) {
       longSessionTurnThreshold: 20,
       longSessionCharThreshold: 70_000,
       quotaSaverEnabled: true,
+      explorationGuardEnabled: true,
       budgetTier: "saver",
       effectiveBudgetTier: "saver",
       handoffMode: "remind",
-      contextWeightCharThreshold: 50_000,
-      contextWeightCallThreshold: 15,
+      handoffRemindLevel: "standard",
+      segmentCharThreshold,
+      heavyTaskHintEnabled: true,
       transportTraceEnabled: null,
       updatedAt: null,
       statePath: filePath,
@@ -119,10 +150,11 @@ function basePersistedState(prev) {
     longSessionTurnThreshold: prev.longSessionTurnThreshold,
     longSessionCharThreshold: prev.longSessionCharThreshold,
     quotaSaverEnabled: prev.quotaSaverEnabled !== undefined ? Boolean(prev.quotaSaverEnabled) : true,
+    explorationGuardEnabled: prev.explorationGuardEnabled !== undefined ? Boolean(prev.explorationGuardEnabled) : true,
     budgetTier: normalizeBudgetTier(prev.budgetTier, "saver"),
     handoffMode: normalizeHandoffMode(prev.handoffMode, "remind"),
-    contextWeightCharThreshold: clampInt(prev.contextWeightCharThreshold, 15_000, 500_000, 50_000),
-    contextWeightCallThreshold: clampInt(prev.contextWeightCallThreshold, 5, 200, 15),
+    handoffRemindLevel: normalizeHandoffRemindLevel(prev.handoffRemindLevel, "standard"),
+    heavyTaskHintEnabled: prev.heavyTaskHintEnabled !== undefined ? Boolean(prev.heavyTaskHintEnabled) : true,
     ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
   };
 }
@@ -206,28 +238,26 @@ export function setControlReplyNotify({
 }
 
 /**
- * Persist quota-saver mode, response budget tier, and server-side context-weight handoff settings.
+ * Persist quota-saver mode, response budget tier, and boundary continuation settings.
  */
 export function setControlQuotaSaver({
   quotaSaverEnabled,
+  explorationGuardEnabled,
   budgetTier,
   handoffMode,
-  contextWeightCharThreshold,
-  contextWeightCallThreshold,
+  handoffRemindLevel,
+  heavyTaskHintEnabled,
 } = {}, overridePath) {
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
     ...basePersistedState(prev),
     ...(quotaSaverEnabled !== undefined ? { quotaSaverEnabled: Boolean(quotaSaverEnabled) } : {}),
+    ...(explorationGuardEnabled !== undefined ? { explorationGuardEnabled: Boolean(explorationGuardEnabled) } : {}),
     ...(budgetTier !== undefined ? { budgetTier: normalizeBudgetTier(budgetTier, prev.budgetTier) } : {}),
     ...(handoffMode !== undefined ? { handoffMode: normalizeHandoffMode(handoffMode, prev.handoffMode) } : {}),
-    ...(contextWeightCharThreshold !== undefined
-      ? { contextWeightCharThreshold: clampInt(contextWeightCharThreshold, 15_000, 500_000, prev.contextWeightCharThreshold) }
-      : {}),
-    ...(contextWeightCallThreshold !== undefined
-      ? { contextWeightCallThreshold: clampInt(contextWeightCallThreshold, 5, 200, prev.contextWeightCallThreshold) }
-      : {}),
+    ...(handoffRemindLevel !== undefined ? { handoffRemindLevel: normalizeHandoffRemindLevel(handoffRemindLevel, prev.handoffRemindLevel) } : {}),
+    ...(heavyTaskHintEnabled !== undefined ? { heavyTaskHintEnabled: Boolean(heavyTaskHintEnabled) } : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);

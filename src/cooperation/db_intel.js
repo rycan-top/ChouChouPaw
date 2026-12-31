@@ -563,20 +563,80 @@ export function markIntelDayRead(dayKey, tabGroup = "") {
   };
 }
 
-export function pruneOldIntelItems({ readDays = 90, deletedDays = 180 } = {}) {
+const INTEL_VACUUM_SETTING_KEY = "intel_last_vacuum_at";
+const INTEL_VACUUM_INTERVAL_MS = 30 * 86400_000;
+const INTEL_VACUUM_ROW_THRESHOLD = 1000;
+
+export function pruneOldIntelItems({
+  unreadDays = 30,
+  readDays = 90,
+  deletedDays = 180,
+  vacuumRowThreshold = INTEL_VACUUM_ROW_THRESHOLD,
+} = {}) {
   const db = getDb();
-  const readCutoff = new Date(Date.now() - Math.max(7, Number(readDays || 90)) * 86400_000).toISOString();
-  const deletedCutoff = new Date(Date.now() - Math.max(30, Number(deletedDays || 180)) * 86400_000).toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const unreadCutoff = new Date(nowMs - Math.max(7, Number(unreadDays || 30)) * 86400_000).toISOString();
+  const readCutoff = new Date(nowMs - Math.max(7, Number(readDays || 90)) * 86400_000).toISOString();
+  const deletedCutoff = new Date(nowMs - Math.max(30, Number(deletedDays || 180)) * 86400_000).toISOString();
   // Kept items are NEVER pruned.
+  // Unread freebies whose expires_at is still in the future are NEVER pruned.
+  const r0 = db
+    .prepare(
+      `DELETE FROM intel_items
+       WHERE user_state = 'unread'
+         AND fetched_at < ?
+         AND NOT (
+           tab_group = 'freebies'
+           AND expires_at IS NOT NULL
+           AND expires_at != ''
+           AND expires_at > ?
+         )`,
+    )
+    .run(unreadCutoff, now);
   const r1 = db
     .prepare("DELETE FROM intel_items WHERE user_state = 'read' AND fetched_at < ?")
     .run(readCutoff);
   const r2 = db
     .prepare("DELETE FROM intel_items WHERE user_state = 'deleted' AND COALESCE(deleted_at, fetched_at) < ?")
     .run(deletedCutoff);
+
+  const prunedUnread = Number(r0?.changes || 0);
+  const prunedRead = Number(r1?.changes || 0);
+  const prunedDeleted = Number(r2?.changes || 0);
+  const totalPruned = prunedUnread + prunedRead + prunedDeleted;
+
+  let vacuumed = false;
+  if (totalPruned > 0) {
+    try {
+      const row = db
+        .prepare("SELECT value FROM settings WHERE key = ?")
+        .get(INTEL_VACUUM_SETTING_KEY);
+      const lastVacuumMs = row?.value ? Date.parse(row.value) : 0;
+      const threshold = Math.max(1, Number(vacuumRowThreshold || INTEL_VACUUM_ROW_THRESHOLD));
+      const dueByVolume = totalPruned > threshold;
+      const dueBySchedule =
+        !Number.isFinite(lastVacuumMs) ||
+        lastVacuumMs <= 0 ||
+        nowMs - lastVacuumMs >= INTEL_VACUUM_INTERVAL_MS;
+      if (dueByVolume || dueBySchedule) {
+        db.exec("VACUUM");
+        db.prepare(
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        ).run(INTEL_VACUUM_SETTING_KEY, now, now);
+        vacuumed = true;
+      }
+    } catch {
+      // Ignore VACUUM errors (e.g. SQLITE_BUSY or active transaction) so fetching is never affected.
+    }
+  }
+
   return {
-    pruned_read: Number(r1?.changes || 0),
-    pruned_deleted: Number(r2?.changes || 0),
+    pruned_unread: prunedUnread,
+    pruned_read: prunedRead,
+    pruned_deleted: prunedDeleted,
+    vacuumed,
   };
 }
 

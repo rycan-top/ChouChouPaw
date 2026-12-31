@@ -62,14 +62,16 @@ try {
     assert.equal(init.budgetTier, "saver");
     assert.equal(init.effectiveBudgetTier, "saver");
     assert.equal(init.handoffMode, "remind");
-    assert.equal(init.contextWeightCharThreshold, 50_000);
-    assert.equal(init.contextWeightCallThreshold, 15);
+    assert.equal(init.handoffRemindLevel, "standard");
+    assert.equal(init.segmentCharThreshold, 250_000);
+    assert.equal(init.heavyTaskHintEnabled, true);
     assert.equal(init.longSessionRemindEnabled, false);
 
-    const balanced = setControlQuotaSaver({ budgetTier: "balanced", handoffMode: "auto", contextWeightCallThreshold: 12 });
+    const balanced = setControlQuotaSaver({ budgetTier: "balanced", handoffMode: "auto", handoffRemindLevel: "quiet" });
     assert.equal(balanced.effectiveBudgetTier, "balanced");
     assert.equal(balanced.handoffMode, "auto");
-    assert.equal(balanced.contextWeightCallThreshold, 12);
+    assert.equal(balanced.handoffRemindLevel, "quiet");
+    assert.equal(balanced.segmentCharThreshold, 500_000);
 
     const offSaver = setControlQuotaSaver({ quotaSaverEnabled: false });
     assert.equal(offSaver.effectiveBudgetTier, "full");
@@ -244,8 +246,9 @@ try {
     assert.ok(cOrg.content[0].text.length < 400, "conv_organize must not echo full summary");
     assert.equal(JSON.parse(cOrg.content[0].text).context_weight_reset, true);
     assert.equal(getResponseGuardStats(Date.now()).total_chars, 0, "saving handoff summary must reset server context weight");
-    // batch_invoke must have readOnlyHint=true so pure-read batches are never blocked by pause/PIN
-    assert.equal(reg.batch_invoke.annotations?.readOnlyHint, true, "batch_invoke outer annotation must be readOnlyHint=true");
+    // batch_invoke outer annotation accurately declares readOnlyHint=false (can invoke mutating tools);
+    // server.js delegates pause/PIN checks to inner handlers so pure-read batches stay unblocked.
+    assert.equal(reg.batch_invoke.annotations?.readOnlyHint, false, "batch_invoke outer annotation must be readOnlyHint=false");
   }
 
   // 7. P1: OAuth client name persistence + Gemini redirect_uri fallback
@@ -315,8 +318,9 @@ try {
 
     const html = renderCooperationHtml("test-token");
     assert.ok(html.includes('id="chkQueueSkipMcp"'), "queue composer must include skip-MCP toggle");
-    assert.ok(html.includes('id="chkQuotaSaverEnabled"'), "settings must include quota-saver toggle");
-    assert.ok(html.includes('id="contextWeightHandoffBanner"'), "UI must include server context-weight handoff banner");
+    assert.ok(html.includes('id="chkExplorationGuardEnabled"'), "settings must include exploration governance toggle");
+    assert.ok(html.includes('id="sessionContinueHintBar"'), "UI must include boundary light continuation hint bar");
+    assert.ok(!html.includes('id="contextWeightHandoffBanner"'), "legacy persistent warning banner must be removed");
     assert.ok(html.includes('data-audit-win="5h"'), "HUD audit modal must include 5h/24h/7d window switcher");
     assert.ok(!html.includes('id="longSessionBanner"'), "legacy turn-based longSessionBanner must remain absent");
 
@@ -350,8 +354,8 @@ try {
         quota_saver_enabled: true,
         budget_tier: "balanced",
         handoff_mode: "auto",
-        context_weight_char_threshold: 100000,
-        context_weight_call_threshold: 150,
+        handoff_remind_level: "quiet",
+        heavy_task_hint_enabled: false,
       });
       const res = makeRes();
       const handled = await handleVerifyGateRoutes(
@@ -371,8 +375,9 @@ try {
       assert.equal(json.control.quotaSaverEnabled, true);
       assert.equal(json.control.budgetTier, "balanced");
       assert.equal(json.control.handoffMode, "auto");
-      assert.equal(json.control.contextWeightCharThreshold, 100000);
-      assert.equal(json.control.contextWeightCallThreshold, 150);
+      assert.equal(json.control.handoffRemindLevel, "quiet");
+      assert.equal(json.control.segmentCharThreshold, 500000);
+      assert.equal(json.control.heavyTaskHintEnabled, false);
       assert.equal(sseEvents.length, 1);
       assert.equal(sseEvents[0].evt, "control_state");
     }
@@ -384,7 +389,7 @@ try {
   // (c) do_all_process / batch_invoke / wait_for_task failure responses return concise summaries only
   // (d) read_file caches truncated actual range & trims >=10-line partial overlaps
   {
-    setControlQuotaSaver({ quotaSaverEnabled: true, budgetTier: "saver", handoffMode: "remind", contextWeightCharThreshold: 50_000, contextWeightCallThreshold: 15 });
+    setControlQuotaSaver({ quotaSaverEnabled: true, budgetTier: "saver", handoffMode: "remind", handoffRemindLevel: "standard" });
     resetReadFileCache();
 
     const bigFile = path.join(workspaceDir, "src", "big_module.js");
@@ -458,7 +463,7 @@ try {
     assert.equal(syncedStats.source, "audit.jsonl");
     assert.equal(syncedStats.call_count, 2, "must match exact post-reset non-test audit count");
     assert.equal(syncedStats.total_chars, 55_000, "must match exact post-reset non-test audit chars");
-    assert.equal(syncedStats.exceeded, true, "55k >= 50k threshold must mark exceeded=true");
+    assert.equal(syncedStats.exceeded, false, "55k < 250k standard segment threshold must mark exceeded=false");
 
     // (c) Pipeline / batch_invoke / wait_for_task failure summaries stay compact
     const registered = new Map();
@@ -500,15 +505,18 @@ try {
 
     const batchInvoke = registered.get("batch_invoke");
     const failBatch = await batchInvoke({
-      max_total_chars: 30_000,
+      max_total_chars: 18_000,
       calls: [
         { id: "r1", tool: "read_file", args: {} },
         { id: "s1", tool: "run_shell", args: {} },
       ],
     });
-    assert.equal(failBatch.isError, true);
+    assert.ok(!failBatch.isError, "partial-failure batch_invoke should return ok + per-step status so caller doesn't blindly retry succeeded calls");
     assert.ok(failBatch.content[0].text.length <= 5_000, `partial-fail batch_invoke must stay compact, got ${failBatch.content[0].text.length}`);
     const failBatchJson = JSON.parse(failBatch.content[0].text);
+    assert.equal(failBatchJson.ok, true);
+    assert.equal(failBatchJson.partial_failure, true);
+    assert.equal(failBatchJson.failed, 1);
     assert.ok(failBatchJson.results[1].output.length <= 850, `failed batch item must be summarized, got ${failBatchJson.results[1].output.length}`);
     for (const r of failBatchJson.results) {
       if (r.full_output_path && fs.existsSync(r.full_output_path)) fs.unlinkSync(r.full_output_path);

@@ -17,6 +17,11 @@ function createHandoffCapsuleHelpers() {
   ];
 
   const SOURCE_META = {
+    checkpoint: {
+      badge: "检查点无损续接",
+      quotaHint: "0 额度",
+      desc: "由服务端审计、Git 变更与已读台账自动生成的结构化检查点（不调模型、不花额度）",
+    },
     fresh_summary: {
       badge: "本地新鲜总结",
       quotaHint: "0 额度",

@@ -5,10 +5,19 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  evaluateSegmentBoundary,
   getResponseGuardStats,
   onSessionBudgetWarn,
   resetResponseGuardState,
+  snoozeCurrentSegmentReminder,
 } from "../response_guard.js";
+import {
+  buildCheckpointCapsule,
+  buildServerSessionCheckpoint,
+  executeSegmentHandoff,
+  getSegmentReport,
+  refreshAndSaveSessionCheckpoint,
+} from "./session_checkpoint.js";
 import {
   acknowledgeRuntimeSchema,
   checkRuntimeSchemaChange,
@@ -755,6 +764,94 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     const stats = getResponseGuardStats();
     broadcastSse("session_budget_reset", stats);
     sendJson(res, 200, { ok: true, ...stats });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-budget/evaluate-boundary" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const trigger = String(body?.trigger || "reply_idle").trim();
+    // Best-effort zero-quota checkpoint refresh at boundary
+    refreshAndSaveSessionCheckpoint({
+      sessionKey: String(body?.session_key || ""),
+      convId: String(body?.conv_id || ""),
+      geminiConvId: String(body?.gemini_conv_id || ""),
+      title: String(body?.title || ""),
+      workspaceDir: String(body?.workspace_dir || ""),
+    }).catch(() => {});
+    const evalRes = evaluateSegmentBoundary({ trigger });
+    if (evalRes.should_remind && !evalRes.already_active) {
+      broadcastSse("session_boundary_remind", evalRes);
+    } else if (evalRes.should_auto_handoff) {
+      broadcastSse("session_boundary_auto_handoff", evalRes);
+    }
+    sendJson(res, 200, evalRes);
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-budget/snooze" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    const snoozeRes = snoozeCurrentSegmentReminder();
+    broadcastSse("session_boundary_snoozed", snoozeRes);
+    sendJson(res, 200, snoozeRes);
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-checkpoint" && req.method === "GET") {
+    const checkpoint = await buildServerSessionCheckpoint({
+      sessionKey: String(url?.searchParams?.get("session_key") || ""),
+      convId: String(url?.searchParams?.get("conv_id") || ""),
+      geminiConvId: String(url?.searchParams?.get("gemini_conv_id") || ""),
+      title: String(url?.searchParams?.get("title") || ""),
+      workspaceDir: String(url?.searchParams?.get("workspace_dir") || ""),
+    });
+    const capsule = buildCheckpointCapsule(checkpoint);
+    sendJson(res, 200, { ok: true, checkpoint, capsule });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-segment/handoff" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const handoffRes = await executeSegmentHandoff({
+      sessionKey: String(body?.session_key || ""),
+      convId: String(body?.conv_id || ""),
+      geminiConvId: String(body?.gemini_conv_id || ""),
+      title: String(body?.title || ""),
+      workspaceDir: String(body?.workspace_dir || ""),
+      reason: String(body?.reason || "boundary_handoff"),
+    });
+    if (!handoffRes.ok) {
+      sendJson(res, 500, handoffRes);
+      return true;
+    }
+    const stats = getResponseGuardStats();
+    broadcastSse("session_budget_reset", stats);
+    broadcastSse("session_segment_handoff", {
+      segment_id: handoffRes.segment_id,
+      prev_segment_id: handoffRes.prev_segment_id,
+      previous_session: handoffRes.previous_session,
+      checkpoint_chars: handoffRes.checkpoint_chars,
+      prewarm_files_count: handoffRes.prewarm_files_count,
+    });
+    sendJson(res, 200, handoffRes);
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-segment/rollback" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    const stats = getResponseGuardStats();
+    const prev = stats.previous_session || null;
+    if (!prev) {
+      sendJson(res, 404, { ok: false, error: "no_previous_session" });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, previous_session: prev });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-segment/report" && req.method === "GET") {
+    sendJson(res, 200, getSegmentReport());
     return true;
   }
 

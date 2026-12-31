@@ -44,6 +44,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (mcpTabBtn) {
       mcpTabBtn.style.display = mcpFeatureEnabled ? "" : "none";
     }
+    try { window.__gcRefreshNavTabs?.(); } catch {}
     const chk = document.getElementById("chkMcpFeatureEnabled");
     if (chk) chk.checked = mcpFeatureEnabled;
     const badge = document.getElementById("mcpFeatureStateBadge");
@@ -5592,7 +5593,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         }
       } catch {}
     });
-    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "component_updated", "research_job", "news_updated", "session_budget_warn", "session_budget_reset", "schema_status_updated", "mcp_hub_updated", "schedule_event"]) {
+    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "component_updated", "research_job", "news_updated", "session_budget_warn", "session_budget_reset", "session_boundary_remind", "session_boundary_auto_handoff", "session_boundary_snoozed", "session_segment_handoff", "schema_status_updated", "mcp_hub_updated", "schedule_event"]) {
       es.addEventListener(evtName, (e) => {
         try {
           const parsed = JSON.parse(e.data || "{}");
@@ -5624,6 +5625,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   //   (2) Passive zero-focus AXPress when Gemini.app's Usage window is already open/minimized in background.
   loadState().then(() => {
     if (state?.settings) {
+      applyMcpFeatureUi(Boolean(state.settings.mcp_enabled));
       applyQueueFeatureUi(state.settings.queue_enabled !== false);
       applyNewsFeatureUi(state.settings.news_enabled !== false);
       applyNewsExtraSourcesUi(Boolean(state.settings.news_extra_sources_enabled));

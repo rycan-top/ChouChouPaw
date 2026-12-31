@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -20,7 +21,7 @@ const {
   setSetting,
   upsertIntelItems,
 } = await import("../src/cooperation/db.js");
-const { renderQrSvg } = await import("../src/cooperation/qr_svg.js");
+const { buildQrMatrix, renderQrSvg } = await import("../src/cooperation/qr_svg.js");
 const {
   createPairingCode,
   exchangePairingCode,
@@ -76,11 +77,317 @@ async function reqJson(p, { method = "GET", token = "", body = undefined } = {})
   return { status: resp.status, json };
 }
 
-test("QR SVG generator renders valid crisp SVG for pairing URL", () => {
-  const svg = renderQrSvg("https://my-mac.tail12345.ts.net/m?pair=AbCdEfGhIjKlMnOpQrStUvWxYz012345");
-  assert.ok(svg.startsWith("<svg "));
-  assert.ok(svg.includes("</svg>"));
-  assert.ok(svg.includes("<path d=\"M"));
+// Pure-JS ISO/IEC 18004 QR SVG parser & decoder for cross-platform verification
+function parseQrSvgToGrid(svg) {
+  const vb = svg.match(/viewBox="0 0 (\d+) (\d+)"/);
+  assert.ok(vb, "SVG must have integer viewBox");
+  const full = Number(vb[1]);
+  assert.equal(full, Number(vb[2]), "SVG viewBox must be square");
+  const grid = Array.from({ length: full }, () => new Uint8Array(full));
+  const re = /M(\d+),(\d+)h(\d+)v1h-\d+z/g;
+  let m;
+  while ((m = re.exec(svg)) !== null) {
+    const x = Number(m[1]);
+    const y = Number(m[2]);
+    const w = Number(m[3]);
+    for (let dx = 0; dx < w; dx += 1) {
+      grid[y][x + dx] = 1;
+    }
+  }
+  return { full, grid };
+}
+
+function decodeQrSvgIndependent(svg) {
+  const { full, grid } = parseQrSvgToGrid(svg);
+  // Find bounding box of dark modules to verify quiet zone >= 4 on all sides
+  let minR = full, maxR = -1, minC = full, maxC = -1;
+  for (let r = 0; r < full; r += 1) {
+    for (let c = 0; c < full; c += 1) {
+      if (grid[r][c]) {
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+      }
+    }
+  }
+  const qzTop = minR;
+  const qzLeft = minC;
+  const qzBottom = full - 1 - maxR;
+  const qzRight = full - 1 - maxC;
+  assert.ok(qzTop >= 4 && qzLeft >= 4 && qzBottom >= 4 && qzRight >= 4, `Quiet zone must be >= 4, got (${qzTop},${qzRight},${qzBottom},${qzLeft})`);
+
+  const size = maxR - minR + 1;
+  assert.equal(size, maxC - minC + 1, "QR matrix must be square");
+  assert.equal((size - 17) % 4, 0, "QR size must be 4*v + 17");
+  const version = (size - 17) / 4;
+  const mod = (r, c) => grid[minR + r][minC + c];
+
+  // Dark module at (size - 8, 8)
+  assert.equal(mod(size - 8, 8), 1, "Fixed dark module at (size-8, 8) must be 1");
+
+  // Read both 15-bit format info copies (MSB bit 14 -> LSB bit 0)
+  let fmt1 = 0;
+  for (let i = 0; i <= 5; i += 1) fmt1 = (fmt1 << 1) | mod(8, i);
+  fmt1 = (fmt1 << 1) | mod(8, 7);
+  fmt1 = (fmt1 << 1) | mod(8, 8);
+  fmt1 = (fmt1 << 1) | mod(7, 8);
+  for (let i = 5; i >= 0; i -= 1) fmt1 = (fmt1 << 1) | mod(i, 8);
+
+  let fmt2 = 0;
+  for (let i = 0; i < 7; i += 1) fmt2 = (fmt2 << 1) | mod(size - 1 - i, 8);
+  for (let i = 0; i < 8; i += 1) fmt2 = (fmt2 << 1) | mod(8, size - 8 + i);
+
+  assert.equal(fmt1, fmt2, "Both format info copies must match identically");
+
+  // Validate BCH(15, 5) remainder after unmasking 0x5412
+  const unmaskedFmt = fmt1 ^ 0x5412;
+  let rem = unmaskedFmt;
+  for (let i = 14; i >= 10; i -= 1) {
+    if ((rem >>> i) & 1) rem ^= 0x537 << (i - 10);
+  }
+  assert.equal(rem, 0, "Format info BCH(15,5) check must have zero remainder");
+
+  const ecBits = (unmaskedFmt >>> 13) & 0b11;
+  const maskId = (unmaskedFmt >>> 10) & 0b111;
+  assert.equal(ecBits, 0b00, "ECC level indicator must be M (00)");
+
+  // Build function-module mask independently
+  const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+  const markRect = (r0, c0, h, w) => {
+    for (let r = Math.max(0, r0); r < Math.min(size, r0 + h); r += 1) {
+      for (let c = Math.max(0, c0); c < Math.min(size, c0 + w); c += 1) {
+        isFunc[r][c] = 1;
+      }
+    }
+  };
+  markRect(0, 0, 9, 9);
+  markRect(0, size - 8, 9, 8);
+  markRect(size - 8, 0, 8, 9);
+  for (let i = 0; i < size; i += 1) { isFunc[6][i] = 1; isFunc[i][6] = 1; }
+  const alignTable = [[], [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+  for (const r of alignTable[version]) {
+    for (const c of alignTable[version]) {
+      if ((r === 6 && c === 6) || (r === 6 && c === size - 7) || (r === size - 7 && c === 6)) continue;
+      markRect(r - 2, c - 2, 5, 5);
+    }
+  }
+  if (version >= 7) {
+    markRect(0, size - 11, 6, 3);
+    markRect(size - 11, 0, 3, 6);
+  }
+
+  const maskFns = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_r, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+  const maskFn = maskFns[maskId];
+
+  // Read unmasked bitstream in zig-zag order
+  const bits = [];
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let step = 0; step < size; step += 1) {
+      const r = upward ? size - 1 - step : step;
+      for (let dx = 0; dx < 2; dx += 1) {
+        const c = right - dx;
+        if (isFunc[r][c]) continue;
+        bits.push(mod(r, c) ^ (maskFn(r, c) ? 1 : 0));
+      }
+    }
+    upward = !upward;
+  }
+
+  // Convert to codewords and de-interleave per ECC M table
+  const specs = [
+    null,
+    { total: 26, data: 16, ec: 10, g1: 1, g1d: 16, g2: 0, g2d: 0 },
+    { total: 44, data: 28, ec: 16, g1: 1, g1d: 28, g2: 0, g2d: 0 },
+    { total: 70, data: 44, ec: 26, g1: 1, g1d: 44, g2: 0, g2d: 0 },
+    { total: 100, data: 64, ec: 18, g1: 2, g1d: 32, g2: 0, g2d: 0 },
+    { total: 134, data: 86, ec: 24, g1: 2, g1d: 43, g2: 0, g2d: 0 },
+    { total: 172, data: 108, ec: 16, g1: 4, g1d: 27, g2: 0, g2d: 0 },
+    { total: 196, data: 124, ec: 18, g1: 4, g1d: 31, g2: 0, g2d: 0 },
+    { total: 242, data: 154, ec: 22, g1: 2, g1d: 38, g2: 2, g2d: 39 },
+    { total: 292, data: 182, ec: 22, g1: 3, g1d: 36, g2: 2, g2d: 37 },
+    { total: 346, data: 216, ec: 26, g1: 4, g1d: 43, g2: 1, g2d: 44 },
+  ];
+  const sp = specs[version];
+  const codewords = [];
+  for (let i = 0; i < sp.total; i += 1) {
+    let b = 0;
+    for (let j = 0; j < 8; j += 1) b = (b << 1) | bits[i * 8 + j];
+    codewords.push(b);
+  }
+
+  const blockLens = [...Array(sp.g1).fill(sp.g1d), ...Array(sp.g2).fill(sp.g2d)];
+  const blocks = blockLens.map(() => []);
+  let idx = 0;
+  const maxD = Math.max(...blockLens);
+  for (let i = 0; i < maxD; i += 1) {
+    for (let b = 0; b < blocks.length; b += 1) {
+      if (i < blockLens[b]) blocks[b].push(codewords[idx++]);
+    }
+  }
+  const ecBlocks = blockLens.map(() => []);
+  for (let i = 0; i < sp.ec; i += 1) {
+    for (let b = 0; b < ecBlocks.length; b += 1) {
+      ecBlocks[b].push(codewords[idx++]);
+    }
+  }
+
+  // Verify Reed-Solomon syndromes == 0 in GF(256) (poly 0x11d) for every block
+  const exp = new Uint8Array(512);
+  const log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i += 1) {
+    exp[i] = x;
+    log[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i += 1) exp[i] = exp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[log[a] + log[b]]);
+  for (let b = 0; b < blocks.length; b += 1) {
+    const fullBlock = [...blocks[b], ...ecBlocks[b]];
+    for (let s = 0; s < sp.ec; s += 1) {
+      let acc = 0;
+      const root = exp[s];
+      for (const cw of fullBlock) acc = gfMul(acc, root) ^ cw;
+      assert.equal(acc, 0, `RS syndrome ${s} for block ${b} must be 0`);
+    }
+  }
+
+  // Decode byte-mode payload from concatenated data blocks
+  const dataBytes = blocks.flat();
+  const dataBits = [];
+  for (const b of dataBytes) {
+    for (let i = 7; i >= 0; i -= 1) dataBits.push((b >>> i) & 1);
+  }
+  const readBits = (pos, len) => {
+    let v = 0;
+    for (let i = 0; i < len; i += 1) v = (v << 1) | dataBits[pos + i];
+    return v;
+  };
+  let pos = 0;
+  const mode = readBits(pos, 4); pos += 4;
+  assert.equal(mode, 0b0100, "Payload mode must be Byte (0100)");
+  const countBits = version <= 9 ? 8 : 16;
+  const byteLen = readBits(pos, countBits); pos += countBits;
+  const payload = Buffer.alloc(byteLen);
+  for (let i = 0; i < byteLen; i += 1) {
+    payload[i] = readBits(pos, 8);
+    pos += 8;
+  }
+  return { version, maskId, text: payload.toString("utf8") };
+}
+
+test("QR SVG generator produces ISO/IEC 18004 decodable QR codes with quiet zone 4 across short/medium/long pairing URLs", () => {
+  const urls = [
+    // Short pairing URL (V3)
+    "https://a.ts.net/m?pair=AbCdEfGh1234",
+    // Typical Tailscale Funnel pairing URL (70 chars, V5 — exact length that previously failed)
+    "https://macbook-pro.tail77b83c.ts.net/m?pair=AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    // Long custom/Cloudflare pairing URL (V7, exercises version info BCH bits)
+    "https://very-long-tunnel-host.example-domain.cloudflare.com/m?pair=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEF",
+    // Very long pairing URL (V10, exercises 16-bit byte length + 2-group RS interleaving)
+    `https://very-long-tunnel-host.example-domain.cloudflare.com/m?pair=${"XyZ9".repeat(30)}`,
+  ];
+
+  for (const url of urls) {
+    const svg = renderQrSvg(url);
+    assert.ok(svg.startsWith("<svg "));
+    assert.ok(svg.includes("</svg>"));
+    assert.ok(svg.includes('shape-rendering="crispEdges"'));
+    assert.ok(svg.includes("<path d=\"M"));
+    const decoded = decodeQrSvgIndependent(svg);
+    assert.equal(decoded.text, url, `Decoded QR text must match input for length ${url.length} (v${decoded.version}, mask ${decoded.maskId})`);
+  }
+
+  // Also verify all 8 masks explicitly on the 70-char pairing URL
+  const sampleUrl = urls[1];
+  for (let mask = 0; mask < 8; mask += 1) {
+    const meta = buildQrMatrix(sampleUrl, { mask });
+    assert.equal(meta.mask, mask);
+    const svg = renderQrSvg(sampleUrl, { mask });
+    const decoded = decodeQrSvgIndependent(svg);
+    assert.equal(decoded.maskId, mask);
+    assert.equal(decoded.text, sampleUrl);
+  }
+});
+
+test("macOS native Vision & CoreImage decoders decode rendered short and long pairing QR codes", { skip: process.platform !== "darwin" }, () => {
+  const urls = [
+    "https://a.ts.net/m?pair=AbCdEfGh1234",
+    "https://macbook-pro.tail77b83c.ts.net/m?pair=AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    "https://very-long-tunnel-host.example-domain.cloudflare.com/m?pair=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEF",
+  ];
+  const payload = urls.map((text) => {
+    const svg = renderQrSvg(text);
+    const { full, grid } = parseQrSvgToGrid(svg);
+    return { text, full, grid: grid.map((row) => Array.from(row)) };
+  });
+  const tmpJson = path.join(tmpDir, "qr_vision_check.json");
+  fs.writeFileSync(tmpJson, JSON.stringify(payload), "utf8");
+
+  const swiftCode = `
+import Foundation
+import CoreGraphics
+import CoreImage
+import Vision
+
+let path = CommandLine.arguments[1]
+let data = try Data(contentsOf: URL(fileURLWithPath: path))
+let items = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])!
+var out: [[String: String]] = []
+
+for item in items {
+  let expected = item["text"] as! String
+  let full = item["full"] as! Int
+  let grid = item["grid"] as! [[Int]]
+  let scale = 8
+  let imgSize = full * scale
+  var pixels = [UInt8](repeating: 255, count: imgSize * imgSize)
+  for r in 0..<full {
+    for c in 0..<full {
+      if grid[r][c] == 1 {
+        for dr in 0..<scale {
+          for dc in 0..<scale {
+            pixels[(r * scale + dr) * imgSize + (c * scale + dc)] = 0
+          }
+        }
+      }
+    }
+  }
+  let cs = CGColorSpaceCreateDeviceGray()
+  let ctx = CGContext(data: &pixels, width: imgSize, height: imgSize, bitsPerComponent: 8, bytesPerRow: imgSize, space: cs, bitmapInfo: 0)!
+  let cgImg = ctx.makeImage()!
+
+  let req = VNDetectBarcodesRequest()
+  let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+  try handler.perform([req])
+  let visionRes = (req.results ?? []).compactMap { $0.payloadStringValue }.first ?? ""
+  let ciRes = (detector.features(in: CIImage(cgImage: cgImg)) as? [CIQRCodeFeature])?.first?.messageString ?? ""
+  out.append(["expected": expected, "vision": visionRes, "ci": ciRes])
+}
+let outData = try JSONSerialization.data(withJSONObject: out)
+print(String(data: outData, encoding: .utf8)!)
+`;
+  const stdout = execFileSync("swift", ["-e", swiftCode, tmpJson], { encoding: "utf8", timeout: 30_000 });
+  const results = JSON.parse(stdout.trim());
+  assert.equal(results.length, urls.length);
+  for (const r of results) {
+    assert.equal(r.vision, r.expected, "Apple Vision must decode QR payload verbatim");
+    assert.equal(r.ci, r.expected, "Apple CoreImage CIDetector must decode QR payload verbatim");
+  }
 });
 
 test("PWA shell, manifest, sw.js and icon are served cleanly", async () => {
