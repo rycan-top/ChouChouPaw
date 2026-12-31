@@ -12,6 +12,7 @@ process.env.GC_DISABLE_AUTO_DELIVER = "1";
 process.env.GC_DISABLE_HOST_KEYCHAIN = "1";
 
 const {
+  closeDb,
   getCooperationDbPath,
   getDbDataVersion,
   listMobileDevicesDb,
@@ -58,7 +59,8 @@ await new Promise((resolve) => {
 
 test.after(async () => {
   await new Promise((resolve) => server.close(() => resolve()));
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  closeDb();
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 });
 
 async function reqJson(p, { method = "GET", token = "", body = undefined } = {}) {

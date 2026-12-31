@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -80,6 +81,14 @@ process.on("SIGTERM", () => {
 });
 setInterval(() => {}, 10_000);
 `;
+}
+
+
+// The mock helper is a Node script downloaded as the component binary.
+// Windows cannot execute a shebang script (it is installed as .exe), so
+// run it through the Node interpreter on every platform.
+function spawnMockHelper(binaryPath, args, options) {
+  return spawn(process.execPath, [binaryPath, ...args], options);
 }
 
 async function startMockServer({ binaryBytes, privateKey, manifestOverrides = {}, failFirstProbes = 0 }) {
@@ -362,6 +371,7 @@ test("P0 end-to-end: off=zero files, on=download+mirror+verify+login+funnel+warm
     probeBackoffMs: [0, 50, 100],
     healthCheckIntervalMs: 0,
     crashBackoffMs: [50, 100],
+    spawnImpl: spawnMockHelper,
     appVersion: "1.6.7",
   });
 
@@ -429,7 +439,7 @@ test("P0 end-to-end: off=zero files, on=download+mirror+verify+login+funnel+warm
   } finally {
     await mgr.shutdown();
     await new Promise((r) => srv.close(r));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 });
 
@@ -511,7 +521,7 @@ test("checksum mismatch deletes bad file and refuses to run", async () => {
   } finally {
     await mgr.shutdown();
     await new Promise((r) => badSrv.close(r));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 });
 
@@ -554,6 +564,7 @@ test("safety invariant: forbids forwarding panel port 3848 & recovers from helpe
     probeBackoffMs: [0],
     crashBackoffMs: [40, 80],
     healthCheckIntervalMs: 0,
+    spawnImpl: spawnMockHelper,
     appVersion: "1.6.7",
   });
 
@@ -569,6 +580,6 @@ test("safety invariant: forbids forwarding panel port 3848 & recovers from helpe
   } finally {
     await mgr.shutdown();
     await new Promise((r) => srv.close(r));
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   }
 });

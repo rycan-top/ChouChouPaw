@@ -97,6 +97,18 @@ function normalizeTags(tags) {
   return [...new Set(arr.map((t) => String(t).trim()).filter(Boolean))];
 }
 
+export function closeDb() {
+  if (cachedDb) {
+    try {
+      cachedDb.close();
+    } catch {
+      // ignore
+    }
+    cachedDb = null;
+    cachedDbPath = null;
+  }
+}
+
 export function getDb() {
   const dbPath = getCooperationDbPath();
   if (cachedDb && cachedDbPath === dbPath) {
