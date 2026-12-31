@@ -160,9 +160,6 @@ export function renderCooperationBody() {
             <span id="sseDot" class="dot"></span>
             <span id="sseStatusText">重连中</span>
           </span>
-          <button id="btnTopbarSearch" class="btn icon-btn topbar-icon-btn" type="button" title="搜索当前页或设置 (/)" aria-label="全局搜索">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          </button>
           <div class="mobile-connect-wrap">
             <button id="btnMobileRemote" class="btn icon-btn topbar-icon-btn" type="button" title="手机连接（扫码打开遥控器）" aria-label="手机连接" aria-haspopup="dialog" aria-expanded="false">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>

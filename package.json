@@ -1,6 +1,6 @@
 {
   "name": "chouchoupaw",
-  "version": "1.6.7",
+  "version": "1.7.0",
   "description": "Cross-platform (macOS & Windows) ChouChouPaw (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
   "license": "MIT",
   "repository": {
@@ -14,8 +14,7 @@
   "main": "src/index.js",
   "bin": {
     "chouchoupaw": "bin/chouchoupaw",
-    "mac-mcp-server": "bin/chouchoupaw",
-    "chouchoupaw": "bin/chouchoupaw"
+    "mac-mcp-server": "bin/chouchoupaw"
   },
   "scripts": {
     "setup": "bash scripts/setup.sh",

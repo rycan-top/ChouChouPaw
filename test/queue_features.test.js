@@ -235,7 +235,7 @@ try {
   assert.ok(!client.includes("anySessionBusy"), "other sessions generating must not block idle target");
   assert.ok(client.includes("silentBackground: true"), "auto-drain sends silently");
   assert.ok(client.includes("silentBackground: canSilentBg"), "manual text sends use silent background without stealing focus");
-  assert.ok(client.includes("focusedHasDraft"), "cross-session dispatch never switches away when viewed composer has draft text");
+  assert.ok(!client.includes("focusedHasDraft"), "unsent draft in viewed session must not block cross-session dispatch");
   assert.ok(client.includes("lastDispatchedSessionKey"), "round-robin prevents one session from starving others");
   assert.ok(client.includes("ambiguous: true"), "native timeout is ambiguous, not blind re-queue");
   assert.ok(!client.includes('refreshLiveGeminiMentions("", false)'), "app load/refresh must not inject @ into Gemini.app");

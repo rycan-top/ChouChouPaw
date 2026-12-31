@@ -439,6 +439,25 @@ try {
     assert.equal(busyRes.busy, true, "Must defer when target session composer_has_text is true");
     assert.ok(busyRes.reason.includes("输入框"), "Defer reason should mention composer input");
 
+    // Unsent draft in current session must NOT block new-chat or cross-session dispatches
+    const newChatItem = addQueueItem({
+      content: "new chat while draft exists",
+      session_key: "sess_new_draft_bypass",
+      session_title: "新会话",
+      scheduled_at: new Date(t0 - 1_000).toISOString(),
+      schedule_status: "scheduled",
+    });
+    assert.equal(defaultCheckSessionBusy(newChatItem, t0).busy, false, "Current-session draft must not block new-chat dispatch");
+
+    const otherSessItem = addQueueItem({
+      content: "other session while draft exists",
+      session_key: "sess_other_draft_bypass",
+      session_title: "Other Session",
+      scheduled_at: new Date(t0 - 1_000).toISOString(),
+      schedule_status: "scheduled",
+    });
+    assert.equal(defaultCheckSessionBusy(otherSessItem, t0).busy, false, "Current-session draft must not block cross-session dispatch");
+
     const cleared = updateLiveSessionBusySnapshot({
       busy: false,
       composer_has_text: false,

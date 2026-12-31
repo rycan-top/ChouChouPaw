@@ -445,7 +445,7 @@ export function readZCodeLocalLogQuota({ homeOverride = "" } = {}) {
       .filter((name) => /\.log$/i.test(name))
       .sort()
       .reverse()
-      .slice(0, 3);
+      .slice(0, 14);
   } catch {
     return empty;
   }

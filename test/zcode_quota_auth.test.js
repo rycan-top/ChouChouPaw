@@ -226,4 +226,45 @@ describe("ZCode local log quota & official key integration", () => {
       try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
     }
   });
+
+  it("readZCodeLocalLogQuota falls back past >3 idle daily log files", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "zcode-log-rotate-"));
+    try {
+      const logsDir = path.join(home, ".zcode", "v2", "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      const balancePayload = {
+        payload: {
+          code: 0,
+          data: {
+            server_time: 1798391926,
+            plans: [{ plan_id: "zcode-v3-start-plan-0817", name: "ZCode Start Plan", status: "active" }],
+            balances: [
+              { entitlement_id: "ent-1", show_name: "GLM-5.4", total_units: 3000000, used_units: 1500000, remaining_units: 1500000, unit_type: "token", period_end: 1800716888 },
+            ],
+          },
+        },
+      };
+      fs.writeFileSync(
+        path.join(logsDir, "2026-12-28.log"),
+        `[2026-12-28 01:18:46.189] [info] [coding-plan-availability] billing/balance 请求完成 ${JSON.stringify(balancePayload)}\n`,
+        "utf8"
+      );
+      for (const day of ["2026-12-29.log", "2026-12-30.log", "2026-12-31.log"]) {
+        fs.writeFileSync(
+          path.join(logsDir, day),
+          `[${day.slice(0, 10)} 10:00:00.000] [info] [renderer] [memory] reason=heartbeat\n`,
+          "utf8"
+        );
+      }
+
+      const parsed = readZCodeLocalLogQuota({ homeOverride: home });
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.plan, "ZCode Start Plan");
+      assert.equal(parsed.windows.length, 1);
+      assert.equal(parsed.windows[0].label, "GLM-5.4");
+      assert.equal(parsed.windows[0].usedPct, 50);
+    } finally {
+      try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
+    }
+  });
 });

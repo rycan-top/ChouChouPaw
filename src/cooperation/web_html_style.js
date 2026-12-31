@@ -4635,60 +4635,62 @@ export const COOPERATION_STYLE = `  :root {
   }
   .ccp-brand-cat .ccp-cat-climb-rig {
     transform-origin: 32px 48.5px;
-    animation: ccpCatClimbRise 11s cubic-bezier(0.37, 0, 0.22, 1) infinite;
+    animation: ccpCatClimbRise 5.8s ease-in-out infinite;
   }
   .ccp-brand-cat .ccp-cat-body-wobble {
     transform-origin: 32px 45px;
-    animation: ccpCatWobble 11s ease-in-out infinite;
+    animation: ccpCatWobble 5.8s ease-in-out infinite;
   }
   .ccp-brand-cat .ccp-cat-paw-l {
     transform-origin: 21px 48px;
-    animation: ccpCatPawLeft 11s cubic-bezier(0.34, 1.35, 0.64, 1) infinite;
+    animation: ccpCatPawLeft 5.8s ease-in-out infinite;
   }
   .ccp-brand-cat .ccp-cat-paw-r {
     transform-origin: 43px 48px;
-    animation: ccpCatPawRight 11s cubic-bezier(0.34, 1.35, 0.64, 1) infinite;
+    animation: ccpCatPawRight 5.8s ease-in-out infinite;
   }
   .ccp-brand-cat .ccp-cat-eyes {
     transform-origin: 32px 34.4px;
     animation: ccpCatBlink 6.4s ease-in-out infinite;
   }
   @keyframes ccpCatClimbRise {
-    0%, 56% { transform: translateY(0px); }
-    61%     { transform: translateY(12.5px); }
-    65%     { transform: translateY(12px); }
-    71%     { transform: translateY(5.2px); }
-    76%     { transform: translateY(-2px); }
-    80%     { transform: translateY(0.8px); }
-    84%, 100% { transform: translateY(0px); }
+    0%       { transform: translateY(11.5px); }
+    16%      { transform: translateY(8.8px); }
+    32%      { transform: translateY(5.6px); }
+    48%      { transform: translateY(2.4px); }
+    62%      { transform: translateY(-0.8px); }
+    68%, 84% { transform: translateY(0px); }
+    92%      { transform: translateY(4.5px); }
+    100%     { transform: translateY(11.5px); }
   }
   @keyframes ccpCatWobble {
-    0%, 20% { transform: rotate(0deg); }
-    24%     { transform: rotate(-4deg); }
-    29%     { transform: rotate(2.8deg); }
-    33%, 56% { transform: rotate(0deg); }
-    61%     { transform: rotate(2deg); }
-    65%     { transform: rotate(-2.5deg); }
-    71%     { transform: rotate(-5.2deg); }
-    76%     { transform: rotate(4.2deg); }
-    80%     { transform: rotate(-1.4deg); }
-    84%, 100% { transform: rotate(0deg); }
+    0%   { transform: rotate(-6.5deg); }
+    15%  { transform: rotate(8deg); }
+    31%  { transform: rotate(-8.2deg); }
+    47%  { transform: rotate(7.5deg); }
+    62%  { transform: rotate(-4.8deg); }
+    72%  { transform: rotate(3.2deg); }
+    82%  { transform: rotate(-2.2deg); }
+    92%  { transform: rotate(4.2deg); }
+    100% { transform: rotate(-6.5deg); }
   }
   @keyframes ccpCatPawLeft {
-    0%, 56% { transform: translateY(0px) rotate(0deg); }
-    61%, 65% { transform: translateY(1.2px) rotate(-4deg); }
-    68%     { transform: translateY(-2.8px) rotate(11deg); }
-    72%     { transform: translateY(0.8px) rotate(-2deg); }
-    77%     { transform: translateY(-0.5px) rotate(2deg); }
-    82%, 100% { transform: translateY(0px) rotate(0deg); }
+    0%       { transform: translateY(2.6px) rotate(-10deg); }
+    14%      { transform: translateY(-4.6px) rotate(14deg); }
+    28%      { transform: translateY(1.6px) rotate(-5deg); }
+    44%      { transform: translateY(-3.4px) rotate(11deg); }
+    58%      { transform: translateY(0.8px) rotate(-3deg); }
+    68%, 84% { transform: translateY(0px) rotate(0deg); }
+    100%     { transform: translateY(2.6px) rotate(-10deg); }
   }
   @keyframes ccpCatPawRight {
-    0%, 56% { transform: translateY(0px) rotate(0deg); }
-    61%, 68% { transform: translateY(1.2px) rotate(4deg); }
-    73%     { transform: translateY(-3px) rotate(-12deg); }
-    77%     { transform: translateY(0.9px) rotate(2.5deg); }
-    81%     { transform: translateY(-0.4px) rotate(-1.5deg); }
-    84%, 100% { transform: translateY(0px) rotate(0deg); }
+    0%       { transform: translateY(1.4px) rotate(5deg); }
+    16%      { transform: translateY(2.4px) rotate(8deg); }
+    30%      { transform: translateY(-4.8px) rotate(-14deg); }
+    46%      { transform: translateY(1.4px) rotate(5deg); }
+    60%      { transform: translateY(-3px) rotate(-10deg); }
+    68%, 84% { transform: translateY(0px) rotate(0deg); }
+    100%     { transform: translateY(1.4px) rotate(5deg); }
   }
   @keyframes ccpCatBlink {
     0%, 42%, 46%, 90%, 93%, 96%, 100% { transform: scaleY(1); }

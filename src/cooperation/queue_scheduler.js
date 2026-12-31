@@ -182,7 +182,8 @@ export function defaultCheckSessionBusy(item, nowMs = Date.now()) {
     return { busy: false, reason: "" };
   }
 
-  if (snap.composerHasText && (!targetKey || !snap.activeSessionKey || snap.activeSessionKey === targetKey)) {
+  const isNewChat = rawKey === "sess_new" || rawKey.startsWith("sess_new_");
+  if (!isNewChat && snap.composerHasText && (!targetKey || snap.activeSessionKey === targetKey)) {
     return { busy: true, reason: "Gemini 输入框已有未发送内容，清空或发出后自动顺延发送" };
   }
   if (snap.busy && (!targetKey || !snap.activeSessionKey || snap.activeSessionKey === targetKey)) {

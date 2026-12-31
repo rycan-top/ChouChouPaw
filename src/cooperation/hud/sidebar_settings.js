@@ -825,23 +825,6 @@
     }
   });
 
-  document.getElementById("btnTopbarSearch")?.addEventListener("click", () => {
-    if (settingsOpen) {
-      document.getElementById("settingsSearchInput")?.focus();
-      return;
-    }
-    if (document.getElementById("view-prompts")?.classList.contains("active")) {
-      document.getElementById("promptSearch")?.focus();
-      return;
-    }
-    if (document.getElementById("view-conversations")?.classList.contains("active")) {
-      document.getElementById("convSearch")?.focus();
-      return;
-    }
-    openSettingsPage(activeSettingsCategory);
-    setTimeout(() => document.getElementById("settingsSearchInput")?.focus(), 40);
-  });
-
   document.getElementById("btnTopbarUpdate")?.addEventListener("click", () => {
     window.__gcSelectSettingsTab?.("about");
   });

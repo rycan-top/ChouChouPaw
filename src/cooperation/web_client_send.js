@@ -5407,9 +5407,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         //    (正在生成 / 需要注意 / 准备就绪) WITHOUT ever switching Gemini to it!
         // 2) Never yank Gemini away while the user is actively viewing another page
         //    that cannot be cleanly restored (e.g. New Chat / unsaved page), just
-        //    switched pages (<3s), has draft text, or is watching the current page generate.
+        //    switched pages (<3s), or is watching the current page generate.
+        //    Note: unsent draft text in the currently focused session only blocks
+        //    sends targeting that same session (via openSess?.composer_has_text),
+        //    never cross-session or new-chat dispatches.
         const focusedApproval = Boolean((isCrossSession || isNewChatTarget) && focusedSess?.awaiting_approval);
-        const focusedHasDraft = Boolean((isCrossSession || isNewChatTarget) && focusedSess?.composer_has_text);
         const focusedFrontmostBusy = Boolean(((isCrossSession && busy.geminiFrontmost) || isNewChatTarget) && focusedSess?.busy);
         const firstTarget = matching[0] || matchingVerify[0] || null;
         const firstMeta = firstTarget ? findConversationMetaForSession(sKey, firstTarget.session_title) : null;
@@ -5418,7 +5420,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           ? ((firstConvId ? sidebarByConvId.get(firstConvId) : null) || sidebarByKey.get(sKey) || null)
           : null;
         const sidebarBusy = Boolean(sidebarInfo?.busy || sidebarInfo?.awaiting_approval);
-        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || sidebarBusy || focusedApproval || focusedHasDraft || focusedFrontmostBusy) {
+        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || sidebarBusy || focusedApproval || focusedFrontmostBusy) {
           if (openSess?.busy || openSess?.awaiting_approval || sidebarBusy || focusedApproval) {
             st.seenBusyAfterSend = true;
             // Turbo-watch at 90ms only when the focused session itself is actively streaming
@@ -5428,11 +5430,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }
           st.waitReason = sidebarBusy
             ? "目标会话正在回复或等待确认，完成后自动发送"
-            : focusedHasDraft
-              ? "当前 Gemini 输入框有未发送草稿，暂不切换"
-              : focusedApproval
-                ? "当前会话有待确认卡片，暂不切换"
-                : "";
+            : focusedApproval
+              ? "当前会话有待确认卡片，暂不切换"
+              : "";
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           continue;
