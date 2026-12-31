@@ -872,13 +872,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     onbReadiness.notifications = nsInit === "authorized" || nsInit === "provisional";
     if (payload.appVersion) {
       const verBadge = document.getElementById("appVersionBadge");
-      const shellVer = String(payload.appVersion).replace(/^v/i, "").trim();
+      const shellVer = parseShellVersion3Client(payload.appVersion) || String(payload.appVersion).replace(/^v/i, "").trim();
       if (shellVer) {
         knownNativeAppVersion = shellVer;
       }
       if (verBadge && shellVer) {
-        verBadge.textContent = "当前 v" + shellVer;
-        verBadge.title = "当前版本 v" + shellVer;
+        const curBadgeMatch = String(verBadge.textContent || "").match(/v?(\d+\.\d+\.\d+\.\d+)/i);
+        const curHotVer = curBadgeMatch ? curBadgeMatch[1] : "";
+        if (curHotVer && compareShellVersion3Client(curHotVer, shellVer) === 0) {
+          verBadge.textContent = "当前 v" + curHotVer;
+          verBadge.title = "当前版本 v" + curHotVer + "（壳 v" + shellVer + "）";
+        } else {
+          verBadge.textContent = "当前 v" + shellVer;
+          verBadge.title = "当前版本 v" + shellVer;
+        }
       }
       // Re-evaluate pending update indicators immediately so a newer native shell
       // clears any stale same-version banner, dot, or button right away.
@@ -1037,6 +1044,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   let hasCompletedUpdateCheck = false;
   const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
   const APPLIED_SHELL_VER_KEY = "gc_applied_shell_ver_v1";
+  const SYNC_HOT_AFTER_SHELL_KEY = "gc_sync_hot_after_shell_v1";
 
   const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";
   const APPLIED_HOT_SIG_KEY = "gc_applied_hot_sig_v1";
@@ -1064,6 +1072,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     return 0;
   }
 
+  function parseShellVersion3Client(v) {
+    const raw = String(v || "").trim().replace(/^v/i, "").split("-")[0];
+    if (!raw) return "";
+    const parts = raw.split(".").map((n) => {
+      const x = Number.parseInt(n, 10);
+      return Number.isFinite(x) ? x : 0;
+    });
+    return (parts[0] ?? 0) + "." + (parts[1] ?? 0) + "." + (parts[2] ?? 0);
+  }
+
+  function compareShellVersion3Client(a, b) {
+    return compareSemverClient(parseShellVersion3Client(a), parseShellVersion3Client(b));
+  }
+
   function maxSemverClient(...versions) {
     let best = "";
     for (const raw of versions) {
@@ -1086,6 +1108,41 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const clean = String(ver || "").replace(/^v/i, "").trim();
     if (!clean) return;
     try { localStorage.setItem(APPLIED_SHELL_VER_KEY, clean); } catch {}
+  }
+
+  function markSyncHotAfterShell(shellVer, hotVer = "", hotBuild = "") {
+    const shell3 = parseShellVersion3Client(shellVer);
+    if (!shell3) return;
+    try {
+      localStorage.setItem(SYNC_HOT_AFTER_SHELL_KEY, JSON.stringify({
+        shell: shell3,
+        hot: String(hotVer || "").replace(/^v/i, "").trim(),
+        build: String(hotBuild || "").trim(),
+        ts: Date.now(),
+      }));
+    } catch {}
+  }
+
+  function consumeSyncHotAfterShell(curShellVer) {
+    const shell3 = parseShellVersion3Client(curShellVer);
+    if (!shell3) return false;
+    try {
+      const raw = localStorage.getItem(SYNC_HOT_AFTER_SHELL_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      const ageMs = Date.now() - Number(parsed?.ts || 0);
+      if (!parsed?.shell || ageMs > 30 * 60 * 1000) {
+        localStorage.removeItem(SYNC_HOT_AFTER_SHELL_KEY);
+        return false;
+      }
+      if (compareShellVersion3Client(parsed.shell, shell3) === 0) {
+        localStorage.removeItem(SYNC_HOT_AFTER_SHELL_KEY);
+        return true;
+      }
+    } catch {
+      try { localStorage.removeItem(SYNC_HOT_AFTER_SHELL_KEY); } catch {}
+    }
+    return false;
   }
 
   function getClientShellVersion(appRes, hotRes) {
@@ -1256,20 +1313,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         ? (isShellUpgradeOnly
             ? (curShell && cleanVer ? ("更新外壳 v" + curShell + " → v" + cleanVer) : (cleanVer ? ("更新应用外壳 v" + cleanVer) : "更新应用外壳"))
             : (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新"))
-        : "检查更新";
-      checkBtn.classList.toggle("primary", hasShell);
+        : hasHot
+          ? (cleanVer ? ("立即更新 v" + cleanVer) : "立即热更新")
+          : "检查更新";
+      checkBtn.classList.toggle("primary", hasShell || hasHot);
     }
 
     if (homeBanner) {
-      const dismissed = hasShell ? isUpdateBannerDismissed(nextAvail) : false;
-      if (hasShell && !dismissed && !capsuleActive) {
+      const hasAnyUpdate = hasShell || hasHot;
+      const dismissed = hasAnyUpdate ? isUpdateBannerDismissed(nextAvail) : false;
+      if (hasAnyUpdate && !dismissed && !capsuleActive) {
         if (homeText) {
-          homeText.textContent = isShellUpgradeOnly
-            ? ("应用外壳需升级至" + (cleanVer ? (" v" + cleanVer) : "新版") + (curShell ? ("（当前外壳 v" + curShell + "）") : "") + "，点击原地更新")
-            : ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新");
+          if (hasShell) {
+            const pairedHotVer = String(nextAvail?.hotVersion || "").replace(/^v/i, "").trim();
+            homeText.textContent = (nextAvail?.includesHot && pairedHotVer)
+              ? ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "（含热更新 v" + pairedHotVer + "），点击即可同步更新")
+              : isShellUpgradeOnly
+                ? ("应用外壳需升级至" + (cleanVer ? (" v" + cleanVer) : "新版") + (curShell ? ("（当前外壳 v" + curShell + "）") : "") + "，点击原地更新")
+                : ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新");
+          } else {
+            homeText.textContent = "发现热更新" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新";
+          }
         }
         if (homeBtn && !homeBtn.disabled) {
-          homeBtn.textContent = isShellUpgradeOnly ? "更新外壳" : "立即更新";
+          homeBtn.textContent = hasShell
+            ? (nextAvail?.includesHot ? "同步更新" : (isShellUpgradeOnly ? "更新外壳" : "立即更新"))
+            : "立即更新";
         }
         homeBanner.style.display = "flex";
       } else {
@@ -1563,6 +1632,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (res?.ok) {
         relaunching = true;
         markShellVersionApplied(version);
+        if (availableUpdateState?.includesHot) {
+          markSyncHotAfterShell(version, availableUpdateState.hotVersion || "", availableUpdateState.build || "");
+        }
         availableUpdateState = null;
         updateAvailableIndicators(null);
         showUpdateRestartCountdown({ seconds: Number(res.countdown_seconds) || 3, finalText: "正在重启…" });
@@ -2065,29 +2137,45 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
       const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
 
-      // 1. Evaluate shell update FIRST: only trigger when native shell upgrade is strictly required
-      //    (min_shell_version > curShell) OR remote release is genuinely newer than active effective version.
-      const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/i, "").trim();
-      const curShell = getClientShellVersion(appRes, hotRes);
+      // 1. Evaluate shell update FIRST: strictly compare the 3-segment version (X.Y.Z)
+      //    against the installed native shell. 4-segment hot updates (X.Y.Z.N) never suppress shell upgrades.
+      const rawLatestVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/i, "").trim();
+      const cleanVer = parseShellVersion3Client(rawLatestVer) || rawLatestVer;
+      const curShell = parseShellVersion3Client(getClientShellVersion(appRes, hotRes)) || getClientShellVersion(appRes, hotRes);
       const curEffective = getClientEffectiveVersion(appRes, hotRes);
+      const verBadge = document.getElementById("appVersionBadge");
+      if (verBadge && (curEffective || curShell)) {
+        const displayVer = (curEffective && curShell && compareShellVersion3Client(curEffective, curShell) === 0 && compareSemverClient(curEffective, curShell) > 0)
+          ? curEffective
+          : (curShell || curEffective);
+        verBadge.textContent = "当前 v" + displayVer;
+        verBadge.title = (displayVer && curShell && displayVer !== curShell)
+          ? ("当前版本 v" + displayVer + "（壳 v" + curShell + "）")
+          : ("当前版本 v" + displayVer);
+      }
       const appliedShellVer = getAppliedShellVersion();
-      if (appliedShellVer && curShell && compareSemverClient(curShell, appliedShellVer) >= 0) {
+      if (appliedShellVer && curShell && compareShellVersion3Client(curShell, appliedShellVer) >= 0) {
         try { localStorage.removeItem(APPLIED_SHELL_VER_KEY); } catch {}
       }
       const minShellVer = String(hotRes?.min_shell_version || "").replace(/^v/i, "").trim();
-      const needsShellUpgrade = Boolean(hotRes?.needs_shell_upgrade) &&
-        Boolean(minShellVer) &&
-        (!curShell || compareSemverClient(minShellVer, curShell) > 0);
-      const alreadyAppliedShell = Boolean(appliedShellVer && cleanVer && compareSemverClient(cleanVer, appliedShellVer) <= 0);
-      const hasNewerRelease = Boolean(appRes?.has_update) &&
-        Boolean(cleanVer) &&
+      const hotLatestVer = String(hotRes?.latest_version || "").replace(/^v/i, "").trim();
+      const hotShellAhead = Boolean(hotLatestVer) && Boolean(curShell) && compareShellVersion3Client(hotLatestVer, curShell) > 0;
+      const needsShellUpgrade =
+        (Boolean(hotRes?.needs_shell_upgrade) && Boolean(minShellVer) && (!curShell || compareShellVersion3Client(minShellVer, curShell) > 0)) ||
+        hotShellAhead;
+      const alreadyAppliedShell = Boolean(appliedShellVer && cleanVer && compareShellVersion3Client(cleanVer, appliedShellVer) <= 0);
+      const hasNewerRelease = Boolean(cleanVer) &&
         !alreadyAppliedShell &&
-        (!curEffective || compareSemverClient(cleanVer, curEffective) > 0);
+        (!curShell || compareShellVersion3Client(cleanVer, curShell) > 0);
       const needsShell = needsShellUpgrade || hasNewerRelease;
       if (needsShell) {
         hasCompletedUpdateCheck = true;
         const dlUrl = String(appRes?.download_url || appRes?.releases_url || hotRes?.releases_url || "").trim();
-        const bothUpdating = Boolean(hotRes?.has_hot_update || needsShellUpgrade);
+        const targetShellVer = cleanVer || minShellVer;
+        const hotMatchesTargetShell = Boolean(hotLatestVer) && Boolean(targetShellVer) &&
+          compareShellVersion3Client(hotLatestVer, targetShellVer) === 0 &&
+          compareSemverClient(hotLatestVer, targetShellVer) > 0;
+        const bothUpdating = Boolean(hotRes?.has_hot_update || hotMatchesTargetShell || needsShellUpgrade);
         const hotSig = getHotSig(hotRes);
         if (hotSig) markHotNotesSeen(hotSig);
         const combinedNotes = mergeShellAndHotNotes(appRes?.notes, bothUpdating ? hotRes?.notes : "");
@@ -2098,23 +2186,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           needs_shell_upgrade: needsShellUpgrade,
           min_shell_version: minShellVer,
           includes_hot_update: bothUpdating,
+          hot_version: hotMatchesTargetShell ? hotLatestVer : "",
           hot_sig: hotSig,
-          latest_version: cleanVer || minShellVer,
+          latest_version: targetShellVer,
           current_version: curShell,
           shell_version: curShell,
           effective_version: curEffective,
           download_url: dlUrl,
           releases_url: appRes?.releases_url || hotRes?.releases_url || dlUrl,
           size_bytes: Number(appRes?.size_bytes || 0),
-          message: needsShellUpgrade
-            ? ("应用外壳需升级至 v" + (cleanVer || minShellVer) + (curShell ? ("（当前外壳 v" + curShell + "）") : ""))
-            : (appRes?.message || ("发现新版本 v" + cleanVer)),
+          message: (bothUpdating && hotMatchesTargetShell)
+            ? ("发现新版本 v" + targetShellVer + "（含热更新 v" + hotLatestVer + "），点击即可同步更新")
+            : needsShellUpgrade
+              ? ("应用外壳需升级至 v" + targetShellVer + (curShell ? ("（当前外壳 v" + curShell + "）") : ""))
+              : (appRes?.message || ("发现新版本 v" + targetShellVer)),
           notes: combinedNotes || appRes?.notes || hotRes?.notes || "",
         };
+        lastUpdateCheckPayload = merged;
         renderUpdateCheckResult(merged);
         updateAvailableIndicators({
           kind: "shell",
-          version: cleanVer || minShellVer,
+          version: targetShellVer,
+          hotVersion: hotMatchesTargetShell ? hotLatestVer : "",
           shellVersion: curShell,
           effectiveVersion: curEffective,
           minShellVersion: minShellVer,
@@ -2132,13 +2225,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         return merged;
       }
 
-      // 2. Pure hot update (no shell version update available): auto-apply silently when enabled.
+      // 2. Pure hot update (no shell version update available):
+      //    - If this hot update was already paired with a just-completed shell upgrade, sync it silently without reminding twice.
+      //    - Otherwise remind once (banner + dot + topbar/sidebar) and wait for user click.
       const pendingHot = hasPendingHotUpdate(hotRes);
       if (pendingHot) {
         const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
         const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
-        if (autoApplyHot && allowAutoHot && canNativeHot) {
+        const shouldSilentSyncAfterShell = consumeSyncHotAfterShell(curShell);
+        if (shouldSilentSyncAfterShell && autoApplyHot && allowAutoHot && canNativeHot) {
           applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
+          return {
+            ...hotRes,
+            ok: true,
+            has_update: false,
+            shell_version: curShell,
+            effective_version: curEffective,
+          };
         }
       }
 
@@ -2167,11 +2270,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         };
         lastUpdateCheckPayload = upToDateRes;
         if (pendingHot) {
+          const hotVerDisplay = String(hotRes?.latest_version || "").replace(/^v/i, "").trim();
           updateAvailableIndicators({
             kind: "hot",
+            version: hotVerDisplay,
+            shellVersion: curShell,
+            effectiveVersion: curEffective,
             build: hotSig,
             notes: String(hotRes?.notes || "").trim(),
             pending: true,
+            hotPayload: hotRes,
           });
         } else {
           // Current effective version equals or exceeds target version (or hot update already applied):
@@ -2251,6 +2359,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         downloadUrl: availableUpdateState.downloadUrl || lastUpdateDownloadUrl || "",
         sizeBytes: Number(availableUpdateState.sizeBytes || lastUpdateCheckPayload?.size_bytes || 0),
       });
+    }
+    if (availableUpdateState.kind === "hot" && availableUpdateState.hotPayload) {
+      return applyHotUpdateNow(availableUpdateState.hotPayload, { silent: false });
     }
     return checkUnifiedUpdates({ silent: false, autoApplyHot: false });
   }
@@ -3432,7 +3543,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       compareHtml = "";
     }
 
-    // Low-quota alerts are surfaced in-app only; do not push macOS system notifications here.
+    // Desktop push is decided server-side by the quota alert engine
+    // (tier crossing / cooldown / re-arm, persisted). Only if server
+    // delivery failed do we fall back to the native app notification
+    // bridge, so the user never gets the same alert twice.
+    if (Array.isArray(data.quota_notifications) && data.quota_notifications.length
+      && window.webkit?.messageHandlers?.notifyLowQuota) {
+      const deliveries = Array.isArray(data.quota_notification_deliveries)
+        ? data.quota_notification_deliveries
+        : [];
+      data.quota_notifications.forEach((note, idx) => {
+        if (!deliveries[idx]?.ok) {
+          try {
+            window.webkit.messageHandlers.notifyLowQuota.postMessage({ title: note.title, body: note.body });
+          } catch {}
+        }
+      });
+    }
 
     // 2. Section 1: Antigravity Live / Archived Dual-Window Pools (with 待唤醒 pill + collapsible 子模型明细)
     const agySectionMeta = acct.is_live
@@ -3786,7 +3913,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       '<div class="quota-alert-card" style="display:flex;flex-direction:column;gap:10px;">' +
         '<div class="quota-alert-row">' +
           '<div style="min-width:0;flex:1;">' +
-            '<div class="quota-card-title" style="font-size:13px;">低额度告警</div>' +
+            '<div class="quota-card-title" style="font-size:13px;">低额度桌面通知告警</div>' +
             '<div class="card-meta">按模型独立选择监控窗口与阈值（同步自额度页）</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
@@ -4031,30 +4158,39 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const alertSettingsRoot = null;
     applyQuotaAlertSettingsUi(data?.quota_config?.notify);
 
-    // Do not detach/re-render #providersRoot while user is typing in an inline form or popover
+    // Do not detach/re-render #providersRoot while user is typing, clicking, or interacting with a modal/popover
     const isProvEditing = typeof provIsUserEditing === "function" && provIsUserEditing();
+    const isProvPointerDown = typeof window.__gcProvPointerDown === "function" && window.__gcProvPointerDown();
     const provEl = document.getElementById("providersRoot");
-    if (isProvEditing && provEl && root.contains(provEl)) {
+    if ((isProvEditing || isProvPointerDown) && provEl && root.contains(provEl)) {
       return;
     }
 
-    // Preserve #providersRoot before replacing root.innerHTML (prevents 5s auto-refresh from detaching it!)
-    if (provEl && root.contains(provEl) && root.parentElement) {
-      root.parentElement.appendChild(provEl);
-    }
-
-    root.innerHTML =
-      '<div id="unifiedProvidersMount"></div>' +
-      externalApiHtml +
-      commonSectionHtml;
-    const mount = document.getElementById("unifiedProvidersMount");
-    if (mount && provEl) {
-      provEl.style.marginTop = "0";
-      provEl.style.display = "block";
-      mount.appendChild(provEl);
+    // Keep #unifiedProvidersMount + #providersRoot mounted in place across 5s auto-refreshes
+    // so moving DOM nodes never cancels an in-flight click inside the quota cards/toolbar.
+    const existingMount = root.querySelector("#unifiedProvidersMount");
+    const existingExtra = root.querySelector("#quotaExtraSectionsMount");
+    if (existingMount && existingExtra && (!provEl || existingMount.contains(provEl))) {
+      existingExtra.innerHTML = externalApiHtml + commonSectionHtml;
+    } else {
+      if (provEl && root.contains(provEl) && root.parentElement) {
+        root.parentElement.appendChild(provEl);
+      }
+      root.innerHTML =
+        '<div id="unifiedProvidersMount"></div>' +
+        '<div id="quotaExtraSectionsMount">' +
+          externalApiHtml +
+          commonSectionHtml +
+        '</div>';
+      const mount = document.getElementById("unifiedProvidersMount");
+      if (mount && provEl) {
+        provEl.style.marginTop = "0";
+        provEl.style.display = "block";
+        mount.appendChild(provEl);
+      }
     }
     revealQuotaProvidersRoot();
-    if (!isProvEditing) {
+    if (!isProvEditing && !isProvPointerDown) {
       try {
         if (typeof window.__gcProvScheduleRender === "function") window.__gcProvScheduleRender();
         else if (typeof provRender === "function") provRender();
@@ -4503,7 +4639,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           '</div>' +
         '</div>' +
         '<div class="quota-mgr-group quota-mgr-alert-group">' + rowsHtml + '</div>' +
-        '<div class="card-meta quota-mgr-alert-hint">跌破阈值时在面板内高亮提醒，仅对当前账号生效。</div>';
+        '<div class="card-meta quota-mgr-alert-hint">跌破阈值时推送桌面通知，仅对当前账号生效。</div>';
 
       box.querySelector("#btnBuiltinAcctAlertTest")?.addEventListener("click", () => sendTestQuotaAlert(dispName));
       box.querySelectorAll("[data-acct-alert-on]").forEach((inp) => {
@@ -4592,6 +4728,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const titleEl = document.getElementById("qafFormTitle");
       const modeMetaEl = document.getElementById("qafModeMeta");
       const saveBtn = document.getElementById("btnQuotaMgrSave");
+      const delBtn = document.getElementById("btnQuotaMgrDelete");
+      const switchBtn = document.getElementById("btnQuotaMgrSwitch");
+      const scopeActiveId = editingBuiltinAlertScope === "gemini_app"
+        ? (latestQuotaData?.gemini_app_account?.id || latestQuotaData?.account?.id || "")
+        : (editingBuiltinAlertScope === "antigravity"
+          ? (latestQuotaData?.agy_account?.id || latestQuotaData?.account?.id || "")
+          : (latestQuotaData?.account?.id || ""));
       if (target) {
         editingBuiltinAcctId = target.id;
         if (emailEl) emailEl.value = target.email || "";
@@ -4603,8 +4746,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
             : (target.tier_override || "auto"));
         syncTierSegmentedUi(scopedTier);
         if (titleEl) titleEl.textContent = "账号信息";
-        if (modeMetaEl) modeMetaEl.textContent = target.is_live ? "当前实时登录" : "";
+        if (modeMetaEl) modeMetaEl.textContent = target.is_live ? "当前实时登录" : (target.id === scopeActiveId ? "当前展示" : "");
         if (saveBtn) saveBtn.textContent = "保存更改";
+        if (delBtn) {
+          delBtn.style.display = "";
+          delBtn.onclick = () => doDeleteAccount(target.id, target.display_name || target.email || target.id, { keepModalOpen: true });
+        }
+        if (switchBtn) {
+          const canSwitch = Boolean(target.id && scopeActiveId && target.id !== scopeActiveId);
+          switchBtn.style.display = canSwitch ? "" : "none";
+          switchBtn.onclick = async () => {
+            await doSwitchAccount(target.id, editingBuiltinAlertScope);
+            if (typeof window.__gcSyncAccountManagerAfterSave === "function") {
+              window.__gcSyncAccountManagerAfterSave(target.id);
+            }
+          };
+        }
         renderBuiltinAccountAlertSection(target, editingBuiltinAlertScope, { isNewMode: false });
       } else {
         editingBuiltinAcctId = "";
@@ -4615,6 +4772,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (titleEl) titleEl.textContent = "新增账号";
         if (modeMetaEl) modeMetaEl.textContent = "填写邮箱并可同步配置下方告警阈值";
         if (saveBtn) saveBtn.textContent = "添加并保存";
+        if (delBtn) delBtn.style.display = "none";
+        if (switchBtn) switchBtn.style.display = "none";
         renderBuiltinAccountAlertSection(null, editingBuiltinAlertScope, { isNewMode: true });
       }
       if (focusField === "email") {
@@ -4752,6 +4911,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const wantedId = typeof editAcctId === "string" ? editAcctId : "";
       editingBuiltinAlertScope = normalizeBuiltinScope(scope);
       dlg.dataset.scope = editingBuiltinAlertScope;
+      const mgrTitleEl = document.getElementById("quotaMgrTitle");
+      if (mgrTitleEl) {
+        mgrTitleEl.textContent = editingBuiltinAlertScope === "gemini_app"
+          ? "Gemini · 编辑账号"
+          : (editingBuiltinAlertScope === "antigravity" ? "Antigravity · 编辑账号" : "编辑账号");
+      }
       const scopeDefaultId = editingBuiltinAlertScope === "gemini_app"
         ? (latestQuotaData?.gemini_app_account?.id || "")
         : (editingBuiltinAlertScope === "antigravity" ? (latestQuotaData?.agy_account?.id || "") : "");

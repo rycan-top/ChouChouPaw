@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { appendFileToActiveCheckpoint, getSetting, setSetting } from "../db.js";
 import { processQuotaAlerts } from "../quota_alerts.js";
+import { notify } from "../../platform.js";
 import { attachQuotaHealth } from "../quota_health.js";
 import {
   COPY_CREDITS_MULTIPLIER_NOTE,
@@ -130,7 +131,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
           config: result?.quota_config?.notify || {},
           getSettingFn: getSetting,
           setSettingFn: setSetting,
-          notifyFn: null,
+          notifyFn: notify,
         });
         quotaNotifications = alertResult.notifications;
         quotaDeliveries = alertResult.deliveries;

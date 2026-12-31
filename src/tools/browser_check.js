@@ -512,7 +512,7 @@ function assertSafeInspectUrl(rawUrl) {
 export function registerBrowserCheckTools(server) {
   server.tool(
     "inspect_web_page",
-    "Open a local or preview web page in an ephemeral, isolated headless Chrome instance (never touches your real browser cookies) and inspect HTTP status, JS console errors, failed network requests, horizontal layout overflow, visible text, and optional screenshot. UI assertions are returned as structured issues: NATIVE_SELECT_DETECTED (visible native <select>), POPUP_OUT_OF_VIEWPORT, POPUP_UNBOUNDED_HEIGHT (popup >320px tall with no internal scrolling), HORIZONTAL_OVERFLOW. Use click_selector to open a dropdown/popup before asserting on it.",
+    "Inspect a URL in isolated headless Chrome: HTTP status, console/network errors, layout overflow, UI assertions (NATIVE_SELECT_DETECTED, POPUP_OUT_OF_VIEWPORT, POPUP_UNBOUNDED_HEIGHT, HORIZONTAL_OVERFLOW), visible text, optional screenshot.",
     {
       url: z.string().min(1).describe("Target http:// or https:// URL (e.g. http://127.0.0.1:3847/cooperation)"),
       viewport_width: z.number().int().min(320).max(2560).optional().default(1280).describe("Viewport width in px (e.g. 450 for narrow panel check)"),

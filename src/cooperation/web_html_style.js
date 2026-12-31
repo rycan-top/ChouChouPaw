@@ -4042,6 +4042,44 @@ export const COOPERATION_STYLE = `  :root {
     padding: 6px 0;
   }
 
+  .sidebar-mcp-layers {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    width: 100%;
+    padding: 4px 4px 2px;
+    box-sizing: border-box;
+  }
+  .sidebar-mcp-layers[hidden] { display: none; }
+  .sidebar-mcp-layers .mcp-layer-item {
+    margin: 0;
+    padding: 3px 5px;
+    gap: 4px;
+    font-size: 11px;
+    line-height: 1.25;
+    border-radius: 6px;
+  }
+  .sidebar-mcp-layers .mcp-layer-ico {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+  .app-sidebar.is-collapsed .sidebar-mcp-layers,
+  .app-sidebar.is-auto-collapsed .sidebar-mcp-layers {
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 0;
+  }
+  .app-sidebar.is-collapsed .sidebar-mcp-layers .mcp-layer-k,
+  .app-sidebar.is-collapsed .sidebar-mcp-layers .mcp-layer-v,
+  .app-sidebar.is-auto-collapsed .sidebar-mcp-layers .mcp-layer-k,
+  .app-sidebar.is-auto-collapsed .sidebar-mcp-layers .mcp-layer-v {
+    display: none;
+  }
+
   .sidebar-resizer {
     position: absolute;
     top: 0;

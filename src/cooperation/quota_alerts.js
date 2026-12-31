@@ -22,7 +22,7 @@ export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20];
 export const DEFAULT_QUOTA_ALERT_BALANCE = 10;
 export const DEFAULT_QUOTA_ALERT_ABS_TOKENS = 100_000;
 export const DEFAULT_QUOTA_ALERT_ABS_CREDITS = 100;
-export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 4 * 60 * 60 * 1000;
 export const DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT = 5;
 export const DEFAULT_PACKAGE_EXPIRY_WARN_DAYS = 7;
 export const VALID_POOL_THRESHOLD_UNITS = new Set(["pct", "abs"]);
@@ -875,8 +875,15 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
     }
 
     const unfired = crossed.filter((tier) => entry.fired[tierKeyOf(tier)] === undefined);
-    if (!unfired.length) continue;
-    const tier = unfired[unfired.length - 1]; // most severe newly crossed tier
+    const periodicDue = !unfired.length
+      && crossed.length > 0
+      && cfg.cooldown_ms > 0
+      && entry.last_notified_at !== null
+      && nowMs - entry.last_notified_at >= cfg.cooldown_ms;
+    if (!unfired.length && !periodicDue) continue;
+    const tier = unfired.length
+      ? unfired[unfired.length - 1] // most severe newly crossed tier
+      : crossed[crossed.length - 1]; // periodic reminder while still low
 
     const inCooldown = cfg.cooldown_ms > 0
       && entry.last_notified_at !== null

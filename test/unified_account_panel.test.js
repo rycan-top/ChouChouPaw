@@ -52,4 +52,47 @@ assert.equal(googleDlgMatch[0].includes('id="qafSwitch"'), false, "Google accoun
 assert.ok(cssSrc.includes(".quota-mgr-pills") && cssSrc.includes(".quota-mgr-pill"), "Capsule pill CSS rules must exist");
 assert.ok(settingsSrc.includes("quota-mgr-pill"), "Settings script must render capsule account pills");
 
-console.log("PASS: unified_account_panel.test.js (all GPT-style exclusive login/API, region tab, alerts & capsule pill checks)");
+// 5. Regression: Vendor modal Done echoes configured/unofficial-enabled providers to quota panel
+assert.ok(
+  PROVIDERS_CLIENT_SCRIPT.includes("function provEnsureProviderVisibleOnQuota(") &&
+  PROVIDERS_CLIENT_SCRIPT.includes('const vendorDoneBtn = ev.target?.closest?.("#provVendorModalDone")') &&
+  PROVIDERS_CLIENT_SCRIPT.includes("provEnsureProviderVisibleOnQuota(targetPid"),
+  "Vendor modal Done must ensure configured/matched/unofficial-enabled providers are enabled and echoed to quota panel"
+);
+assert.ok(
+  PROVIDERS_CLIENT_SCRIPT.includes("const { changed: enabledChanged } = provEnsureProviderVisibleOnQuota(cleanPid);"),
+  "Enabling unofficial channel must ensure the provider is enabled and visible on quota panel"
+);
+
+// 6. Regression: Antigravity / Gemini unify Edit Account entry & add/switch/delete capabilities
+const builtinCardStart = PROVIDERS_CLIENT_SCRIPT.indexOf("function provRenderBuiltinCardHtml(");
+const builtinCardEnd = PROVIDERS_CLIENT_SCRIPT.indexOf("const PROV_BRAND_ICON_FILES", builtinCardStart);
+const builtinCardSrc = PROVIDERS_CLIENT_SCRIPT.slice(builtinCardStart, builtinCardEnd);
+assert.ok(builtinCardSrc.includes(">编辑账号</button>") && !builtinCardSrc.includes(">管理账号</button>"), "Builtin cards (Antigravity/Gemini) must use unified '编辑账号' menu label");
+assert.ok(googleDlgMatch[0].includes('id="quotaMgrTitle"') && googleDlgMatch[0].includes('id="btnQuotaMgrDelete"') && googleDlgMatch[0].includes('id="btnQuotaMgrSwitch"'), "Google account dialog must expose unified Edit Account title + switch + delete actions");
+assert.ok(editModalSrc.includes('data-prov-edit-toggle-add="1"') && editModalSrc.includes('data-prov-edit-switch-local="1"'), "External edit modal must support adding API-Key accounts and switching local accounts");
+
+// 7. Regression: Quota page click-reliability (root delegation, pointerdown safety clear, stable mount)
+assert.ok(
+  PROVIDERS_CLIENT_SCRIPT.includes("provPointerDownTimer = setTimeout(clearProvPointerDown, 1500)") &&
+  PROVIDERS_CLIENT_SCRIPT.includes('document.addEventListener?.("dragstart", clearProvPointerDown, true)'),
+  "provPointerDown must auto-clear on dragstart/timeout so renders never stall"
+);
+assert.ok(
+  PROVIDERS_CLIENT_SCRIPT.includes("provVendorModalId || provAlertModalPid || provDetailDrawerPid"),
+  "provIsUserEditing must guard vendor/alert/detail modals against background re-renders"
+);
+assert.ok(
+  PROVIDERS_CLIENT_SCRIPT.includes('ev.target?.closest?.("#provRefreshAllBtn")') &&
+  PROVIDERS_CLIENT_SCRIPT.includes('ev.target?.closest?.("[data-prov-style]")') &&
+  PROVIDERS_CLIENT_SCRIPT.includes('ev.target?.closest?.("[data-prov-wake-pid]")') &&
+  PROVIDERS_CLIENT_SCRIPT.includes('ev.target?.closest?.("#provEditModalDone")'),
+  "Quota toolbar, card actions, and edit modal buttons must be delegated at document root"
+);
+assert.ok(
+  settingsSrc.includes('root.querySelector("#quotaExtraSectionsMount")') &&
+  settingsSrc.includes("window.__gcProvPointerDown"),
+  "renderQuotaDashboard must keep #providersRoot mounted in place across background refreshes"
+);
+
+console.log("PASS: unified_account_panel.test.js (all GPT-style exclusive login/API, region tab, alerts, Done echo, unified Edit Account & click reliability checks)");

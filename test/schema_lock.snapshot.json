@@ -1,9 +1,8 @@
 {
-  "tool_count": 17,
-  "overall_sha256": "d026f3577a43e69d092864e92174fb07cc6b2eddc58e5dea08c57b26f3041a69",
+  "tool_count": 16,
+  "overall_sha256": "c2e52dbd01c96b7b7a12ad3f651cc961ae8aa355d8b5b221bcbab65b80000dfb",
   "per_tool": {
     "batch_invoke": "d70defd39c85a567",
-    "batch_read_files": "d30559cc8015faf2",
     "diagnose_changes": "6843cb96e612ead4",
     "do_all_process": "2c954236fff06090",
     "edit_file": "33cac2ab35c858fb",
@@ -18,6 +17,6 @@
     "run_shell": "b0cb15c184e0b979",
     "search_files": "bf06249e5fa35d72",
     "wait_for_task": "b22276803b9525e8",
-    "write_file": "cb07baa93ff40eb4"
+    "write_file": "585d7796a993b6ca"
   }
 }

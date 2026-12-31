@@ -462,15 +462,31 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
     now < REAL_WALLCLOCK_EPOCH
       ? GLOBAL_GUARD_LIMITS.windowWarnChars
       : cfg.charThreshold;
-  const shouldWarnSession =
+  const rawShouldWarnSession =
     now < REAL_WALLCLOCK_EPOCH
       ? clientChars >= effectiveCharThreshold
       : seg.segment_chars >= seg.next_remind_at_chars;
-  const shouldWarnSoft = !shouldWarnSession && (
+  const rawShouldWarnSoft = !rawShouldWarnSession && (
     now < REAL_WALLCLOCK_EPOCH
       ? clientChars >= Math.round(effectiveCharThreshold * 0.7)
       : seg.segment_chars >= Math.round(seg.next_remind_at_chars * 0.7)
   );
+  // Edge-triggered cooldown for real-clock sessions so [Token-Guard] does not repeat on every single tool call.
+  let shouldWarnSession = rawShouldWarnSession;
+  let shouldWarnSoft = rawShouldWarnSoft;
+  if (!suppressRecord && now >= REAL_WALLCLOCK_EPOCH && (rawShouldWarnSession || rawShouldWarnSoft)) {
+    const warnKind = rawShouldWarnSession ? "session" : "soft";
+    const prev = lastWarnByClient.get(cKey);
+    const charsDelta = prev ? Math.max(0, clientChars - prev.chars) : Infinity;
+    const callsDelta = prev ? Math.max(0, clientCalls - prev.calls) : Infinity;
+    const upgraded = prev && prev.kind === "soft" && warnKind === "session";
+    if (prev && !upgraded && (charsDelta < BUDGET_WARN_STEP_CHARS * 2 || callsDelta < 12)) {
+      shouldWarnSession = false;
+      shouldWarnSoft = false;
+    } else {
+      lastWarnByClient.set(cKey, { kind: warnKind, chars: clientChars, calls: clientCalls, ts: now });
+    }
+  }
   return {
     totalChars,
     clientChars,
@@ -483,9 +499,28 @@ function recordAndCheckWindow(chars, { now = Date.now(), clientId = "", toolName
   };
 }
 
+const SESSION_IDLE_RESET_MS = 5 * 60 * 1000;
+const lastClientActivityAt = new Map();
+
+export function notifyNewClientSession(clientId = "", now = Date.now()) {
+  const cKey = resolveClientKey(clientId);
+  const lastAt = lastClientActivityAt.get(cKey) || 0;
+  lastClientActivityAt.set(cKey, now);
+  if (lastAt > 0 && now - lastAt < SESSION_IDLE_RESET_MS) return false;
+  lastWarnByClient.delete(cKey);
+  // Drop stale rolling entries for this client so a brand-new conversation starts fresh.
+  for (let i = recentOutputs.length - 1; i >= 0; i -= 1) {
+    if ((recentOutputs[i].clientId || "default") === cKey) {
+      recentOutputs.splice(i, 1);
+    }
+  }
+  return true;
+}
+
 export function resetResponseGuardState(now = Date.now(), { keepLedger = false } = {}) {
   recentOutputs.length = 0;
   lastWarnByClient.clear();
+  lastClientActivityAt.clear();
   if (!keepLedger) {
     clearClientLedger();
   }
@@ -771,9 +806,9 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
   });
   let tokenGuardNote = "";
   if (!suppressRecord && shouldWarnSession) {
-    tokenGuardNote = `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls, tool outputs only); call write_handoff() to hand off to a fresh session or ask user to delegate multi-file edits via start_desktop_task.`;
+    tokenGuardNote = `\n[Token-Guard] Recent 30m tool output ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); consider handing off to a fresh session or batching remaining edits.`;
   } else if (!suppressRecord && shouldWarnSoft && out.length > 2000) {
-    tokenGuardNote = `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); batch reads/edits or consider delegating >3-file edits to Antigravity Desktop.`;
+    tokenGuardNote = `\n[Token-Guard] 30m context weight ~${Math.round(clientChars / 1000)}k chars (${clientCalls} calls); prefer targeted reads and batched edits.`;
   }
   if (!suppressRecord && EXPLORATION_TOOLS.has(toolName) && !tokenGuardNote) {
     const govKey = resolveGovernanceClientKey(clientId);
@@ -784,14 +819,24 @@ export function guardPlainText(rawText, toolName, { now = Date.now(), suppressRe
   if (tokenGuardNote) {
     if (out.length + tokenGuardNote.length <= budget.maxChars) {
       out += tokenGuardNote;
-    } else if (wasTruncated && budget.maxChars > tokenGuardNote.length + 300) {
-      // Keep final response strictly within budget.maxChars while still surfacing the Token-Guard warning
-      const trimTarget = budget.maxChars - tokenGuardNote.length;
-      out = `${out.slice(0, trimTarget)}${tokenGuardNote}`;
     } else {
-      // Non-truncated response near cap: trim gently only if it would exceed cap
-      const keepLen = Math.max(200, budget.maxChars - tokenGuardNote.length - 16);
-      out = `${out.slice(0, keepLen)}\n...[trimmed]${tokenGuardNote}`;
+      // Preserve trailing structured metadata (next_start_line / full_output_path / [MCP-Guard] / [distilled log])
+      // when trimming body to fit budget.maxChars so continuation handles are never severed.
+      const footerRe = /\n(?:\.\.\. \[(?:truncated|已截断)|\[(?:MCP-Guard|distilled log:|已截断))[\s\S]{0,600}$/;
+      const footerMatch = out.match(footerRe);
+      const footer = footerMatch ? footerMatch[0] : "";
+      const bodyPart = footer ? out.slice(0, out.length - footer.length) : out;
+      const reserve = footer.length + tokenGuardNote.length + 18;
+      if (budget.maxChars > reserve + 120) {
+        const keepLen = budget.maxChars - reserve;
+        out = `${bodyPart.slice(0, keepLen)}\n...[trimmed]${footer}${tokenGuardNote}`;
+      } else if (wasTruncated && budget.maxChars > tokenGuardNote.length + 300) {
+        const trimTarget = budget.maxChars - tokenGuardNote.length;
+        out = `${out.slice(0, trimTarget)}${tokenGuardNote}`;
+      } else {
+        const keepLen = Math.max(200, budget.maxChars - tokenGuardNote.length - 16);
+        out = `${out.slice(0, keepLen)}\n...[trimmed]${tokenGuardNote}`;
+      }
     }
   }
   return out;

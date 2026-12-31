@@ -100,6 +100,7 @@ function buildShellExec(command) {
     PATH: augPath,
     MAC_MCP_AUGMENTED_PATH: augPath,
     TERM: "dumb",
+    NODE_NO_WARNINGS: process.env.NODE_NO_WARNINGS ?? "1",
     MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
   };
   // On macOS, `/bin/zsh -lc` sources `/etc/zprofile` (`path_helper`), which

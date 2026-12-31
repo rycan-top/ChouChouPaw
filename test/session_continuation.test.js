@@ -246,7 +246,7 @@ try {
     assert.ok(html.includes('id="btnSessionContinueSwitch"'), "light hint must include 续接并切换");
     assert.ok(html.includes('id="btnSessionContinueStay"'), "light hint must include 继续本会话");
     assert.ok(html.includes('id="btnSessionRollbackOld"'), "auto notice must include 回到旧会话 rollback button");
-    assert.ok(html.includes('id="mcpSegmentStatsLine"'), "MCP page must include passive one-line segment stats");
+    assert.equal(html.includes('id="mcpSegmentStatsLine"'), false, "MCP hero summary must not render segment stats line");
     assert.ok(html.includes('id="queueHeavyTaskHint"'), "queue composer must include non-blocking heavy-task hint");
 
     // Ensure rendered inline client JS parses cleanly

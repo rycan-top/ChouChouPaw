@@ -46,6 +46,51 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+/**
+ * Extract the 3-segment shell version (`X.Y.Z`) from any version string (e.g. `1.7.2.3` -> `1.7.2`).
+ * @param {string} v
+ * @returns {string}
+ */
+export function parseShellVersion3(v) {
+  const raw = String(v || "").trim().replace(/^v/i, "").split("-")[0];
+  if (!raw) return "";
+  const parts = raw.split(".").map((n) => {
+    const x = Number.parseInt(n, 10);
+    return Number.isFinite(x) ? x : 0;
+  });
+  return `${parts[0] ?? 0}.${parts[1] ?? 0}.${parts[2] ?? 0}`;
+}
+
+/**
+ * Compare ONLY the 3-segment shell version (`X.Y.Z`), ignoring any 4th-segment hot-update counter.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number} -1, 0 or 1
+ */
+export function compareShellVersion3(a, b) {
+  return compareSemver(parseShellVersion3(a), parseShellVersion3(b));
+}
+
+/**
+ * Compute the next 4-segment hot-update version (`X.Y.Z.N`) layered on top of a 3-segment shell version.
+ * - If `previousHotVersion` shares the same 3-segment shell prefix, increments its 4th segment (`1.7.2.1` -> `1.7.2.2`).
+ * - Otherwise resets the 4th segment to `.1` for the new shell version (`1.7.2` -> `1.7.2.1`).
+ * @param {string} baseShellVersion
+ * @param {string} [previousHotVersion]
+ * @returns {string}
+ */
+export function computeNextHotVersion(baseShellVersion, previousHotVersion = "") {
+  const shell3 = parseShellVersion3(baseShellVersion) || "0.0.0";
+  const prevRaw = String(previousHotVersion || "").trim().replace(/^v/i, "").split("-")[0];
+  if (prevRaw && compareShellVersion3(prevRaw, shell3) === 0) {
+    const segs = prevRaw.split(".");
+    const prevCounter = segs.length >= 4 ? Number.parseInt(segs[3], 10) : 0;
+    const nextCounter = Number.isFinite(prevCounter) && prevCounter >= 0 ? prevCounter + 1 : 1;
+    return `${shell3}.${nextCounter}`;
+  }
+  return `${shell3}.1`;
+}
+
 function unescapeXml(s) {
   return String(s || "")
     .replace(/&lt;/g, "<")
@@ -231,26 +276,32 @@ export function getCachedUpdateStatus({ hotMetaPath, bundleInfoPlistPath } = {})
 
   const latestShellVer = String(app?.latest_version || "").replace(/^v/i, "").trim();
   const effectiveVer = runtime.effective_version || runtime.shell_version;
-  const shellBehind = Boolean(latestShellVer) && compareSemver(latestShellVer, runtime.shell_version) > 0;
-  const effectiveBehind = Boolean(latestShellVer) && compareSemver(latestShellVer, effectiveVer) > 0;
-  const shellFromApp = Boolean(app?.has_update || shellBehind) && effectiveBehind;
+  // Shell updates are strictly determined by comparing the 3-segment version (X.Y.Z)
+  // against the installed native shell version; hot updates (X.Y.Z.N) never suppress shell upgrades.
+  const shellBehind = Boolean(latestShellVer) && compareShellVersion3(latestShellVer, runtime.shell_version) > 0;
+  const shellFromApp = shellBehind;
   const minShell = String(hot?.min_shell_version || "").replace(/^v/i, "").trim();
-  const needsShellUpgrade = Boolean(hot?.needs_shell_upgrade) && Boolean(minShell) && compareSemver(minShell, runtime.shell_version) > 0;
+  const hotLatestVer = String(hot?.latest_version || "").replace(/^v/i, "").trim();
+  const hotShellAhead = Boolean(hotLatestVer) && compareShellVersion3(hotLatestVer, runtime.shell_version) > 0;
+  const needsShellUpgrade =
+    (Boolean(hot?.needs_shell_upgrade) && Boolean(minShell) && compareShellVersion3(minShell, runtime.shell_version) > 0) ||
+    hotShellAhead;
   const hasShell = shellFromApp || needsShellUpgrade;
-  const hotAlreadyAtLatest = Boolean(!hasShell && (runtime.hot_active || runtime.hot_version) && shellBehind && !effectiveBehind);
+  const hotAlreadyAtLatest = false;
 
   const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
   const hotBuild = String(hot?.latest_build || "").trim();
-  const hotLatestVer = String(hot?.latest_version || "").replace(/^v/i, "").trim();
   const hotSha = String(hot?.sha256 || "").trim().toLowerCase();
   const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && Boolean(hotSha) && runtime.hot_sha256 === hotSha;
+  const hotSameShell = !hotLatestVer || compareShellVersion3(hotLatestVer, runtime.shell_version) === 0;
   const hotVersionNotDowngrade = !hotLatestVer || compareSemver(hotLatestVer, effectiveVer) >= 0;
+  const hotVersionNewer = Boolean(hotLatestVer) && compareSemver(hotLatestVer, effectiveVer) > 0;
   const buildNewer = Boolean(hotBuild) && (
     effectiveBuild ? hotBuild > effectiveBuild : hotBuild !== runtime.hot_build
   );
-  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer && hotVersionNotDowngrade;
+  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && hotSameShell && !sameShaAlreadyApplied && (hotVersionNewer || buildNewer) && hotVersionNotDowngrade;
 
-  const targetShellVer = latestShellVer || hotLatestVer || minShell;
+  const targetShellVer = latestShellVer ? parseShellVersion3(latestShellVer) : (hotShellAhead ? parseShellVersion3(hotLatestVer) : minShell);
   const kind = hasShell ? "shell" : (hasHot ? "hot" : "none");
   return {
     ok: true,
@@ -448,16 +499,11 @@ export async function checkForUpdates({
   if (explicitCurrentVersion && compareSemver(explicitCurrentVersion, effectiveVersion) > 0) {
     effectiveVersion = explicitCurrentVersion;
   }
-  // Distinguish two channels cleanly:
-  // - shell_behind: native .app binary version < remote release version
-  // - effective_behind: active effective version (max(shell, active hot bundle)) < remote release version
-  // Only prompt (has_update=true) when the target release is genuinely newer than the active effective version.
-  // When hot bundle already delivers the target version (and min_shell_version is satisfied), suppress banner & dots
-  // so users never get stuck with a misleading "发现新版本" prompt after a hot update completes.
-  const shellBehind = compareSemver(latest.version, shellVersion) > 0;
-  const effectiveBehind = compareSemver(latest.version, effectiveVersion) > 0;
-  const hotAlreadyAtLatest = Boolean((hotActive || hotVersion) && shellBehind && !effectiveBehind);
-  const hasUpdate = effectiveBehind;
+  // Shell updates compare ONLY the 3-segment version (X.Y.Z) against the native shell version.
+  // Hot updates use a 4th-segment counter (X.Y.Z.N) on top of the current shell and never suppress shell reminders.
+  const shellBehind = compareShellVersion3(latest.version, shellVersion) > 0;
+  const hotAlreadyAtLatest = false;
+  const hasUpdate = shellBehind;
   const cleanedNotes = cleanReleaseNotes(latest.notes);
   // Release assets are macOS .dmg installers; on Windows/Linux the update
   // route is `git pull` + restart, so never hand out a .dmg download URL.
@@ -561,11 +607,12 @@ export function getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath } = {
   let hotSha256 = "";
   let effectiveBuild = (hotActive && hotBuild && (!bundledBuild || hotBuild >= bundledBuild)) ? hotBuild : bundledBuild;
 
-  // Decoupled from semver: hot bundles track build timestamps & sha256 directly.
+  // Hot bundles belong to their 3-segment shell version (X.Y.Z.N); ignore stale bundles from older shells.
   const diskMeta = readDiskHotMeta(hotMetaPath);
   if (diskMeta) {
     const diskStaleVsBundled = Boolean(bundledBuild) && diskMeta.build < bundledBuild;
-    if (!diskStaleVsBundled && (!effectiveBuild || diskMeta.build >= effectiveBuild)) {
+    const diskStaleVsShell = Boolean(diskMeta.version) && compareShellVersion3(diskMeta.version, shellVersion) < 0;
+    if (!diskStaleVsBundled && !diskStaleVsShell && (!effectiveBuild || diskMeta.build >= effectiveBuild)) {
       if (diskMeta.version) {
         currentVersion = diskMeta.version;
         hotVersion = diskMeta.version;
@@ -575,10 +622,10 @@ export function getHotUpdateRuntimeInfo({ hotMetaPath, bundleInfoPlistPath } = {
       effectiveBuild = diskMeta.build;
     }
   }
-  if (!hotVersion && hotActive && currentVersion) {
+  if (!hotVersion && hotActive && currentVersion && compareShellVersion3(currentVersion, shellVersion) >= 0) {
     hotVersion = currentVersion;
   }
-  const effectiveVersion = (hotVersion && compareSemver(hotVersion, shellVersion) > 0)
+  const effectiveVersion = (hotVersion && compareShellVersion3(hotVersion, shellVersion) === 0 && compareSemver(hotVersion, shellVersion) > 0)
     ? hotVersion
     : shellVersion;
 
@@ -655,16 +702,19 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath, bundle
       };
     }
 
-    const needsShellUpgrade = compareSemver(minShell, runtime.shell_version) > 0;
-    // Decoupled from version numbers for same-version hotfixes, but never downgrade below current effective version.
-    // Still refuses older/equal builds vs bundled/active build to prevent reload loops.
+    const hotShellAhead = Boolean(latestVersion) && compareShellVersion3(latestVersion, runtime.shell_version) > 0;
+    const needsShellUpgrade = compareShellVersion3(minShell, runtime.shell_version) > 0 || hotShellAhead;
+    // Hot updates apply only to the matching 3-segment shell version (e.g. 1.7.2 -> 1.7.2.1 -> 1.7.2.2).
+    // If the hot manifest targets a newer 3-segment shell version, treat it as a shell upgrade instead.
     const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
     const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && runtime.hot_sha256 === sha256;
+    const hotSameShell = !latestVersion || compareShellVersion3(latestVersion, runtime.shell_version) === 0;
     const versionNotDowngrade = !latestVersion || compareSemver(latestVersion, runtime.effective_version) >= 0;
+    const versionNewer = Boolean(latestVersion) && compareSemver(latestVersion, runtime.effective_version) > 0;
     const buildNewer = Boolean(latestBuild) && (
       effectiveBuild ? latestBuild > effectiveBuild : latestBuild !== runtime.hot_build
     );
-    const hasHotUpdate = !needsShellUpgrade && !sameShaAlreadyApplied && buildNewer && versionNotDowngrade;
+    const hasHotUpdate = !needsShellUpgrade && hotSameShell && !sameShaAlreadyApplied && (versionNewer || buildNewer) && versionNotDowngrade;
 
     const hotResult = {
       ok: true,

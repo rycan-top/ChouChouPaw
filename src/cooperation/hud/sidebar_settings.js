@@ -1128,6 +1128,11 @@
   }
 
   function renderBottomStatusLine() {
+    const layers = document.getElementById("mcpInlineLayers");
+    if (layers) {
+      const hasErr = !sseAlive || tunnelSummary.state === "error";
+      layers.hidden = !layout.showStatusLine && !hasErr;
+    }
     const line = document.getElementById("sidebarStatusLine");
     const dot = document.getElementById("sidebarStatusDot");
     const txt = document.getElementById("sidebarStatusText");

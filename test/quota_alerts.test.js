@@ -326,7 +326,7 @@ test("external provider percentage alerts: Muse multi-account independent thresh
   }, opts(2_000_000));
   const r3 = await processProviderQuotaAlerts(provider, acct1, {
     windows: [{ label: "周限额", usedPercent: 85 }],
-  }, opts(5_000_000));
+  }, opts(16_000_000));
   assert.equal(r3.notifications.length, 1);
   assert.equal(pushed.length, 2);
 });
@@ -620,3 +620,29 @@ test("credits dual_pool alerts (Trae / WorkBuddy): switch between pct and abs �
   });
   assert.equal(reFired.notifications.length, 1, "re-armed abs threshold must fire again after recovery");
 });
+
+test("quota alerts: default cooldown is 4h and repeats every 4h while still low", () => {
+  const cfg = normalizeQuotaAlertConfig({});
+  assert.equal(cfg.cooldown_ms, 4 * 60 * 60 * 1000);
+
+  const HOUR = 60 * 60 * 1000;
+  let state = null;
+  const step = (pct, nowMs) => {
+    const res = evaluateQuotaAlerts({
+      readings: [reading(pct)],
+      config: { thresholds_pct: [20] },
+      state,
+      nowMs,
+    });
+    state = res.state;
+    return res.notifications;
+  };
+
+  assert.equal(step(15, 0).length, 1); // initial alert
+  assert.equal(step(14, 2 * HOUR).length, 0); // inside 4h cooldown -> suppressed
+  assert.equal(step(14, 3.9 * HOUR).length, 0); // still inside 4h
+  assert.equal(step(14, 4 * HOUR).length, 1); // 4h elapsed while still low -> remind again
+  assert.equal(step(13, 6 * HOUR).length, 0); // inside next 4h cooldown
+  assert.equal(step(12, 8 * HOUR).length, 1); // next 4h elapsed -> remind again
+});
+

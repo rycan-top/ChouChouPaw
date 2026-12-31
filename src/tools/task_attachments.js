@@ -38,12 +38,12 @@ const MIME_TO_EXT = {
 };
 
 export const TASK_IMAGE_ITEM_SCHEMA = z.union([
-  z.string().min(1).describe("Local absolute or ~/ image file path"),
+  z.string().min(1).describe("Local image path"),
   z.object({
-    path: z.string().min(1).optional().describe("Local image file path"),
-    base64: z.string().min(1).optional().describe("Base64-encoded image bytes or data:image/...;base64,... URL"),
-    mime_type: z.string().optional().describe("Optional MIME type, e.g. image/png, image/jpeg, image/webp"),
-    filename: z.string().optional().describe("Optional display filename, e.g. screenshot-1.png"),
+    path: z.string().min(1).optional().describe("Image file path"),
+    base64: z.string().min(1).optional().describe("Base64 bytes or data URL"),
+    mime_type: z.string().optional().describe("MIME type"),
+    filename: z.string().optional().describe("Filename"),
   }),
 ]);
 
@@ -51,16 +51,12 @@ export const TASK_IMAGES_SCHEMA = z
   .array(TASK_IMAGE_ITEM_SCHEMA)
   .max(DEFAULT_MAX_IMAGES)
   .optional()
-  .describe(
-    "Optional original images/screenshots (up to 6) to attach faithfully: each item may be a local file path or { base64, mime_type?, filename? }. Desktop CDP injects them natively into the composer; CLIs use native image flags when supported and otherwise receive staged absolute paths.",
-  );
+  .describe("Up to 6 original images (local paths or {base64,mime_type?,filename?}).");
 
 export const USER_VERBATIM_SCHEMA = z
   .string()
   .optional()
-  .describe(
-    "Verbatim original user message/quote. Prefer passing ONLY `user_verbatim` (+ optional `images`) with `prompt` omitted for zero-summary direct forwarding — NO `[用户原话]` header and NO host paraphrase are added. Fixed safety constraints (workspace, uncommitted edits, no commit/push/tag/release/version bump, no MCP App restart) are injected automatically by the server for start_desktop_task / start_antigravity_task.",
-  );
+  .describe("Verbatim user message; omit `prompt` for direct forwarding (server injects safety constraints).");
 
 function sanitizeFilename(name, fallbackExt = ".png", idx = 1) {
   const base = path.basename(String(name || "").trim()).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");

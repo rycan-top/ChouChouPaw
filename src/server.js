@@ -70,7 +70,7 @@ import {
   summarizePendingApprovalResult,
 } from "./exploration_governance.js";
 import { registerPrompts } from "./prompts.js";
-import { guardToolResult, spillOversizedOutput } from "./response_guard.js";
+import { guardToolResult, resolveEffectiveToolBudget, spillOversizedOutput } from "./response_guard.js";
 import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
 
 /**
@@ -128,12 +128,11 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
     },
     {
       instructions: [
-        `${serverName} efficiency rules:`,
-        "1. General questions: answer directly WITHOUT calling MCP; only call MCP for local files, code, queue, or quota.",
-        "2. Orient then targeted read: start with project_bootstrap / file_outline, then read exact start_line/end_line ranges (never loop broad search -> full read).",
-        "3. Batch calls: bundle 2+ independent reads/searches via batch_invoke (or do_all_process parallel=true), or chain edit->diagnose->verify in do_all_process; use wait_for_task instead of status polling.",
-        "4. Cross-group & heavy work: reach internal tools via find_tools + invoke_tool; for >3-5 file refactors, ask user before delegating to local Antigravity (start_desktop_task).",
-        "5. Failure & session discipline: read error hints/line numbers before retrying (max 2 retries); after 6-8 top-level calls, report progress or write_handoff for a fresh session.",
+        `${serverName} rules:`,
+        "1. Only call MCP for local files/code/shell/queue/quota; answer general Qs directly.",
+        "2. Orient via project_bootstrap/file_outline, then targeted start_line/end_line reads.",
+        "3. Bundle independent reads via batch_invoke; chain edit->diagnose->verify in do_all_process; wait via wait_for_task.",
+        "4. Reach other groups via find_tools+invoke_tool; max 2 retries on errors.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -267,8 +266,8 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           const fanout = checkFanoutBudget(govClientKey);
           if (fanout.exhausted && !toolArgs?.force_reread) {
             const origText = rawResult.content[0].text || "";
-            if (origText.length > 600 && !origText.startsWith("[已读过") && !origText.startsWith("[已搜过") && !origText.startsWith("[在途合并")) {
-              const degraded = degradeForFanoutExhausted(origText, name, { maxChars: 600, spillFn: spillOversizedOutput });
+            if (origText.length > 2000 && !origText.startsWith("[已读过") && !origText.startsWith("[已搜过") && !origText.startsWith("[在途合并")) {
+              const degraded = degradeForFanoutExhausted(origText, name, { maxChars: 2000, spillFn: spillOversizedOutput });
               rawResult = { ...rawResult, content: [{ ...rawResult.content[0], text: degraded }, ...rawResult.content.slice(1)] };
               fanoutDegraded = true;
               setCallGovernanceMeta(govClientKey, {
@@ -298,9 +297,19 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           }
         }
 
+        // Inherit target tool's tighter output budget when delegating via invoke_tool
+        let effectiveStepBudget = extra?.__stepBudgetChars ?? null;
+        if (name === "invoke_tool" && typeof toolArgs?.tool === "string" && toolArgs.tool.trim()) {
+          const targetBudget = resolveEffectiveToolBudget(toolArgs.tool.trim(), null, { clientId: govClientKey });
+          const targetCap = targetBudget.jsonMaxChars || targetBudget.maxChars;
+          if (Number.isFinite(targetCap) && targetCap >= 200) {
+            effectiveStepBudget = effectiveStepBudget ? Math.min(effectiveStepBudget, targetCap) : targetCap;
+          }
+        }
+
         let result = guardToolResult(name, rawResult, {
           suppressRecord: Boolean(extra?.__suppressBudgetRecord) || isHandoffSummarySave,
-          stepBudgetChars: extra?.__stepBudgetChars ?? null,
+          stepBudgetChars: effectiveStepBudget,
         });
 
         // Reconcile file-read ledger if outer response_guard or fanout degradation truncated visible lines

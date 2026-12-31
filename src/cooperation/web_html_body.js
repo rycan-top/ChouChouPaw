@@ -129,10 +129,11 @@ export function renderCooperationBody() {
         <span id="gearUpdateDot" class="update-blue-dot gear-dot" style="display:none;" aria-hidden="true"></span>
       </button>
 
-      <button id="sidebarStatusLine" class="sidebar-status-line" type="button" title="本机服务运行中 · 点击查看 MCP 网络连接，右键复制本机地址">
-        <span id="sidebarStatusDot" class="sidebar-status-dot ok" aria-hidden="true"></span>
-        <span id="sidebarStatusText" class="sidebar-status-text">本机服务运行中</span>
-      </button>
+      <div id="mcpInlineLayers" class="mcp-inline-layers sidebar-mcp-layers" aria-label="本地 MCP 与公网隧道状态">
+        <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span class="mcp-layer-k">本地</span></span>
+        <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span class="mcp-layer-k">远程</span></span>
+        <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span class="mcp-layer-k">扩展</span></span>
+      </div>
     </div>
 
     <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" title="拖动调整宽度，双击恢复默认 200px"></div>
@@ -539,11 +540,6 @@ flowchart LR
           <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
         </div>
       </div>
-      <div id="mcpInlineLayers" class="mcp-inline-layers" aria-label="本地 MCP 与公网隧道状态">
-        <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span>本地 MCP 服务 · 检测中</span></span>
-        <span class="mcp-layer-item is-off"><span class="mcp-layer-dot"></span><span>公网通道 · 检测中</span></span>
-      </div>
-      <div id="mcpSegmentStatsLine" class="mcp-segment-stats-line" aria-live="polite">本片段累计回传 0 字 · 已节省 0 字 · 强读比例 0%</div>
     </div>
 
     <!-- 1. 协同与扩展（分组容器） -->
@@ -1260,7 +1256,7 @@ flowchart LR
             <div class="settings-row" id="settingsExplorationGuardRow">
               <div class="settings-row-info">
                 <div class="settings-row-label">探索治理 <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">重复读拦截与探索预算，关则恢复旧行为。</div>
+                <div class="settings-row-desc">重复读拦截、会话级探索预算（保底防微切片）与边沿提醒，关则恢复旧行为。</div>
               </div>
               <div class="settings-row-actions">
                 <label class="hig-switch" aria-label="探索治理">
@@ -1272,7 +1268,7 @@ flowchart LR
             <div class="settings-row" id="settingsBudgetTierRow">
               <div class="settings-row-info">
                 <div class="settings-row-label">省额度档位 <span class="settings-eff-tag">立即生效</span></div>
-                <div class="settings-row-desc">单次回传上限，沿用现有省额度 / 均衡 / 完整三档。</div>
+                <div class="settings-row-desc">单次回传与探索底线档位（省额度 2.5k–6k / 均衡 3k–10k / 完整），新会话自动隔离重置。</div>
               </div>
               <div class="settings-row-actions">
                 <div class="style-seg" role="group" aria-label="省额度档位">
@@ -1494,7 +1490,10 @@ flowchart LR
             <span id="appVersionBadge" class="tag-quiet"${(() => {
               const rt = getHotUpdateRuntimeInfo();
               const shellVer = rt.shell_version || getCurrentAppVersion();
-              return ` title="当前版本 v${shellVer}">当前 v${shellVer}`;
+              const effVer = rt.effective_version || shellVer;
+              const hasHotVer = Boolean(effVer && shellVer && effVer !== shellVer);
+              const titleText = hasHotVer ? `当前版本 v${effVer}（壳 v${shellVer}）` : `当前版本 v${shellVer}`;
+              return ` title="${titleText}">当前 v${effVer}`;
             })()}</span>
           </div>
           <div class="settings-group">
@@ -1701,8 +1700,8 @@ flowchart LR
 <dialog id="quotaAccountDialog" class="quota-mgr-dialog">
   <div class="quota-mgr-head">
     <div>
-      <h3 class="quota-mgr-title">多账号管理</h3>
-      <div class="card-meta" style="margin-top:2px;">仅切换查看快照，登录切换请在客户端内操作</div>
+      <h3 id="quotaMgrTitle" class="quota-mgr-title">编辑账号</h3>
+      <div class="card-meta" style="margin-top:2px;">支持添加、切换、删除账号档案；实际客户端登录切换请在原应用内操作</div>
     </div>
     <div class="quota-mgr-head-acts">
       <button type="button" class="btn xs ghost quota-mgr-done-btn" onclick="document.getElementById('quotaAccountDialog').close()">完成</button>
@@ -1739,8 +1738,12 @@ flowchart LR
       </div>
     </div>
     <div id="quotaAccountAlertSection" class="quota-mgr-sec"></div>
-    <div class="quota-mgr-form-foot" style="justify-content:flex-end;">
-      <button type="submit" id="btnQuotaMgrSave" class="btn sm primary">保存更改</button>
+    <div class="quota-mgr-form-foot" style="justify-content:space-between;align-items:center;gap:8px;">
+      <button type="button" id="btnQuotaMgrDelete" class="btn sm danger" style="display:none;">删除账号</button>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+        <button type="button" id="btnQuotaMgrSwitch" class="btn sm ghost" style="display:none;">切换为当前</button>
+        <button type="submit" id="btnQuotaMgrSave" class="btn sm primary">保存更改</button>
+      </div>
     </div>
   </form>
 </dialog>

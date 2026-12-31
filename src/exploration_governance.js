@@ -94,7 +94,7 @@ export const MUTATING_TOOLS = new Set([
 ]);
 
 const STAGE_THRESHOLDS_SAVER = [30_000, 60_000, 120_000];
-const STAGE_CAPS_SAVER = [6_000, 3_000, 1_500, 800];
+const STAGE_CAPS_SAVER = [6_000, 4_000, 3_000, 2_500];
 const FANOUT_POOLS_SAVER = [40_000, 24_000, 12_000, 6_000];
 const EDIT_REFILL_CHARS = 15_000;
 const TEST_REFILL_CHARS = 10_000;
@@ -407,7 +407,7 @@ export function getGovernanceConfig(tierOverride = null) {
     enabled,
     tier,
     thresholds: STAGE_THRESHOLDS_SAVER.map((t) => t * mult),
-    stageCaps: tier === "balanced" ? [10_000, 5_000, 2_500, 1_200] : [...STAGE_CAPS_SAVER],
+    stageCaps: tier === "balanced" ? [10_000, 6_000, 4_000, 3_000] : [...STAGE_CAPS_SAVER],
     fanoutPools: FANOUT_POOLS_SAVER.map((p) => p * mult),
     editRefill: EDIT_REFILL_CHARS * mult,
     testRefill: TEST_REFILL_CHARS * mult,

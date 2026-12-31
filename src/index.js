@@ -17,6 +17,7 @@ import { handleMobileRemoteRequest } from "./cooperation/mobile_routes.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportAuditEvent, appendTransportTrace } from "./audit.js";
+import { notifyNewClientSession } from "./response_guard.js";
 import { restoreSavedTunnelIfNeeded, startTunnelHealthWatchdog } from "./tunnel.js";
 import { getEmbeddedTailscaleManager } from "./component_manager.js";
 
@@ -426,6 +427,11 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       let initClientName = mcpInitClientCache.get(cacheKey) || "";
       if (body && typeof body === "object" && !Array.isArray(body)) {
         rpcMethod = typeof body.method === "string" ? body.method : null;
+        if (rpcMethod === "initialize") {
+          try {
+            notifyNewClientSession(oauthRecord?.clientId || cacheKey);
+          } catch {}
+        }
         if (rpcMethod === "initialize" && typeof body.params?.clientInfo?.name === "string") {
           initClientName = body.params.clientInfo.name.trim();
           if (initClientName) {

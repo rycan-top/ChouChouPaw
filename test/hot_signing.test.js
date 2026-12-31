@@ -123,7 +123,7 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
   }
 });
 
-test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplicate 1.5.6 update confusion)", async () => {
+test("checkForUpdates strictly compares 3-segment shell version (hot update never suppresses shell upgrade)", async () => {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/xml" });
     res.end(`<?xml version="1.0" encoding="utf-8"?>
@@ -148,29 +148,29 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     CHOUCHOUPAW_HOT_META_PATH: process.env.CHOUCHOUPAW_HOT_META_PATH,
   };
   try {
-    // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6:
-    // Effective version (1.5.6) already equals remote release (1.5.6), so has_update MUST be false
-    // (no misleading top banner or gear blue dot after hot update completed), while shell_behind=true
-    // and hot_already_at_latest=true preserve full channel transparency.
-    process.env.CHOUCHOUPAW_APP_VERSION = "1.5.6";
+    // Shell is 1.5.5 while remote release is 1.5.6: 3-segment comparison MUST report a shell update
+    // even if a hot bundle was previously active, so shell upgrades are never silently swallowed.
+    process.env.CHOUCHOUPAW_APP_VERSION = "1.5.5.2";
     process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.5";
     process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
     process.env.CHOUCHOUPAW_HOT_BUILD = "20261220120000-abc";
     process.env.CHOUCHOUPAW_HOT_META_PATH = "";
 
-    const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
-    assert.equal(res.has_update, false);
+    const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.5.2" });
+    assert.equal(res.has_update, true);
     assert.equal(res.shell_behind, true);
-    assert.equal(res.hot_already_at_latest, true);
-    assert.equal(res.status, "up_to_date_via_hot");
-    assert.equal(res.effective_version, "1.5.6");
-    assert.ok(res.message.includes("热更新"));
+    assert.equal(res.status, "update_available");
+    assert.equal(res.shell_version, "1.5.5");
+    assert.equal(res.effective_version, "1.5.5.2");
+    assert.ok(res.message.includes("发现新版本 v1.5.6"));
 
-    // Both shell and running are 1.5.6 -> clean up_to_date
+    // Shell is 1.5.6 with hot bundle 1.5.6.1 -> 3-segment shell matches 1.5.6, so no shell update needed
+    process.env.CHOUCHOUPAW_APP_VERSION = "1.5.6.1";
     process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.6";
-    process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
-    const upToDate = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
+    process.env.CHOUCHOUPAW_HOT_ACTIVE = "1";
+    const upToDate = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6.1" });
     assert.equal(upToDate.has_update, false);
+    assert.equal(upToDate.shell_behind, false);
     assert.equal(upToDate.status, "up_to_date");
     assert.ok(upToDate.message.includes("当前已是最新版本"));
   } finally {
@@ -188,7 +188,7 @@ test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
-      version: "1.5.7",
+      version: "1.5.6.1",
       build: "20261221120000-abcdef12",
       min_shell_version: "1.5.1",
       bundle_url: "https://example.com/hot-bundle.tar.gz",
@@ -208,7 +208,7 @@ test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot
     CHOUCHOUPAW_BUNDLED_BUILD: process.env.CHOUCHOUPAW_BUNDLED_BUILD,
   };
   try {
-    // Simulate older shell (1.5.6) whose env hasn't restarted yet, but disk already has 1.5.7 applied
+    // Simulate shell 1.5.6 whose env hasn't restarted yet, but disk already has 1.5.6.1 applied
     process.env.CHOUCHOUPAW_APP_VERSION = "1.5.6";
     process.env.CHOUCHOUPAW_SHELL_VERSION = "1.5.6";
     process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
@@ -216,7 +216,7 @@ test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot
     process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261219100000-old11111";
 
     fs.writeFileSync(metaPath, JSON.stringify({
-      version: "1.5.7",
+      version: "1.5.6.1",
       build: "20261221120000-abcdef12",
       sha256: "b".repeat(64),
     }));

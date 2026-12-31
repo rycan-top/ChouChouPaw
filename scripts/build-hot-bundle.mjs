@@ -15,6 +15,7 @@ import {
   isCommitStyleLine,
   validateReleaseNotesForVersion,
 } from "../src/cooperation/release_notes.js";
+import { computeNextHotVersion, parseShellVersion3 } from "../src/cooperation/updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -29,8 +30,12 @@ function gitOut(args, fallback = "") {
 }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-const version = String(process.env.HOT_VERSION || pkg.version || "1.5.1").replace(/^v/, "");
-const minShellVersion = String(process.env.HOT_MIN_SHELL_VERSION || "1.5.1").replace(/^v/, "");
+const baseShellVersion = parseShellVersion3(pkg.version || "1.5.1") || "1.5.1";
+const previousHotVersion = String(process.env.HOT_PREVIOUS_VERSION || "").trim().replace(/^v/, "");
+const version = process.env.HOT_VERSION
+  ? String(process.env.HOT_VERSION).trim().replace(/^v/, "")
+  : computeNextHotVersion(baseShellVersion, previousHotVersion);
+const minShellVersion = String(process.env.HOT_MIN_SHELL_VERSION || baseShellVersion).trim().replace(/^v/, "");
 const repoSlug = String(process.env.COOPERATION_GITHUB_REPO || "rycan-top/ChouChouPaw").trim();
 const hotTag = String(process.env.HOT_RELEASE_TAG || "hot-latest").trim();
 
@@ -59,10 +64,10 @@ function resolveHotReleaseNotes() {
     return "";
   }
   const md = fs.readFileSync(notesFile, "utf8");
-  const check = validateReleaseNotesForVersion(md, version);
+  const check = validateReleaseNotesForVersion(md, baseShellVersion);
   if (!check.ok) {
     if (requireNotes) {
-      console.error(`[build-hot-bundle] RELEASE_NOTES.md 校验未通过（v${version}）：`);
+      console.error(`[build-hot-bundle] RELEASE_NOTES.md 校验未通过（v${baseShellVersion}）：`);
       for (const err of check.errors) console.error(`  - ${err}`);
       process.exit(1);
     }

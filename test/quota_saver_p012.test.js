@@ -229,10 +229,10 @@ try {
       const schema = info.inputSchema ? zodToJsonSchema(info.inputSchema, { target: "jsonSchema7" }) : {};
       totalSchemaChars += JSON.stringify({ name, description: info.description || "", inputSchema: schema }).length;
     }
-    assert.equal(enabledCount, 17, "frozen facade must keep all 17 core tools");
-    assert.ok(totalSchemaChars <= 10_000, `slimmed 17-tool schema must be <= 10k chars, got ${totalSchemaChars}`);
+    assert.equal(enabledCount, 16, "frozen facade must keep all 16 core tools");
+    assert.ok(totalSchemaChars <= 10_000, `slimmed 16-tool schema must be <= 10k chars, got ${totalSchemaChars}`);
     assert.ok(
-      String(server.server?._instructions || "").includes("General questions: answer directly WITHOUT calling MCP"),
+      String(server.server?._instructions || "").includes("answer general Qs directly"),
       "instructions must enforce general-question no-MCP rule",
     );
 

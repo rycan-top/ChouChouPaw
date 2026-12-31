@@ -21,8 +21,8 @@ const LOCK_PATH = path.join(__dirname, "schema_lock.snapshot.json");
 
 const current = await computeFrozenSchemaFingerprint();
 
-// 1. Frozen remote OAuth facade must stay at exactly 17 core tools (no switch_tool_profile drift)
-assert.equal(current.tool_count, 17, `Frozen OAuth facade must expose exactly 17 tools, got ${current.tool_count}`);
+// 1. Frozen remote OAuth facade must stay at exactly 16 core tools (no switch_tool_profile drift)
+assert.equal(current.tool_count, 16, `Frozen OAuth facade must expose exactly 16 tools, got ${current.tool_count}`);
 assert.ok(current.per_tool.do_all_process, "do_all_process must be in frozen facade");
 assert.ok(current.per_tool.batch_invoke, "batch_invoke must be in frozen facade");
 assert.ok(current.per_tool.wait_for_task, "wait_for_task must be in frozen facade");

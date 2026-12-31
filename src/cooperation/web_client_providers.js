@@ -55,6 +55,57 @@ export const CLIENT_SCRIPT_PART = `
     if (items.length) return items.some((x) => x.providerId === cleanPid);
     return PROV_UNOFFICIAL_IDS.has(cleanPid);
   }
+  function provEnsureProviderVisibleOnQuota(pid, opts = {}) {
+    const cleanPid = String(pid || "").trim();
+    if (!cleanPid || !provCfg || !Array.isArray(provCfg.providers)) return { provider: null, changed: false };
+    let target = provCfg.providers.find((x) => x && x.id === cleanPid) || null;
+    let changed = false;
+    if (!target) {
+      const ex = (Array.isArray(provCfg.extraPresets) ? provCfg.extraPresets : []).find((e) => e && e.id === cleanPid)
+        || (Array.isArray(provCfg.presets) ? provCfg.presets : []).find((e) => e && e.id === cleanPid)
+        || null;
+      const resolved = provResolveProviderForPanel(cleanPid);
+      const matched = opts.matchedExisting || null;
+      const initAcctId = matched?.accountId || (cleanPid + "-main");
+      const initLabel = matched?.identityLabel || "主账号";
+      const initPlan = matched?.plan || (cleanPid === "muse" ? "免费版" : "");
+      target = {
+        ...(ex || {
+          id: cleanPid,
+          name: resolved?.name || cleanPid,
+          adapter: resolved?.adapter || "local_auto",
+          baseUrl: resolved?.baseUrl || "",
+          ...(resolved?.brand ? { brand: resolved.brand } : {}),
+          ...(resolved?.region ? { region: resolved.region } : {}),
+        }),
+        enabled: true,
+        order: provCfg.providers.length + 1,
+        activeAccountId: initAcctId,
+        accounts: [{
+          id: initAcctId,
+          label: initLabel,
+          plan: initPlan,
+          authRef: "keychain:quota:" + initAcctId,
+          ...(matched?.candidateId ? { fingerprint: matched.candidateId } : {}),
+          ...(matched?.slotRef ? { slotRef: matched.slotRef } : {}),
+        }],
+      };
+      provCfg.providers.push(target);
+      changed = true;
+    } else if (target.enabled !== true) {
+      target.enabled = true;
+      changed = true;
+    }
+    const bDef = provFindBrandDef(target.brand || target.id);
+    if (bDef && provBrandActiveTab[bDef.brand] !== target.id) {
+      provBrandActiveTab[bDef.brand] = target.id;
+      provSaveBrandTabs();
+    }
+    provExpandedOverrides.set(target.id, true);
+    provSaveExpandedOverrides();
+    return { provider: target, changed };
+  }
+
   window.__gcToggleUnofficialChannel = async (pid, on, el, accountId = "") => {
     const cleanPid = String(pid || "").trim().toLowerCase();
     const pObj = provExternalProviders().find(x => x.id === cleanPid);
@@ -66,7 +117,10 @@ export const CLIENT_SCRIPT_PART = `
       });
       if (res?.channelSwitches) provChannelSwitches = res.channelSwitches;
       const affectedPids = [cleanPid, ...provSharedSwitchSiblings(cleanPid)];
-      if (!on) {
+      if (on) {
+        const { changed: enabledChanged } = provEnsureProviderVisibleOnQuota(cleanPid);
+        if (enabledChanged) await provSave();
+      } else {
         let snapTouched = false;
         for (const tPid of affectedPids) {
           const tObj = provExternalProviders().find((x) => x.id === tPid);
@@ -378,6 +432,8 @@ export const CLIENT_SCRIPT_PART = `
   let provEditModalReturn = null; // { type: "quota" | "vendor" | "drawer" | "step1", vendorId?, vendorRegion? }
   let provEditModalRegionChoice = null;
   let provEditModalSubmitting = false;
+  let provEditModalAddingAcct = false;
+  let provEditModalSwitchingLocal = false;
   let provEditAlertDraftPoolKey = "";
   let provEditAlertDraftPct = {};
 
@@ -445,6 +501,8 @@ export const CLIENT_SCRIPT_PART = `
     provEditModalAuthMode = nextAuth;
     provEditModalSubmitting = false;
     provEditModalRegionChoice = null;
+    provEditModalAddingAcct = Boolean(opts.focusNewAcct);
+    provEditModalSwitchingLocal = false;
     provAddModalScanError = "";
     provAddModalSelectedCands = new Set();
     if (opts.returnTo !== undefined) {
@@ -470,14 +528,28 @@ export const CLIENT_SCRIPT_PART = `
     }
   }
 
-  function provCloseAccountPanel({ returnToSource = false } = {}) {
+  function provCloseAccountPanel({ returnToSource = false, fromDone = false } = {}) {
     if (!provEditModalPid) return;
+    const closingPid = provEditModalPid;
     const ret = provEditModalReturn;
     provEditModalPid = "";
     provEditModalMode = "edit";
     provEditModalSubmitting = false;
     provEditModalRegionChoice = null;
+    provEditModalAddingAcct = false;
+    provEditModalSwitchingLocal = false;
     provEditModalReturn = null;
+    if (fromDone && closingPid && provCfg) {
+      const p = provCfg.providers?.find((x) => x.id === closingPid);
+      const acct = p?.accounts?.find((a) => a.id === p.activeAccountId) || p?.accounts?.[0] || null;
+      const hasUnoffOn = Boolean(acct && provIsUnofficialToggleable(closingPid, acct) && provIsAccountChannelEnabled(closingPid, acct.id));
+      if (p && p.enabled === false && (provHasRealAccountData(p) || hasUnoffOn)) {
+        const { changed } = provEnsureProviderVisibleOnQuota(closingPid);
+        if (changed) {
+          provSave().then(() => provFetchOne(closingPid, true)).catch(() => {});
+        }
+      }
+    }
     if (returnToSource && ret) {
       if (ret.type === "vendor" && ret.vendorId) {
         provVendorModalId = ret.vendorId;
@@ -723,6 +795,7 @@ export const CLIENT_SCRIPT_PART = `
   let provWorkBuddyLastError = "";
 
   let provPointerDown = false;
+  let provPointerDownTimer = null;
   let provRenderQueued = false;
   let provRenderDeferredForPointer = false;
   function provScheduleRender() {
@@ -743,8 +816,9 @@ export const CLIENT_SCRIPT_PART = `
     });
   }
   window.__gcProvScheduleRender = provScheduleRender;
-  document.addEventListener?.("pointerdown", () => { provPointerDown = true; }, true);
+  window.__gcProvPointerDown = () => provPointerDown;
   const clearProvPointerDown = () => {
+    if (provPointerDownTimer) { clearTimeout(provPointerDownTimer); provPointerDownTimer = null; }
     if (!provPointerDown) return;
     provPointerDown = false;
     if (provRenderDeferredForPointer) {
@@ -752,8 +826,18 @@ export const CLIENT_SCRIPT_PART = `
       setTimeout(() => { if (!provPointerDown && !provIsUserEditing()) provRender(); }, 40);
     }
   };
+  document.addEventListener?.("pointerdown", () => {
+    provPointerDown = true;
+    if (provPointerDownTimer) clearTimeout(provPointerDownTimer);
+    // Safety auto-clear so dragstart/contextmenu/WKWebView quirks can never leave provPointerDown stuck true
+    provPointerDownTimer = setTimeout(clearProvPointerDown, 1500);
+  }, true);
   document.addEventListener?.("pointerup", clearProvPointerDown, true);
   document.addEventListener?.("pointercancel", clearProvPointerDown, true);
+  document.addEventListener?.("dragstart", clearProvPointerDown, true);
+  document.addEventListener?.("dragend", clearProvPointerDown, true);
+  document.addEventListener?.("contextmenu", clearProvPointerDown, true);
+  document.addEventListener?.("visibilitychange", clearProvPointerDown);
   window.addEventListener?.("blur", clearProvPointerDown);
 
   function provRenderVendorModalOnly() {
@@ -811,7 +895,9 @@ export const CLIENT_SCRIPT_PART = `
           '</div>' +
           '<div class="prov-drawer-head-actions">' +
             '<button type="button" class="btn xs ghost" data-prov-detail-refresh="' + esc(pid) + '">↻ 刷新额度</button>' +
-            (!isBuiltin ? '<button type="button" class="btn xs ghost" data-prov-open-edit="' + esc(pid) + '">编辑账号</button>' : '') +
+            (isBuiltin
+              ? '<button type="button" class="btn xs ghost" data-builtin-manage-acct="1" data-builtin-alert-scope="' + (pid === "builtin_gemini_app" ? "gemini_app" : "antigravity") + '">编辑账号</button>'
+              : '<button type="button" class="btn xs ghost" data-prov-open-edit="' + esc(pid) + '">编辑账号</button>') +
             '<button type="button" class="btn xs ghost" id="provDetailDrawerClose" aria-label="关闭">✕</button>' +
           '</div>' +
         '</div>' +
@@ -1342,7 +1428,70 @@ export const CLIENT_SCRIPT_PART = `
       if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota" });
       return;
     }
-    const vendorCloseBtn = ev.target?.closest?.("#provVendorModalClose, #provVendorModalDone");
+    const vendorDoneBtn = ev.target?.closest?.("#provVendorModalDone");
+    if (vendorDoneBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const closingVendorId = provVendorModalId;
+      const closingRegion = provVendorRegion;
+      const closingLineKey = provVendorSelectedLineKey;
+      const enabledPids = [];
+      if (closingVendorId && provCfg) {
+        const vendor = PROV_VENDOR_CATALOG.find((v) => v.id === closingVendorId) || null;
+        if (vendor && Array.isArray(vendor.lines)) {
+          const allLines = vendor.lines;
+          const regions = [...new Set(allLines.map((l) => l.region).filter(Boolean))];
+          const isDualRegion = regions.length > 1 || allLines.length > 1;
+          const activeRegion = regions.length > 1
+            ? (regions.includes(closingRegion) ? closingRegion : regions[0])
+            : (regions[0] || "");
+          const regionLines = regions.length > 1 ? allLines.filter((l) => l.region === activeRegion) : allLines;
+          const pickedLine = isDualRegion && closingLineKey
+            ? (regionLines.find((l) => (l.productKey || l.pid) === closingLineKey) || allLines.find((l) => (l.productKey || l.pid) === closingLineKey) || regionLines[0])
+            : null;
+          const activeLines = pickedLine ? [pickedLine] : regionLines;
+          for (const l of activeLines) {
+            if (!l || l.unavailable) continue;
+            if (l.isBuiltin) {
+              if (!provIsBuiltinVisible(l.pid)) provSetBuiltinVisible(l.pid, true);
+              continue;
+            }
+            const m = provModalMatchDiscovery({ id: l.pid });
+            const pObj = provCfg.providers?.find((x) => x.id === l.pid) || null;
+            const activeAcct = pObj?.accounts?.find((a) => a.id === pObj.activeAccountId) || pObj?.accounts?.[0] || null;
+            const aid = activeAcct?.id || (l.pid + "-main");
+            const unoffOn = provIsUnofficialToggleable(l.pid, activeAcct) && provIsAccountChannelEnabled(l.pid, aid);
+            const hasReal = Boolean(pObj && provHasRealAccountData(pObj));
+            const matchedEx = Array.isArray(m.existing) && m.existing.length ? m.existing[0] : null;
+            if (matchedEx || hasReal || unoffOn) {
+              const targetPid = (pObj || !matchedEx?.providerId) ? l.pid : matchedEx.providerId;
+              const { provider: ensuredP, changed } = provEnsureProviderVisibleOnQuota(targetPid, { matchedExisting: matchedEx });
+              if (changed && ensuredP) enabledPids.push(ensuredP.id);
+              else if (ensuredP && ensuredP.enabled) {
+                const bDef = provFindBrandDef(ensuredP.brand || ensuredP.id);
+                if (bDef) { provBrandActiveTab[bDef.brand] = ensuredP.id; provSaveBrandTabs(); }
+              }
+            }
+          }
+        }
+      }
+      provVendorModalId = "";
+      provVendorRegion = "";
+      provVendorSelectedLineKey = "";
+      provVendorTestState = null;
+      provVendorAddingSecondLocal = false;
+      if (enabledPids.length) {
+        await provSave();
+        toast("✓ 已回显到额度面板");
+        for (const ep of enabledPids) {
+          provFetchOne(ep, true).catch(() => {});
+        }
+      } else {
+        provRender();
+      }
+      return;
+    }
+    const vendorCloseBtn = ev.target?.closest?.("#provVendorModalClose");
     if (vendorCloseBtn) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1687,6 +1836,339 @@ export const CLIENT_SCRIPT_PART = `
       provExpandedOverrides.set(pid, true);
       provSaveExpandedOverrides();
       provRender();
+      return;
+    }
+    // Root-level delegation for quota toolbar, card controls, and edit-modal controls so buttons
+    // never lose their handlers across background re-renders or portal updates.
+    const emptyAddBtn = ev.target?.closest?.("#provEmptyAdd");
+    if (emptyAddBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provDrawerClosing = false;
+      window.__gcOpenManageModelsDrawer?.();
+      return;
+    }
+    const refreshAllBtn = ev.target?.closest?.("#provRefreshAllBtn");
+    if (refreshAllBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (provManualRefreshing) return;
+      if (typeof window.__gcSyncGeminiAppQuotaNow === "function") {
+        window.__gcSyncGeminiAppQuotaNow({ silentOnly: false, quiet: true }).catch(() => {});
+      }
+      if (typeof loadQuotaDashboard === "function") loadQuotaDashboard(true);
+      provFetchAll({ showFeedback: true, force: true, reason: "manual" });
+      return;
+    }
+    const maskBtn = ev.target?.closest?.("#provMaskBtn");
+    if (maskBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provMaskAccounts = !provMaskAccounts;
+      try { localStorage.setItem("gc_prov_mask_acct", provMaskAccounts ? "1" : "0"); } catch {}
+      provSyncMaskClass();
+      provRender();
+      return;
+    }
+    const viewBtn = ev.target?.closest?.("[data-prov-view]");
+    if (viewBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provViewMode = viewBtn.dataset.provView;
+      try { localStorage.setItem("gc_prov_view_mode", provViewMode); } catch {}
+      provRender();
+      return;
+    }
+    const pctBtn = ev.target?.closest?.("[data-prov-pct]");
+    if (pctBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provPctMode = pctBtn.dataset.provPct;
+      try { localStorage.setItem("gc_prov_pct_mode", provPctMode); } catch {}
+      provRender();
+      return;
+    }
+    const trendBtn = ev.target?.closest?.("[data-prov-trend]");
+    if (trendBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provTrendRange = trendBtn.dataset.provTrend;
+      try { localStorage.setItem("gc_prov_trend_range", provTrendRange); } catch {}
+      provRender();
+      return;
+    }
+    const styleBtn = ev.target?.closest?.("[data-prov-style]");
+    if (styleBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provCardStyle = styleBtn.dataset.provStyle;
+      provExpandedOverrides.clear();
+      try { localStorage.setItem("gc_prov_card_style", provCardStyle); } catch {}
+      provRender();
+      return;
+    }
+    const brandTabBtn = ev.target?.closest?.("[data-prov-brand-tab]");
+    if (brandTabBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const brand = brandTabBtn.dataset.provBrandTab;
+      const targetPid = brandTabBtn.dataset.provBrandPid;
+      if (!brand || !targetPid) return;
+      provBrandActiveTab[brand] = targetPid;
+      provSaveBrandTabs();
+      provRender();
+      const pObj = provCfg?.providers?.find((x) => x.id === targetPid);
+      const acct = pObj?.accounts?.find((a) => a.id === pObj.activeAccountId) || pObj?.accounts?.[0];
+      if (pObj && acct && !provSnapCache[provCacheKey(pObj, acct)]) {
+        await provFetchOne(targetPid, false);
+      }
+      return;
+    }
+    const tblToggleRow = ev.target?.closest?.("[data-prov-tbl-toggle]");
+    if (tblToggleRow && !ev.target?.closest?.("button, a, input, select, .prov-drag-grip")) {
+      const pid = tblToggleRow.dataset.provTblToggle;
+      if (pid) {
+        if (provTableExpandedIds.has(pid)) provTableExpandedIds.delete(pid);
+        else provTableExpandedIds.add(pid);
+        provRender();
+      }
+      return;
+    }
+    const wakeBtn = ev.target?.closest?.("[data-prov-wake-pid]");
+    if (wakeBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (wakeBtn.disabled) return;
+      provOpenMenuPid = "";
+      provTriggerProviderWakeup(wakeBtn.dataset.provWakePid, wakeBtn.dataset.provWakeAid, wakeBtn.dataset.provWakeName, wakeBtn);
+      return;
+    }
+    const syncMuseBtn = ev.target?.closest?.("[data-prov-sync-muse-app]");
+    if (syncMuseBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provOpenMenuPid = "";
+      if (syncMuseBtn.disabled) return;
+      const prevTxt = syncMuseBtn.textContent;
+      syncMuseBtn.disabled = true;
+      syncMuseBtn.textContent = "同步中…";
+      try {
+        await provSyncMuseApp({ silentOnly: false, showFeedback: true });
+      } finally {
+        syncMuseBtn.disabled = false;
+        syncMuseBtn.textContent = prevTxt;
+      }
+      return;
+    }
+    const syncWbBtn = ev.target?.closest?.("[data-prov-sync-wb-app]");
+    if (syncWbBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provOpenMenuPid = "";
+      if (syncWbBtn.disabled) return;
+      const targetPid = syncWbBtn.dataset.provSyncWbApp && syncWbBtn.dataset.provSyncWbApp !== "1" ? syncWbBtn.dataset.provSyncWbApp : "";
+      const prevTxt = syncWbBtn.textContent;
+      syncWbBtn.disabled = true;
+      syncWbBtn.textContent = "同步中…";
+      try {
+        await provSyncWorkBuddyApp({ providerId: targetPid, silentOnly: false, showFeedback: true });
+      } finally {
+        syncWbBtn.disabled = false;
+        syncWbBtn.textContent = prevTxt;
+      }
+      return;
+    }
+    const enableUnoffBtn = ev.target?.closest?.("[data-prov-enable-unofficial]");
+    if (enableUnoffBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pid = enableUnoffBtn.dataset.provEnableUnofficial;
+      const aid = enableUnoffBtn.dataset.provEnableAccount || "";
+      if (!pid || enableUnoffBtn.disabled) return;
+      const prevTxt = enableUnoffBtn.textContent;
+      enableUnoffBtn.disabled = true;
+      enableUnoffBtn.textContent = "开启中…";
+      try {
+        const pObj = provExternalProviders().find(x => x.id === pid);
+        const effAid = aid || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || (pid ? pid + "-main" : "");
+        const res = await api("/api/cooperation/quota/channel-switches", {
+          method: "POST",
+          body: JSON.stringify({ providerId: pid, accountId: effAid, enabled: true }),
+        });
+        if (res?.channelSwitches) provChannelSwitches = res.channelSwitches;
+        const { changed } = provEnsureProviderVisibleOnQuota(pid);
+        if (changed) await provSave();
+        toast("✓ 已开启 " + (pObj?.name || pid) + " 非官方通道（2 倍频率刷新）");
+        await provFetchOne(pid, true);
+      } catch (err) {
+        enableUnoffBtn.disabled = false;
+        enableUnoffBtn.textContent = prevTxt;
+        toast("开启非官方通道失败：" + (err?.message || err));
+      }
+      return;
+    }
+    const openAppBtn = ev.target?.closest?.("[data-prov-open-app]");
+    if (openAppBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const appId = openAppBtn.dataset.provOpenApp;
+      if (!appId || openAppBtn.disabled) return;
+      openAppBtn.disabled = true;
+      try {
+        const r = await api("/api/cooperation/providers/open-app", {
+          method: "POST",
+          body: JSON.stringify({ appId }),
+        });
+        toast("✓ 已打开 " + (r?.appName || appId) + "，完成登录后点击「刷新检测」");
+      } catch (err) {
+        toast(String(err?.message || err || "打开应用失败"));
+      } finally {
+        openAppBtn.disabled = false;
+      }
+      return;
+    }
+    const builtinSwitchBtn = ev.target?.closest?.("[data-builtin-switch-acct]");
+    if (builtinSwitchBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provOpenAcctPopPid = "";
+      provRender();
+      const targetId = builtinSwitchBtn.dataset.builtinSwitchAcct;
+      const scope = builtinSwitchBtn.dataset.builtinSwitchScope || "";
+      if (targetId && typeof window.__gcSwitchQuotaAccount === "function") {
+        window.__gcSwitchQuotaAccount(targetId, scope);
+      }
+      return;
+    }
+    const builtinDelBtn = ev.target?.closest?.("[data-builtin-del-acct]");
+    if (builtinDelBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provOpenMenuPid = "";
+      provRender();
+      const targetId = builtinDelBtn.dataset.builtinDelAcct;
+      const targetName = builtinDelBtn.dataset.builtinDelName || targetId;
+      if (targetId && typeof window.__gcDeleteQuotaAccount === "function") {
+        window.__gcDeleteQuotaAccount(targetId, targetName, { skipConfirm: true });
+      }
+      return;
+    }
+    const mgrBuiltinEditBtn = ev.target?.closest?.("[data-prov-mgr-builtin-edit]");
+    if (mgrBuiltinEditBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const scope = mgrBuiltinEditBtn.dataset.builtinAlertScope || "antigravity";
+      if (typeof window.__gcOpenQuotaAccountManager === "function") {
+        window.__gcOpenQuotaAccountManager("", scope);
+      }
+      return;
+    }
+    const switchAcctBtn = ev.target?.closest?.("[data-prov-acct][data-prov-acct-pid]");
+    if (switchAcctBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provOpenAcctPopPid = "";
+      const pid = switchAcctBtn.dataset.provAcctPid;
+      const p = provCfg?.providers?.find(x => x.id === pid);
+      if (!p) return;
+      p.activeAccountId = switchAcctBtn.dataset.provAcct;
+      await provSave();
+      await provFetchOne(pid);
+      return;
+    }
+    const addAcctBtn = ev.target?.closest?.("[data-prov-add-acct]");
+    if (addAcctBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pid = addAcctBtn.dataset.provAddAcct;
+      if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota", focusNewAcct: true });
+      return;
+    }
+    const toggleKeyVisBtn = ev.target?.closest?.("[data-prov-toggle-key-vis]");
+    if (toggleKeyVisBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const wrap = toggleKeyVisBtn.closest(".prov-key-input-wrap");
+      const inp = wrap?.querySelector("input[data-prov-key-input]");
+      if (!inp) return;
+      const showing = inp.type === "text";
+      inp.type = showing ? "password" : "text";
+      toggleKeyVisBtn.innerHTML = showing ? PROV_ICO_EYE_SVG : PROV_ICO_EYE_OFF_SVG;
+      toggleKeyVisBtn.classList.toggle("is-showing", !showing);
+      inp.focus();
+      return;
+    }
+    const editCloseBtn = ev.target?.closest?.("#provEditModalClose");
+    if (editCloseBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provCloseAccountPanel({ returnToSource: false });
+      return;
+    }
+    const editDoneBtn = ev.target?.closest?.("#provEditModalDone");
+    if (editDoneBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provCloseAccountPanel({ returnToSource: Boolean(provEditModalReturn?.type === "vendor"), fromDone: true });
+      return;
+    }
+    const editBackBtn = ev.target?.closest?.("#provEditModalCancel, #provEditModalBack");
+    if (editBackBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provCloseAccountPanel({ returnToSource: true });
+      return;
+    }
+    if (ev.target?.id === "provEditModalMask") {
+      ev.stopPropagation();
+      provCloseAccountPanel({ returnToSource: false });
+      return;
+    }
+    const editAcctPillBtn = ev.target?.closest?.("[data-prov-edit-acct]");
+    if (editAcctPillBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const p = provCfg?.providers?.find(x => x.id === provEditModalPid);
+      if (!p) return;
+      const nextId = editAcctPillBtn.dataset.provEditAcct;
+      if (!nextId) return;
+      provEditModalAddingAcct = false;
+      if (nextId !== p.activeAccountId) {
+        p.activeAccountId = nextId;
+        await provSave();
+        await provFetchOne(p.id);
+      } else {
+        provRender();
+      }
+      return;
+    }
+    const editToggleAddBtn = ev.target?.closest?.("[data-prov-edit-toggle-add]");
+    if (editToggleAddBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provEditModalAddingAcct = !provEditModalAddingAcct;
+      provRender();
+      if (provEditModalAddingAcct) {
+        requestAnimationFrame(() => document.querySelector('[data-prov-key-input="__edit__"]')?.focus());
+      }
+      return;
+    }
+    const editSwitchLocalBtn = ev.target?.closest?.("[data-prov-edit-switch-local]");
+    if (editSwitchLocalBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provEditModalSwitchingLocal = !provEditModalSwitchingLocal;
+      provRender();
+      return;
+    }
+    const editUnoffRefLink = ev.target?.closest?.("#provEditUnofficialRefreshLink");
+    if (editUnoffRefLink) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      provEditModalPid = "";
+      provVendorModalId = "";
+      window.__gcOpenManageModelsDrawer?.({ scrollToSettings: true, expandRefresh: true });
+      return;
     }
   }, true);
 
@@ -2146,7 +2628,7 @@ export const CLIENT_SCRIPT_PART = `
         '<div class="prov-menu-wrap">' +
           '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(item.id) + '" title="更多操作">⋯</button>' +
           '<div class="prov-menu-pop' + (provOpenMenuPid === item.id ? ' is-open' : '') + '">' +
-            '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">管理账号</button>' +
+            '<button type="button" class="prov-menu-item" ' + (activeBuiltinAcct ? ('data-builtin-edit-acct="' + esc(activeBuiltinAcct.id) + '"') : 'data-builtin-manage-acct="1"') + ' data-builtin-alert-scope="' + builtinAlertScope + '">编辑账号</button>' +
             '<button type="button" class="prov-menu-item" data-builtin-hide="' + esc(item.id) + '">从面板隐藏</button>' +
           '</div>' +
         '</div>' +
@@ -2845,6 +3327,20 @@ export const CLIENT_SCRIPT_PART = `
     if (!key || !r) return;
     if (Array.isArray(r.low_alerts)) {
       provActiveAlertsByKey[key] = r.low_alerts;
+    }
+    if (Array.isArray(r.quota_notifications) && r.quota_notifications.length && window.webkit?.messageHandlers?.notifyLowQuota) {
+      const deliveries = Array.isArray(r.quota_notification_deliveries) ? r.quota_notification_deliveries : [];
+      r.quota_notifications.forEach((note, idx) => {
+        if (!deliveries[idx]?.ok) {
+          try {
+            window.webkit.messageHandlers.notifyLowQuota.postMessage({
+              title: note.title || "额度偏低",
+              body: note.body || "",
+              id: note.id || "",
+            });
+          } catch {}
+        }
+      });
     }
   }
 
@@ -3714,7 +4210,7 @@ export const CLIENT_SCRIPT_PART = `
   }
 
   function provIsUserEditing() {
-    if (provDrawerOpen || provAddModalOpen || provEditModalPid || provOpenMenuPid || provOpenAcctPopPid || provAddAcctOpenSet.size > 0 || provKeyEditOpenSet.size > 0) return true;
+    if (provDrawerOpen || provAddModalOpen || provEditModalPid || provVendorModalId || provAlertModalPid || provDetailDrawerPid || provOpenMenuPid || provOpenAcctPopPid || provAddAcctOpenSet.size > 0 || provKeyEditOpenSet.size > 0) return true;
     const root = provRoot();
     if (!root) return false;
     const el = document.activeElement;
@@ -5739,16 +6235,19 @@ export const CLIENT_SCRIPT_PART = `
 
     let bodyHtml = "";
 
-    // Compact account switcher ONLY when >1 account exists (no rename / add-account clutter)
-    if (accounts.length > 1) {
+    // Unified account switcher + add-account trigger (API Key providers support multi-account switch/add/delete)
+    if (accounts.length > 1 || isKeyAccount) {
       const acctPillsHtml = accounts.map((a) => {
-        const isAct = a.id === acct.id;
+        const isAct = a.id === acct.id && !provEditModalAddingAcct;
         const lbl = provAcctDisplayName(p, a);
         const pln = String(a.plan || "").trim();
         const disp = (!pln || pln.toLowerCase() === lbl.toLowerCase()) ? provMaskHtml(lbl) : (provMaskHtml(lbl) + " · " + esc(pln));
         return '<button type="button" class="prov-acct-pill' + (isAct ? ' is-active' : '') + '" data-prov-edit-acct="' + esc(a.id) + '">' + disp + '</button>';
       }).join("");
-      bodyHtml += '<div class="prov-edit-accts">' + acctPillsHtml + '</div>';
+      const addAcctPillHtml = isKeyAccount
+        ? '<button type="button" class="prov-acct-pill' + (provEditModalAddingAcct ? ' is-active' : '') + '" data-prov-edit-toggle-add="1" title="添加新账号档案">＋ 添加账号</button>'
+        : '';
+      bodyHtml += '<div class="prov-edit-accts">' + acctPillsHtml + addAcctPillHtml + '</div>';
     }
 
     // Block 1: Exclusive Credential Block (either Login Status OR API Key, never both)
@@ -5804,7 +6303,23 @@ export const CLIENT_SCRIPT_PART = `
               '</div>' +
             '</div>'
           ).join("");
-          scanInner = '<div class="prov-scan-list">' + newRows + exRows + '</div>';
+          const editSwitchGuideHtml = (matchedDisc.existing.length > 0 && !selectableCands.length)
+            ? (provEditModalSwitchingLocal
+              ? '<div class="prov-switch-warn-box">' +
+                  '<div style="font-size:12px;font-weight:600;">检测到本机仍登录着原账号，请先在原工具中切换登录</div>' +
+                  '<div class="card-meta" style="font-size:11px;margin-top:2px;">切换后旧账号将暂停同步（保留最后数据与时间），切回原账号可自动恢复。</div>' +
+                  '<div class="prov-scan-actions" style="margin-top:6px;">' +
+                    (scanGuide?.appId
+                      ? '<button type="button" class="btn xs primary" data-prov-open-app="' + esc(scanGuide.appId) + '">打开 ' + esc(scanGuide.appLabel || p.name) + ' 切换</button>'
+                      : (scanGuide?.cliCmd ? '<code class="prov-scan-cmd">' + esc(scanGuide.cliCmd) + '</code>' : '')) +
+                    '<button type="button" class="btn xs ghost" id="provAddModalRefreshScan">↻ 重新检测</button>' +
+                  '</div>' +
+                '</div>'
+              : '<div style="margin-top:6px;display:flex;justify-content:flex-end;">' +
+                  '<button type="button" class="btn xs ghost" data-prov-edit-switch-local="1">切换 / 添加其他本机账号</button>' +
+                '</div>')
+            : '';
+          scanInner = '<div class="prov-scan-list">' + newRows + exRows + '</div>' + editSwitchGuideHtml;
         } else {
           scanInner =
             '<div class="prov-scan-empty">' +
@@ -5823,24 +6338,27 @@ export const CLIENT_SCRIPT_PART = `
       }
     } else {
       const isBailianOptionalKey = pid === "bailian-api";
-      const keyPlaceholder = isBailianOptionalKey
-        ? (acctHasKey ? "留空不变，粘贴新按量 API Key 替换" : "可选填：仅用于调用模型，查额度不需要")
-        : (acctHasKey ? ("留空不变，粘贴新 " + keyLbl + " 替换") : ("粘贴 " + p.name + " " + keyLbl));
+      const isAddingNewKeyAcct = Boolean(provEditModalAddingAcct);
+      const keyPlaceholder = isAddingNewKeyAcct
+        ? ("粘贴新账号的 " + p.name + " " + keyLbl + "（名称自动生成）")
+        : (isBailianOptionalKey
+          ? (acctHasKey ? "留空不变，粘贴新按量 API Key 替换" : "可选填：仅用于调用模型，查额度不需要")
+          : (acctHasKey ? ("留空不变，粘贴新 " + keyLbl + " 替换") : ("粘贴 " + p.name + " " + keyLbl)));
       bodyHtml += '<div class="prov-edit-sec" id="provEditCredSec">' +
         '<div class="prov-edit-sec-head">' +
-          '<strong>' + (isBailianOptionalKey ? '按量 API Key（可选）' : esc(keyLbl)) + '</strong>' +
+          '<strong>' + (isAddingNewKeyAcct ? ('添加新账号 · ' + esc(keyLbl)) : (isBailianOptionalKey ? '按量 API Key（可选）' : esc(keyLbl))) + '</strong>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">' +
             (cap.apiKeyUrl
               ? '<button type="button" class="prov-getkey-link" data-prov-open-url="' + esc(cap.apiKeyUrl) + '">获取密钥 ↗</button>'
               : '') +
-            '<span class="prov-auth-pill' + (acctHasKey ? ' is-ok' : '') + '">' + (acctHasKey ? '已保存（不回显明文）' : '未配置') + '</span>' +
+            '<span class="prov-auth-pill' + (!isAddingNewKeyAcct && acctHasKey ? ' is-ok' : '') + '">' + (isAddingNewKeyAcct ? '新账号' : (acctHasKey ? '已保存（不回显明文）' : '未配置')) + '</span>' +
           '</div>' +
         '</div>' +
         '<div class="prov-edit-key-row">' +
           provKeyInputHtml("__edit__", keyPlaceholder) +
         '</div>' +
         '<div class="prov-edit-key-foot is-end">' +
-          '<button type="button" class="btn xs primary" id="provEditKeySaveBtn">' + (isTokenProvider ? "保存 Token" : "保存 Key") + '</button>' +
+          '<button type="button" class="btn xs primary" id="provEditKeySaveBtn">' + (isAddingNewKeyAcct ? (isTokenProvider ? "添加并保存 Token" : "添加并保存 Key") : (isTokenProvider ? "保存 Token" : "保存 Key")) + '</button>' +
         '</div>' +
         (provEditModalRegionChoice && provEditModalRegionChoice.brand === (p.brand || dualBrandDef?.brand)
           ? '<div class="prov-region-choice-box">' +
@@ -5870,9 +6388,9 @@ export const CLIENT_SCRIPT_PART = `
     const editWakeLabel = editWakeRunning ? "正在发送唤醒…" : "立即唤醒（启动 5h 计时）";
     if (editHas5hCap || editIsMuseApp || editIsWorkBuddy) {
       bodyHtml += '<div class="prov-add-sec" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
-        (editHas5hCap ? '<button type="button" class="btn xs ghost" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(p.name) + '">' + esc(editWakeLabel) + '</button>' : '') +
-        (editIsMuseApp ? '<button type="button" class="btn xs ghost" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
-        (editIsWorkBuddy ? '<button type="button" class="btn xs ghost" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
+        (editHas5hCap ? '<button type="button" class="btn xs ghost" id="provEditWakeupNowBtn" data-prov-wake-pid="' + esc(pid) + '" data-prov-wake-aid="' + esc(acct?.id || "") + '" data-prov-wake-name="' + esc(p.name) + '">' + esc(editWakeLabel) + '</button>' : '') +
+        (editIsMuseApp ? '<button type="button" class="btn xs ghost" id="provEditMuseSyncBtn" data-prov-sync-muse-app="1">打开 Muse 设置同步</button>' : '') +
+        (editIsWorkBuddy ? '<button type="button" class="btn xs ghost" id="provEditWbSyncBtn" data-prov-sync-wb-app="' + esc(pid) + '">打开 WorkBuddy 查看积分</button>' : '') +
       '</div>';
     }
 
@@ -6389,13 +6907,14 @@ export const CLIENT_SCRIPT_PART = `
             '</div>' +
           '</div>';
         }).join("");
+        const builtinScope = builtinLines.length === 1 && builtinLines[0].pid === "builtin_gemini_app" ? "gemini_app" : "antigravity";
         bodyHtml += '<div class="prov-edit-sec" id="provVendorLoginSec">' +
           '<div class="prov-edit-sec-head">' +
             '<strong>本机登录与凭据</strong>' +
-            (modeSwitchInlineHtml || '<button type="button" class="btn xs ghost" data-prov-mgr-builtin-edit="1">管理 Google 账号</button>') +
+            (modeSwitchInlineHtml || '<button type="button" class="btn xs ghost" data-prov-mgr-builtin-edit="1" data-builtin-alert-scope="' + builtinScope + '">编辑账号</button>') +
           '</div>' +
           '<div class="prov-scan-list">' + builtinRows + '</div>' +
-          (modeSwitchInlineHtml ? '<div class="prov-edit-key-foot is-end"><button type="button" class="btn xs ghost" data-prov-mgr-builtin-edit="1">管理 Google 账号</button></div>' : '') +
+          (modeSwitchInlineHtml ? '<div class="prov-edit-key-foot is-end"><button type="button" class="btn xs ghost" data-prov-mgr-builtin-edit="1" data-builtin-alert-scope="' + builtinScope + '">编辑账号</button></div>' : '') +
         '</div>';
       } else if (isBailianCn) {
         const targetBailianPid = pickedLine?.pid || "bailian-plan";
@@ -7651,7 +8170,7 @@ export const CLIENT_SCRIPT_PART = `
     };
     const headerDrawerBtn = document.getElementById("provDrawerBtn");
     if (headerDrawerBtn) headerDrawerBtn.onclick = openDrawer;
-    document.getElementById("provEmptyAdd")?.addEventListener("click", openDrawer);
+    // #provEmptyAdd is handled by root delegation above.
     document.getElementById("provDrawerMask")?.addEventListener("click", closeDrawer);
     document.getElementById("provDrawerClose")?.addEventListener("click", closeDrawer);
     provBindSetRow("provDrawerToggleAutoDisc", () => provDrawerExpandAutoDisc, (v) => { provDrawerExpandAutoDisc = v; });
@@ -7915,24 +8434,7 @@ export const CLIENT_SCRIPT_PART = `
         }
       };
     });
-    portal.querySelectorAll("[data-prov-open-app]").forEach((btn) => {
-      btn.onclick = async () => {
-        const appId = btn.dataset.provOpenApp || "";
-        if (!appId) return;
-        btn.disabled = true;
-        try {
-          const r = await api("/api/cooperation/providers/open-app", {
-            method: "POST",
-            body: JSON.stringify({ appId }),
-          });
-          toast("✓ 已打开 " + (r?.appName || appId) + "，完成登录后点击「刷新检测」");
-        } catch (err) {
-          toast(String(err?.message || err || "打开应用失败"));
-        } finally {
-          btn.disabled = false;
-        }
-      };
-    });
+    // [data-prov-open-app] is handled by root delegation above.
     const submitQuickAddKey = async (explicitRegion = "") => {
       if (!provAddModalPreset || provAddModalSubmitting) return;
       const sel = provAddModalPreset;
@@ -8243,89 +8745,8 @@ export const CLIENT_SCRIPT_PART = `
         toast("恢复失败：" + (err?.message || err));
       }
     });
-    document.getElementById("provRefreshAllBtn")?.addEventListener("click", () => {
-      if (provManualRefreshing) return;
-      if (typeof window.__gcSyncGeminiAppQuotaNow === "function") {
-        window.__gcSyncGeminiAppQuotaNow({ silentOnly: false, quiet: true }).catch(() => {});
-      }
-      if (typeof loadQuotaDashboard === "function") loadQuotaDashboard(true);
-      provFetchAll({ showFeedback: true, force: true, reason: "manual" });
-    });
-    document.getElementById("provMaskBtn")?.addEventListener("click", () => {
-      provMaskAccounts = !provMaskAccounts;
-      try { localStorage.setItem("gc_prov_mask_acct", provMaskAccounts ? "1" : "0"); } catch {}
-      provSyncMaskClass();
-      provRender();
-    });
-    root.querySelectorAll("[data-prov-view]").forEach(b => b.onclick = () => {
-      provViewMode = b.dataset.provView;
-      try { localStorage.setItem("gc_prov_view_mode", provViewMode); } catch {}
-      provRender();
-    });
-    root.querySelectorAll("[data-prov-pct]").forEach(b => b.onclick = () => {
-      provPctMode = b.dataset.provPct;
-      try { localStorage.setItem("gc_prov_pct_mode", provPctMode); } catch {}
-      provRender();
-    });
-    root.querySelectorAll("[data-prov-trend]").forEach(b => b.onclick = () => {
-      provTrendRange = b.dataset.provTrend;
-      try { localStorage.setItem("gc_prov_trend_range", provTrendRange); } catch {}
-      provRender();
-    });
-
-    root.querySelectorAll("[data-prov-style]").forEach(b => b.onclick = () => {
-      provCardStyle = b.dataset.provStyle;
-      provExpandedOverrides.clear();
-      try { localStorage.setItem("gc_prov_card_style", provCardStyle); } catch {}
-      provRender();
-    });
-    // [data-prov-toggle-card] and [data-prov-collapse-head] are handled by root delegation above for <1ms reliability.
-    root.querySelectorAll("[data-prov-wake-pid]").forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        if (btn.disabled) return;
-        provOpenMenuPid = "";
-        provTriggerProviderWakeup(btn.dataset.provWakePid, btn.dataset.provWakeAid, btn.dataset.provWakeName, btn);
-      };
-    });
-    root.querySelectorAll("[data-prov-brand-tab]").forEach((btn) => {
-      btn.onclick = async (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const brand = btn.dataset.provBrandTab;
-        const targetPid = btn.dataset.provBrandPid;
-        if (!brand || !targetPid) return;
-        provBrandActiveTab[brand] = targetPid;
-        provSaveBrandTabs();
-        provRender();
-        const pObj = provCfg?.providers?.find((x) => x.id === targetPid);
-        const acct = pObj?.accounts?.find((a) => a.id === pObj.activeAccountId) || pObj?.accounts?.[0];
-        if (pObj && acct && !provSnapCache[provCacheKey(pObj, acct)]) {
-          await provFetchOne(targetPid, false);
-        }
-      };
-    });
-    root.querySelectorAll("[data-prov-tbl-toggle]").forEach(tr => {
-      tr.addEventListener("click", (ev) => {
-        if (ev.target.closest("button, a, input, select, .prov-drag-grip")) return;
-        const pid = tr.dataset.provTblToggle;
-        if (!pid) return;
-        if (provTableExpandedIds.has(pid)) provTableExpandedIds.delete(pid);
-        else provTableExpandedIds.add(pid);
-        provRender();
-      });
-    });
-    // Header collapse, menu toggle, account popover toggle, and edit trigger are handled by root delegation above.
-    const closeEditModal = (returnToSource = false) => {
-      provCloseAccountPanel({ returnToSource });
-    };
-    portal.querySelector("#provEditModalClose")?.addEventListener("click", () => closeEditModal(false));
-    portal.querySelector("#provEditModalDone")?.addEventListener("click", () => closeEditModal(Boolean(provEditModalReturn?.type === "vendor")));
-    portal.querySelector("#provEditModalCancel")?.addEventListener("click", () => closeEditModal(true));
-    portal.querySelector("#provEditModalBack")?.addEventListener("click", () => closeEditModal(true));
-    portal.querySelector("#provEditModalMask")?.addEventListener("click", (ev) => {
-      if (ev.target && ev.target.id === "provEditModalMask") closeEditModal(false);
-    });
+    // Toolbar, view/style/trend/mask/refresh, brand-tab, table-toggle, wake, and edit-modal close/switch
+    // handlers are delegated at document root above for zero-drop reliability across re-renders.
     portal.querySelectorAll("[data-prov-edit-auth]").forEach((b) => {
       b.onclick = () => {
         const mode = b.dataset.provEditAuth;
@@ -8493,15 +8914,7 @@ export const CLIENT_SCRIPT_PART = `
         }
       }
     });
-    portal.querySelectorAll("[data-prov-edit-acct]").forEach(b => b.onclick = async () => {
-      const p = provCfg.providers.find(x => x.id === provEditModalPid);
-      if (!p) return;
-      const nextId = b.dataset.provEditAcct;
-      if (!nextId || nextId === p.activeAccountId) return;
-      p.activeAccountId = nextId;
-      await provSave();
-      await provFetchOne(p.id);
-    });
+    // [data-prov-edit-acct] and #provEditUnofficialRefreshLink are handled by root delegation above.
     const saveEditedAcctName = async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
@@ -8529,6 +8942,7 @@ export const CLIENT_SCRIPT_PART = `
       const needsKey = p.adapter === "balance_api" || p.adapter === "opencode_go" || p.id === "workbuddy" || p.id === "cursor" || p.id === "github-copilot";
       p.accounts.push({ id, label, plan: "", authType: needsKey ? "api_key" : "oauth_cli", authRef: "keychain:quota:" + id });
       p.activeAccountId = id;
+      provEditModalAddingAcct = false;
       await provSave();
       await provFetchOne(p.id);
       toast("✓ 已添加账号：" + label);
@@ -8546,6 +8960,24 @@ export const CLIENT_SCRIPT_PART = `
       const inp = portal.querySelector('[data-prov-key-input="__edit__"]');
       const key = (inp?.value || "").trim();
       if (!key) { toast("请粘贴 API Key"); inp?.focus(); return; }
+      if (provEditModalAddingAcct) {
+        const suffix = key.length >= 4 ? ("…" + key.slice(-4)) : "";
+        const id = p.id + "-" + Date.now().toString(36);
+        const label = "账号 " + ((p.accounts?.length || 0) + 1) + (suffix ? (" (" + suffix + ")") : "");
+        p.accounts.push({ id, label, plan: "", authType: "api_key", authRef: "keychain:quota:" + id });
+        p.activeAccountId = id;
+        p.enabled = true;
+        await provSave();
+        const r = await api("/api/cooperation/providers/key", { method: "POST", body: JSON.stringify({ providerId: p.id, accountId: id, key }) });
+        if (r?.config) provCfg = r.config;
+        provEditModalAddingAcct = false;
+        if (inp) inp.value = "";
+        provSaveLocalCache();
+        provRender();
+        toast("✓ 已添加新账号并保存 Key");
+        await provFetchOne(p.id, true);
+        return;
+      }
       const r = await api("/api/cooperation/providers/key", { method: "POST", body: JSON.stringify({ providerId: p.id, accountId: p.activeAccountId, key }) });
       if (r?.config) provCfg = r.config;
       if (inp) inp.value = "";
@@ -8575,12 +9007,7 @@ export const CLIENT_SCRIPT_PART = `
       await provFetchOne(p.id, true);
     };
     portal.querySelector("#provEditKeyClearBtn")?.addEventListener("click", handleEditKeyClear);
-    portal.querySelector("#provEditUnofficialRefreshLink")?.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      provEditModalPid = "";
-      window.__gcOpenManageModelsDrawer?.({ scrollToSettings: true, expandRefresh: true });
-    });
+    // #provEditUnofficialRefreshLink is handled by root delegation above.
     portal.querySelector("#provEditWbSyncBtn")?.addEventListener("click", async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
@@ -8869,16 +9296,8 @@ export const CLIENT_SCRIPT_PART = `
         }
       };
     }
-    // [data-prov-open-vendor], [data-prov-open-edit], [data-prov-unhide], and all vendor modal buttons
-    // are handled by root capture-phase delegation above for <1ms zero-lag responsiveness.
-    portal.querySelectorAll("[data-prov-mgr-builtin-edit]").forEach((b) => {
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        if (typeof window.__gcOpenQuotaAccountManager === "function") {
-          window.__gcOpenQuotaAccountManager("", "antigravity");
-        }
-      };
-    });
+    // [data-prov-open-vendor], [data-prov-open-edit], [data-prov-unhide], [data-prov-mgr-builtin-edit],
+    // and all vendor modal buttons are handled by root capture-phase delegation above.
 
     // Drawer checkbox enable/disable (query from portal since drawer is mounted on body)
     // Checking an unconfigured API-Key provider smoothly enters Step-2 Paste API Key (unified Magpie flow!)
@@ -9103,7 +9522,7 @@ export const CLIENT_SCRIPT_PART = `
       });
     });
 
-    // Card actions
+    // Card external URL fallback (root capture-phase delegation handles clicks first)
     root.querySelectorAll("[data-prov-open-url]").forEach((btn) => {
       btn.onclick = (ev) => {
         ev.preventDefault();
@@ -9117,99 +9536,9 @@ export const CLIENT_SCRIPT_PART = `
         }
       };
     });
-    root.querySelectorAll("[data-prov-sync-muse-app]").forEach(b => b.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      provOpenMenuPid = "";
-      if (b.disabled) return;
-      const prevTxt = b.textContent;
-      b.disabled = true;
-      b.textContent = "同步中…";
-      try {
-        await provSyncMuseApp({ silentOnly: false, showFeedback: true });
-      } finally {
-        b.disabled = false;
-        b.textContent = prevTxt;
-      }
-    });
-    root.querySelectorAll("[data-prov-sync-wb-app]").forEach(b => b.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      provOpenMenuPid = "";
-      if (b.disabled) return;
-      const targetPid = b.dataset.provSyncWbApp && b.dataset.provSyncWbApp !== "1" ? b.dataset.provSyncWbApp : "";
-      const prevTxt = b.textContent;
-      b.disabled = true;
-      b.textContent = "同步中…";
-      try {
-        await provSyncWorkBuddyApp({ providerId: targetPid, silentOnly: false, showFeedback: true });
-      } finally {
-        b.disabled = false;
-        b.textContent = prevTxt;
-      }
-    });
-    root.querySelectorAll("[data-prov-enable-unofficial]").forEach(b => b.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const pid = b.dataset.provEnableUnofficial;
-      const aid = b.dataset.provEnableAccount || "";
-      if (!pid || b.disabled) return;
-      const prevTxt = b.textContent;
-      b.disabled = true;
-      b.textContent = "开启中…";
-      try {
-        const pObj = provExternalProviders().find(x => x.id === pid);
-        const effAid = aid || pObj?.activeAccountId || pObj?.accounts?.[0]?.id || (pid ? pid + "-main" : "");
-        const res = await api("/api/cooperation/quota/channel-switches", {
-          method: "POST",
-          body: JSON.stringify({ providerId: pid, accountId: effAid, enabled: true }),
-        });
-        if (res?.channelSwitches) provChannelSwitches = res.channelSwitches;
-        toast("✓ 已开启 " + (pObj?.name || pid) + " 非官方通道（2 倍频率刷新）");
-        await provFetchOne(pid, true);
-      } catch (err) {
-        b.disabled = false;
-        b.textContent = prevTxt;
-        toast("开启非官方通道失败：" + (err?.message || err));
-      }
-    });
-    root.querySelectorAll("[data-prov-open-app]").forEach(b => b.onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const appId = b.dataset.provOpenApp;
-      if (!appId || b.disabled) return;
-      b.disabled = true;
-      try {
-        const r = await api("/api/cooperation/providers/open-app", {
-          method: "POST",
-          body: JSON.stringify({ appId }),
-        });
-        toast("✓ 已打开 " + (r?.appName || appId) + "，完成登录后点击「刷新检测」");
-      } catch (err) {
-        toast(String(err?.message || err || "打开应用失败"));
-      } finally {
-        b.disabled = false;
-      }
-    });
-    root.querySelectorAll("[data-builtin-switch-acct]").forEach(b => b.onclick = () => {
-      provOpenAcctPopPid = "";
-      provRender();
-      const targetId = b.dataset.builtinSwitchAcct;
-      const scope = b.dataset.builtinSwitchScope || "";
-      if (targetId && typeof window.__gcSwitchQuotaAccount === "function") {
-        window.__gcSwitchQuotaAccount(targetId, scope);
-      }
-    });
-    // [data-builtin-edit-acct] and [data-builtin-manage-acct] are handled by root delegation above.
-    root.querySelectorAll("[data-builtin-del-acct]").forEach(b => b.onclick = () => {
-      provOpenMenuPid = "";
-      provRender();
-      const targetId = b.dataset.builtinDelAcct;
-      const targetName = b.dataset.builtinDelName || targetId;
-      if (targetId && typeof window.__gcDeleteQuotaAccount === "function") {
-        window.__gcDeleteQuotaAccount(targetId, targetName, { skipConfirm: true });
-      }
-    });
+    // [data-prov-sync-muse-app], [data-prov-sync-wb-app], [data-prov-enable-unofficial],
+    // [data-prov-open-app], [data-builtin-switch-acct], [data-builtin-edit-acct],
+    // [data-builtin-manage-acct], [data-builtin-del-acct] are handled by root delegation above.
     root.querySelectorAll("[data-prov-bind-cli]").forEach(b => b.onclick = async () => {
       const pid = b.dataset.provBindCli;
       const p = provCfg.providers.find(x => x.id === pid);
@@ -9237,19 +9566,7 @@ export const CLIENT_SCRIPT_PART = `
       provRender();
       root.querySelector('[data-prov-key-input="' + pid + '"]')?.focus();
     });
-    root.querySelectorAll("[data-prov-acct]").forEach(b => b.onclick = async () => {
-      provOpenAcctPopPid = "";
-      const pid = b.dataset.provAcctPid;
-      const p = provCfg.providers.find(x => x.id === pid);
-      if (!p) return;
-      p.activeAccountId = b.dataset.provAcct;
-      await provSave();
-      await provFetchOne(pid);
-    });
-    root.querySelectorAll("[data-prov-add-acct]").forEach(b => b.onclick = () => {
-      const pid = b.dataset.provAddAcct;
-      if (pid) provOpenAccountPanel(pid, { mode: "edit", source: "quota", focusNewAcct: true });
-    });
+    // [data-prov-acct], [data-prov-add-acct], and [data-prov-toggle-key-vis] are handled by root delegation above.
     root.querySelectorAll("[data-prov-cancel-acct]").forEach(b => b.onclick = () => {
       provAddAcctOpenSet.delete(b.dataset.provCancelAcct);
       provRender();
@@ -9272,17 +9589,7 @@ export const CLIENT_SCRIPT_PART = `
       await provSave();
       await provFetchOne(pid);
     });
-    root.querySelectorAll("[data-prov-toggle-key-vis]").forEach(b => b.onclick = (ev) => {
-      ev.preventDefault();
-      const wrap = b.closest(".prov-key-input-wrap");
-      const inp = wrap?.querySelector("input[data-prov-key-input]");
-      if (!inp) return;
-      const showing = inp.type === "text";
-      inp.type = showing ? "password" : "text";
-      b.innerHTML = showing ? PROV_ICO_EYE_SVG : PROV_ICO_EYE_OFF_SVG;
-      b.classList.toggle("is-showing", !showing);
-      inp.focus();
-    });
+    // [data-prov-toggle-key-vis] is handled by root delegation above.
     root.querySelectorAll("[data-prov-del-acct]").forEach(b => b.onclick = async () => {
       const pid = b.dataset.provDelAcct;
       const p = provCfg.providers.find(x => x.id === pid);

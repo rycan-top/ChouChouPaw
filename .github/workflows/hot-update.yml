@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       min_shell_version:
-        description: "Minimum native Swift shell version required (e.g. 1.5.1)"
+        description: "Minimum native Swift shell version required (defaults to package.json 3-segment version)"
         required: false
-        default: "1.5.1"
+        default: ""
         type: string
 
 permissions:
@@ -49,10 +49,22 @@ jobs:
           node test/cooperation.test.js
           node test/cooperation_hud.test.js
 
+      - name: Resolve previous hot-update version counter
+        id: prev-hot
+        run: |
+          PREV_VER=""
+          MANIFEST_URL="https://github.com/${{ github.repository }}/releases/download/hot-latest/hot-manifest.json"
+          if JSON_BODY=$(curl -fsSL --max-time 10 "$MANIFEST_URL" 2>/dev/null); then
+            PREV_VER=$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(String(j.version||""))}catch{}' "$JSON_BODY")
+          fi
+          echo "previous_version=${PREV_VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved previous hot version: ${PREV_VER:-<none>}"
+
       - name: Build lightweight hot-update bundle & manifest
         env:
           COOPERATION_GITHUB_REPO: ${{ github.repository }}
-          HOT_MIN_SHELL_VERSION: ${{ inputs.min_shell_version || '1.5.1' }}
+          HOT_PREVIOUS_VERSION: ${{ steps.prev-hot.outputs.previous_version }}
+          HOT_MIN_SHELL_VERSION: ${{ inputs.min_shell_version || '' }}
           HOT_RELEASE_TAG: hot-latest
           REQUIRE_RELEASE_NOTES: "1"
           HOT_BUNDLE_SIGNING_KEY: ${{ secrets.HOT_BUNDLE_SIGNING_KEY }}

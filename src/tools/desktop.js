@@ -709,7 +709,7 @@ export async function runStartDesktopTask(
   }
 }
 
-export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 2500 } = {}, deps = {}) {
+export async function runGetDesktopTaskStatus({ task_id = "latest", conversation_id = null, tail_chars = 2500, since_steps = null } = {}, deps = {}) {
   const tasksRoot = deps.tasksRoot || DESKTOP_TASKS_ROOT;
   const brainRoot = deps.brainRoot || BRAIN_ROOT;
   const getPort = deps.readDevToolsPort || readDevToolsPort;
@@ -799,6 +799,34 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
   const endMs = meta?.finished_at ? Date.parse(meta.finished_at) : Date.now();
   const elapsedSeconds = Number.isFinite(startMs) ? Number(((endMs - startMs) / 1000).toFixed(1)) : null;
 
+  const fullResponse = transcript?.response || (uiHasNewResp ? uiProbe?.last_response_preview : null) || null;
+  if (status === "running") {
+    const newSteps = transcript?.new_steps ?? null;
+    const unchanged = typeof since_steps === "number" && typeof newSteps === "number" && newSteps <= since_steps;
+    const preview = fullResponse ? String(fullResponse).slice(-240) : null;
+    return {
+      task_id: meta?.task_id || null,
+      status,
+      is_generating: isGenerating,
+      quota_exhausted: quotaExhausted,
+      conversation_id: cid,
+      elapsed_seconds: elapsedSeconds,
+      new_steps: newSteps,
+      ...(unchanged ? { unchanged: true } : { recent_tools: (transcript?.recent_tools || []).slice(-2) }),
+      ...(preview && !unchanged ? { response_preview: preview } : {}),
+      error: transcript?.error || null,
+      ...(uiProbe
+        ? {
+            ui_state: {
+              on_target: uiProbe.on_target,
+              cancel_visible: uiProbe.cancel_visible,
+              row_running: uiProbe.row_running,
+            },
+          }
+        : {}),
+    };
+  }
+
   return {
     task_id: meta?.task_id || null,
     status,
@@ -811,19 +839,10 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
     usage: transcript?.usage || null,
     new_steps: transcript?.new_steps ?? null,
     recent_tools: (transcript?.recent_tools || []).slice(-5),
-    response: transcript?.response || (uiHasNewResp ? uiProbe?.last_response_preview : null) || null,
+    response: fullResponse,
     ...(transcript?.response_truncated ? { response_truncated: true } : {}),
     ...(transcript?.full_output_path ? { full_output_path: transcript.full_output_path } : {}),
     error: transcript?.error || null,
-    ...(status === "running" && uiProbe
-      ? {
-          ui_state: {
-            on_target: uiProbe.on_target,
-            cancel_visible: uiProbe.cancel_visible,
-            row_running: uiProbe.row_running,
-          },
-        }
-      : {}),
   };
 }
 
@@ -852,7 +871,7 @@ function desktopCdpDisabledResult() {
 export function registerDesktopTools(server) {
   server.tool(
     "start_desktop_task",
-    "CONFIRMATION REQUIRED — PRIMARY / PREFERRED tool for delegating Antigravity coding tasks: submits the user's exact request (`user_verbatim` + optional `images`, with zero summary or `[用户原话]` wrapper) directly into the running Antigravity Desktop GUI via local CDP (DevToolsActivePort). Fixed coding constraints (workspace, uncommitted edits, no commit/push/tag/release/version bump, no MCP App restart) are injected automatically by the server, so do NOT rewrite them or summarize the user's words in `prompt` — omit `prompt` unless you need to attach genuinely extra technical clues under `[补充说明]`. Enabled by default (disable with MAC_MCP_ENABLE_DESKTOP_CDP=0). You MUST ALWAYS ask the user for explicit approval (stating the workspace, target=Antigravity Desktop, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. Fall back to start_antigravity_task (CLI, also requiring user approval) when Desktop is unavailable.",
+    "CONFIRMATION REQUIRED — Primary Antigravity Desktop GUI delegator (CDP). Pass `user_verbatim` (+ `images`) and omit `prompt` for direct forwarding; server injects safety constraints. Requires explicit user approval (`user_confirmed=true`). Fall back to start_antigravity_task if Desktop is unavailable.",
     {
       prompt: z.string().optional().default("").describe("Optional supplementary technical notes ONLY (placed under `[补充说明]`). Omit when forwarding `user_verbatim` directly so you do not paraphrase or repeat the user's words or rewrite fixed constraints."),
       user_verbatim: USER_VERBATIM_SCHEMA,
@@ -915,7 +934,7 @@ export function registerDesktopTools(server) {
 
   server.tool(
     "get_desktop_task_status",
-    "Check the live status, progress, recent tool calls, token usage, and final response of an Antigravity Desktop task (combines live CDP UI state and local transcript.jsonl). Enabled by default (can be disabled with MAC_MCP_ENABLE_DESKTOP_CDP=0).",
+    "Check Antigravity Desktop task status (CDP + transcript). Compact while running (supports since_steps cursor); full response on completion.",
     {
       task_id: z
         .string()
@@ -934,6 +953,12 @@ export function registerDesktopTools(server) {
         .optional()
         .default(2500)
         .describe("Max chars of response (default 2500; full text spilled to disk if longer)"),
+      since_steps: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Previous new_steps cursor for compact incremental polling while running"),
     },
     READ_ONLY_ANNOTATIONS,
     async (args) => {

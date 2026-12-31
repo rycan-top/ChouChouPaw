@@ -924,12 +924,25 @@ export function registerFileTools(server) {
       path: z.string(),
       content: z.string(),
       append: z.boolean().optional().default(false),
+      allow_full_overwrite: z.boolean().optional().default(false),
     },
     WRITE_ANNOTATIONS,
-    async ({ path: inputPath, content, append }) => {
+    async ({ path: inputPath, content, append, allow_full_overwrite = false }) => {
       try {
         const fullPath = resolveFileToolPath(inputPath, { preferExisting: false });
         assertPathAllowed(fullPath);
+
+        if (!append && !allow_full_overwrite) {
+          const existing = await fs.readFile(fullPath, "utf8").catch(() => null);
+          if (typeof existing === "string") {
+            const existingLines = existing.split("\n").length;
+            if (existingLines > 150) {
+              return errorResult(
+                `Refusing full overwrite of existing ${existingLines}-line file ${fullPath} to avoid large-argument token waste. Use edit_file for targeted changes, or pass allow_full_overwrite=true if full replacement is intentional.`,
+              );
+            }
+          }
+        }
 
         await fs.mkdir(path.dirname(fullPath), { recursive: true });
         const snap = await createFileSnapshot(fullPath).catch(() => null);
@@ -1632,13 +1645,27 @@ export function registerFileTools(server) {
       const sepOverhead = Math.max(0, (rawEntries.length - 1) * 2);
       const footerOverhead = rawEntries.length * 140;
       const bodyTotalBudget = Math.max(400, effectiveMaxTotal - sepOverhead - footerOverhead);
+      // Avoid micro-slicing every file down to 3-line imports when total budget is tight:
+      // give at least MIN_PER_FILE_FLOOR chars to as many leading files as fit, and clearly defer the rest.
+      const MIN_PER_FILE_FLOOR = 1500;
+      let activeEntries = rawEntries;
+      let deferredEntries = [];
+      if (rawEntries.length > 1 && bodyTotalBudget / rawEntries.length < MIN_PER_FILE_FLOOR) {
+        const fitCount = Math.max(1, Math.floor(bodyTotalBudget / MIN_PER_FILE_FLOOR));
+        if (fitCount < rawEntries.length) {
+          activeEntries = rawEntries.slice(0, fitCount);
+          deferredEntries = rawEntries.slice(fitCount);
+        }
+      }
+      const deferredNoticeReserve = deferredEntries.length > 0 ? deferredEntries.length * 90 + 80 : 0;
+      const activeBudget = Math.max(400, bodyTotalBudget - deferredNoticeReserve);
       const budgets = allocateWaterFillBudgets(
-        rawEntries.map((e) => e.body.length),
-        bodyTotalBudget,
-        bodyTotalBudget,
+        activeEntries.map((e) => e.body.length),
+        activeBudget,
+        activeBudget,
       );
-      const sections = rawEntries.map((entry, idx) => {
-        const cap = Math.max(180, budgets[idx] ?? bodyTotalBudget);
+      const sections = activeEntries.map((entry, idx) => {
+        const cap = Math.max(180, budgets[idx] ?? activeBudget);
         if (entry.body.length <= cap) {
           if (entry.stat && entry.contentHash && entry.path && entry.start && entry.end) {
             recordFileReadLedger({
@@ -1687,6 +1714,10 @@ export function registerFileTools(server) {
         const rangeHint = nextLine ? `start_line=${nextLine}` : `start_line=...`;
         return `${kept}\n...[已截断 +${entry.body.length - cut} chars；用 read_file(${pathHint}${rangeHint}) 续读]`;
       });
+      if (deferredEntries.length > 0) {
+        const deferredLines = deferredEntries.map((e) => `- ${e.path || "(file)"} (${e.totalLines || "?"} lines)`).join("\n");
+        sections.push(`[DEFERRED] Budget prioritized for the first ${activeEntries.length} file(s) (>=1500 chars each) to prevent micro-slicing. Read remaining file(s) via read_file(path, start_line, end_line):\n${deferredLines}`);
+      }
       let joined = sections.join("\n\n");
       if (joined.length > effectiveMaxTotal) {
         const tailNote = `\n...[batch capped at ${effectiveMaxTotal} chars; pass tighter start_line/end_line]`;

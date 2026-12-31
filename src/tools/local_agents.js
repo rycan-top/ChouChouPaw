@@ -2096,7 +2096,7 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
 export function registerLocalAgentTools(server) {
   server.tool(
     "dispatch_local_agent",
-    "Internal multi-agent dispatcher (fact-based Top-20+ mainstream CLI & Desktop agents). action='list' returns only agents actually detected on this machine with enabled/channel/source/model/quota and magpie-style display groups. action='run' dispatches a scoped task to one installed agent with universal support for original images (`images`) and verbatim user quotes (`user_verbatim`, forwarded directly with NO `[用户原话]` wrapper when `prompt` is omitted); requires user_confirmed=true after explicit user approval. action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
+    "Local CLI/Desktop multi-agent dispatcher. action: list (detected agents) | run (dispatch task with user_confirmed=true) | status | wait | refresh.",
     {
       action: z.enum(["list", "run", "status", "wait", "refresh"]).describe("list installed agents | run a task | task status | wait for task | force re-detect"),
       agent: z.string().optional().describe("Target agent id from action='list' (required for action='run')"),

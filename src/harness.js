@@ -22,7 +22,6 @@ export const DEV_CODING_TOOLS = new Set([
   "project_tree",
   "file_outline",
   "read_file",
-  "batch_read_files",
   "search_files",
   "find_symbol_refs",
   "edit_file",
@@ -550,8 +549,8 @@ export function distillLogText(text, {
   logicalLines.forEach((line, i) => {
     if (isErrorLogLine(line)) errorIndices.push(i);
   });
-  if (compactSuccess && errorIndices.length === 0 && (totalLines > 24 || totalChars > 1800)) {
-    if (totalLines <= 14) {
+  if (compactSuccess && errorIndices.length === 0 && (totalLines > 60 || totalChars > 3200)) {
+    if (totalLines <= 20) {
       return {
         distilled: true,
         text: logicalLines.map(capLogLine).join("\n"),
@@ -560,8 +559,8 @@ export function distillLogText(text, {
         errorLineCount: 0,
       };
     }
-    const head = logicalLines.slice(0, 4).map(capLogLine);
-    const tail = logicalLines.slice(-10).map(capLogLine);
+    const head = logicalLines.slice(0, 6).map(capLogLine);
+    const tail = logicalLines.slice(-14).map(capLogLine);
     const omitted = Math.max(0, totalLines - head.length - tail.length);
     return {
       distilled: true,

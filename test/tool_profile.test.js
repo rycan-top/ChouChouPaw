@@ -100,10 +100,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, profileEntry.tool_count, `${opt.value} runtime tool_count drift: catalog=${catalog.total} profile=${profileEntry.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (18 in non-frozen local mode; 17 in frozen OAuth mode)
+// unset env -> coding catalog (17 in non-frozen local mode; 16 in frozen OAuth mode)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 18);
+assert.equal(getMcpToolCatalog().total, 17);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -148,7 +148,7 @@ assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
     });
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 18);
+    assert.equal(enabledNames().length, 17);
     assert.ok(enabledNames().includes("switch_tool_profile"));
     assert.ok(enabledNames().includes("do_all_process"));
     assert.ok(enabledNames().includes("batch_invoke"));

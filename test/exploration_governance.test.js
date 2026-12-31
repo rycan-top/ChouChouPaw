@@ -260,15 +260,15 @@ try {
     const now = Date.now();
     recordExplorationUsage({ clientKey: "id:b1", toolName: "read_file", chars: 35_000, nowMs: now });
     assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stage, 1);
-    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 3_000);
+    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 4_000);
 
     recordExplorationUsage({ clientKey: "id:b1", toolName: "read_file", chars: 35_000, nowMs: now });
     assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stage, 2);
-    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 1_500);
+    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 3_000);
 
     recordExplorationUsage({ clientKey: "id:b1", toolName: "read_file", chars: 60_000, nowMs: now });
     assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stage, 3);
-    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 800);
+    assert.equal(getExplorationBudgetState("id:b1", { nowMs: now }).stageCap, 2_500);
 
     // Refill from edits & test passes drops stage back down
     for (let i = 0; i < 6; i += 1) recordProgressRefill({ clientKey: "id:b1", kind: "edit", nowMs: now });
@@ -284,7 +284,7 @@ try {
       }, {}),
     );
     const clampedText = clamped.content[0].text.replace(/\n\[Shared-Sync\][\s\S]*$/, "");
-    assert.ok(clampedText.length <= 850, `L3 stage cap (800) must clamp large request, got ${clampedText.length}`);
+    assert.ok(clampedText.length <= 2_600, `L3 stage cap (2500) must clamp large request, got ${clampedText.length}`);
   }
 
   // 8. Master switch OFF disables governance cleanly
@@ -499,7 +499,7 @@ try {
 
     const html = renderCooperationHtml("test-token");
     assert.ok(html.includes('id="chkExplorationGuardEnabled"'), "UI must include exploration guard switch");
-    assert.ok(html.includes('id="mcpSegmentStatsLine"'), "UI must include 1-line governance stats on MCP page");
+    assert.equal(html.includes('id="mcpSegmentStatsLine"'), false, "MCP hero summary must not render segment stats line");
     const opsJs = fs.readFileSync(path.resolve("src/cooperation/hud/ops.js"), "utf8");
     assert.ok(opsJs.includes("影子模式"), "HUD ops.js must include shadow mode indicator");
     new vm.Script(opsJs, { filename: "hud-ops.js" });

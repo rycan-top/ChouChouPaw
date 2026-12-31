@@ -617,9 +617,12 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         if (!ok) return "error_summary";
         if (step.return_output) return step.return_output;
         if (COMPACT_SUCCESS_TOOLS.has(toolName)) return "summary";
-        // Sequential intermediate read consumed by later {{steps...}} auto-summarizes to avoid echoing raw intermediate blobs
-        if (!parallel && RAW_CONTENT_TOOLS.has(toolName)) {
+        // Sequential intermediate steps auto-summarize so multi-step pipelines don't echo raw intermediate blobs
+        if (!parallel && idx < steps.length - 1) {
           if (consumedRefs.has(String(idx)) || (stepId && consumedRefs.has(stepId))) {
+            return "summary";
+          }
+          if (!RAW_CONTENT_TOOLS.has(toolName)) {
             return "summary";
           }
         }

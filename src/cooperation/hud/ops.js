@@ -1310,15 +1310,19 @@
 
       // 1. Already filled & connected: expand networking panel & confirm address
       if (hasAddress && m.tunnel.state === "connected") {
-        const netFold = document.getElementById("mcpNetFold");
-        if (netFold) netFold.open = true;
-        const netCard = document.getElementById("mcpTunnelInlineCard");
-        netCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        window.__openCooperationTab?.("mcp");
+        requestAnimationFrame(() => {
+          const netFold = document.getElementById("mcpNetFold");
+          if (netFold) netFold.open = true;
+          const netCard = document.getElementById("mcpTunnelInlineCard");
+          netCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
         toast("✓ 公网通道已连通：" + (m.mcpUrl || st.mcp_url || activeProv));
         return;
       }
 
       const openTunnelConfigFold = (focusEdit = false) => {
+        window.__openCooperationTab?.("mcp");
         const netFold = document.getElementById("mcpNetFold");
         if (netFold) netFold.open = true;
         if (typeof openMcpTunnelDrawer === "function") openMcpTunnelDrawer();
