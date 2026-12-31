@@ -209,6 +209,8 @@ assert.ok(SEND_JS.includes("data-voice-stop"), "Voice bar includes right stop bu
 assert.ok(SEND_JS.includes("is-voice-recording"), "Voice recording toggles footer replacement state");
 const hudCssSrc = fs.readFileSync(path.join(rootDir, "src/cooperation/hud/hud.css"), "utf8");
 assert.ok(hudCssSrc.includes(".unified-composer-footer.is-voice-recording > .unified-composer-footer-left"), "hud.css hides redundant footer-left controls while recording");
+assert.ok(hudCssSrc.includes(".unified-composer-footer.is-voice-recording > .unified-composer-footer-right"), "hud.css hides footer-right controls while recording so waveform pill spans full width");
+assert.ok(hudCssSrc.includes("flex-wrap: nowrap !important"), "hud.css prevents footer wrapping while voice recording pill is active");
 assert.ok(hudCssSrc.includes(':root[data-theme="light"] .queue-voice-inline-pill'), "hud.css styles dedicated light/white background voice pill");
 assert.ok(hudCssSrc.includes(':root[data-theme="dark"] .queue-voice-inline-pill'), "hud.css styles dedicated dark/black background voice pill");
 assert.ok(hudCssSrc.includes(".voice-pill-wave"), "hud.css styles live full-width waveform bars");

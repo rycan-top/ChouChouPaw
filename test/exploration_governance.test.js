@@ -14,18 +14,23 @@ import { runWithCaller } from "../src/caller_context.js";
 import { getControlState, setControlQuotaSaver } from "../src/control.js";
 import {
   LEDGER_TTL_MS,
+  NON_GIT_CMD_CACHE_TTL_MS,
   checkFanoutBudget,
   closeGovernanceDb,
   coalesceInFlightRequest,
+  computeArgsFingerprint,
   computeUncoveredRanges,
   getAggregatedExplorationStats,
   getExplorationBudgetState,
   getShadowModeStatus,
+  invalidateCommandCacheForPath,
+  isSpillLogRead,
   lookupCommandCache,
   lookupFileReadLedger,
   mergeIntervals,
   parseShellReadCommand,
   pruneExpiredGovernanceRows,
+  reconcileFileReadLedgerAfterTruncation,
   recordCommandCache,
   recordExplorationUsage,
   recordFanoutUsage,
@@ -36,6 +41,7 @@ import {
   summarizeFailureResult,
   summarizePendingApprovalResult,
 } from "../src/exploration_governance.js";
+import { recordSharedMutation } from "../src/shared_memory_sync.js";
 import { getResponseGuardStats, resetResponseGuardState, spillOversizedOutput } from "../src/response_guard.js";
 import { createMacMcpServer } from "../src/server.js";
 import { formatSearchOutput } from "../src/tools/files.js";
@@ -809,6 +815,178 @@ try {
     });
     assert.equal(restored.hit, "stub", "disabling shadow mode override must restore stubbing");
     setGovernanceShadowMode("auto");
+  }
+
+  // ===== 14. Hardening regressions (6 hidden-risk fixes) =====
+  {
+    resetAllExplorationGovernanceState();
+    const t0 = Date.now();
+
+    // 14.1 batch_invoke(parallel=true) read/write same-file ordering + path normalization + multi-file edits[]
+    {
+      const events = [];
+      const mockTools = new Map();
+      const mockServer = {
+        tool(name, ...rest) {
+          mockTools.set(name, rest[rest.length - 1]);
+        },
+        registerTool(name, _meta, handler) {
+          mockTools.set(name, handler);
+        },
+      };
+      const invokeTool = async (toolName, args) => {
+        const label = `${toolName}:${args.path || (args.edits ? args.edits.map((e) => e.path).join(",") : "")}`;
+        events.push(`start:${label}`);
+        await new Promise((r) => setTimeout(r, toolName === "edit_file" ? 30 : 5));
+        events.push(`end:${label}`);
+        return textResult(`ok:${label}`);
+      };
+      registerPipelineTools(mockServer, {
+        invokeTool,
+        isToolEnabled: () => true,
+        hasTool: () => true,
+      });
+      const batchHandler = mockTools.get("batch_invoke");
+      const targetRel = "src/alpha.js";
+      const targetDot = "./src/alpha.js";
+      const targetAbs = path.join(workspaceDir, "src/alpha.js");
+      await runAsClient("client-race", () =>
+        batchHandler({
+          parallel: true,
+          calls: [
+            { id: "e1", tool: "edit_file", args: { path: targetRel, old_text: "a", new_text: "b" } },
+            { id: "r1", tool: "read_file", args: { path: targetDot } },
+            { id: "e2", tool: "edit_file", args: { edits: [{ path: targetAbs, old_text: "b", new_text: "c" }] } },
+          ],
+        }),
+      );
+      const endE1 = events.indexOf(`end:edit_file:${targetRel}`);
+      const startR1 = events.indexOf(`start:read_file:${targetDot}`);
+      const endR1 = events.indexOf(`end:read_file:${targetDot}`);
+      const startE2 = events.indexOf(`start:edit_file:${targetAbs}`);
+      assert.ok(endE1 >= 0 && startR1 > endE1, `read_file on same normalized file must wait for prior edit_file (${events.join(" -> ")})`);
+      assert.ok(endR1 >= 0 && startE2 > endR1, `multi-file edit_file on same normalized file must wait for prior read_file (${events.join(" -> ")})`);
+    }
+
+    // 14.2 read_file outer truncation reconciles ledger so unshown lines are NOT marked read
+    {
+      const fileC = path.join(workspaceDir, "src", "gamma.js");
+      fs.writeFileSync(
+        fileC,
+        Array.from({ length: 120 }, (_, i) => `export const g${i + 1} = ${i + 1};`).join("\n") + "\n",
+        "utf8",
+      );
+      const stC = fs.statSync(fileC);
+      recordFileReadLedger({
+        clientKey: "id:trunc_client",
+        fullPath: fileC,
+        start: 1,
+        end: 120,
+        stat: stC,
+        totalLines: 120,
+        outputChars: 3600,
+        untruncatedRange: true,
+        nowMs: t0,
+      });
+      // Simulate outer response_guard truncating after line 40
+      const truncatedOut = [
+        `File: ${fileC} (lines 1-120 of 120)`,
+        "",
+        ...Array.from({ length: 40 }, (_, i) => `${i + 1}: export const g${i + 1} = ${i + 1};`),
+        "[MCP-Guard] Output truncated.",
+      ].join("\n");
+      const rec = reconcileFileReadLedgerAfterTruncation({
+        clientKey: "id:trunc_client",
+        fullPath: fileC,
+        recordedRanges: [{ start: 1, end: 120 }],
+        exactKey: "1|120|||2",
+        finalText: truncatedOut,
+        wasDegraded: false,
+        nowMs: t0 + 100,
+      });
+      assert.equal(rec.adjusted, true);
+      assert.equal(rec.maxVisibleLine, 40);
+      // Reading lines 1-40 should still hit stub; reading lines 41-120 must NOT hit stub
+      const seen = lookupFileReadLedger({
+        clientKey: "id:trunc_client",
+        fullPath: fileC,
+        start: 1,
+        end: 40,
+        stat: stC,
+        totalLines: 120,
+        nowMs: t0 + 200,
+      });
+      assert.equal(seen.hit, "stub", "lines 1-40 actually shown should stay in ledger");
+      const unseen = lookupFileReadLedger({
+        clientKey: "id:trunc_client",
+        fullPath: fileC,
+        start: 41,
+        end: 120,
+        stat: stC,
+        totalLines: 120,
+        nowMs: t0 + 200,
+      });
+      assert.equal(unseen.hit, "miss", "lines 41-120 stripped by outer guard must NOT be marked read");
+    }
+
+    // 14.3 Command cache: non-Git dir short TTL (10s) + mutation invalidation
+    {
+      const nonGitDir = fs.mkdtempSync(path.join(tmpDir, "nongit-"));
+      fs.writeFileSync(path.join(nonGitDir, "a.js"), "export const x = 1;\n", "utf8");
+      await recordCommandCache({ command: "npm test", cwd: nonGitDir, ok: true, outputText: "PASS 1", nowMs: t0 });
+      const hitSoon = await lookupCommandCache({ command: "npm test", cwd: nonGitDir, nowMs: t0 + 2_000 });
+      assert.equal(hitSoon.hit, true, "non-Git dir command cache should hit within 10s");
+      const missAfterShortTtl = await lookupCommandCache({
+        command: "npm test",
+        cwd: nonGitDir,
+        nowMs: t0 + NON_GIT_CMD_CACHE_TTL_MS + 1_000,
+      });
+      assert.equal(missAfterShortTtl.hit, false, "non-Git dir command cache must expire after 10s short TTL");
+
+      // Git repo cache invalidation when a file inside repo is mutated
+      await recordCommandCache({ command: "npm run test:core", cwd: workspaceDir, ok: true, outputText: "core: ok", nowMs: t0 });
+      const gitHit = await lookupCommandCache({ command: "npm run test:core", cwd: workspaceDir, nowMs: t0 + 1_000 });
+      assert.equal(gitHit.hit, true);
+      const removed = invalidateCommandCacheForPath(path.join(workspaceDir, "src", "alpha.js"));
+      assert.ok(removed >= 1, "invalidateCommandCacheForPath must delete overlapping cwd cache entries");
+      const gitMiss = await lookupCommandCache({ command: "npm run test:core", cwd: workspaceDir, nowMs: t0 + 2_000 });
+      assert.equal(gitMiss.hit, false, "mutating a file inside repo must invalidate cached command");
+    }
+
+    // 14.4 Shared-Sync isolation in test runtime (must not pollute prod client-sync-state.json)
+    {
+      const prodSyncPath = path.join(os.homedir(), ".chouchoupaw", "client-sync-state.json");
+      const beforeRaw = fs.existsSync(prodSyncPath) ? fs.readFileSync(prodSyncPath, "utf8") : null;
+      recordSharedMutation({ caller: "test-isolation", tool: "edit_file", paths: ["/tmp/fake.js"], summary: "should not write prod" });
+      const afterRaw = fs.existsSync(prodSyncPath) ? fs.readFileSync(prodSyncPath, "utf8") : null;
+      assert.equal(afterRaw, beforeRaw, "test runtime must NOT write to production client-sync-state.json");
+    }
+
+    // 14.5 In-flight coalescing: workspace-aware fingerprint + result cloning
+    {
+      const fpA = computeArgsFingerprint("read_file", { path: "src/index.js" }, "/tmp/ws-a");
+      const fpB = computeArgsFingerprint("read_file", { path: "src/index.js" }, "/tmp/ws-b");
+      assert.notEqual(fpA, fpB, "computeArgsFingerprint must distinguish identical relative paths across workspaces");
+
+      const original = { content: [{ type: "text", text: "hello" }] };
+      const res = await coalesceInFlightRequest({
+        clientKey: "id:clone_client",
+        toolName: "read_file",
+        fingerprint: fpA,
+        enabled: true,
+        executeFn: async () => original,
+      });
+      res.result.content[0].text = "mutated";
+      assert.equal(original.content[0].text, "hello", "coalesceInFlightRequest must clone returned result to prevent cross-mutation");
+    }
+
+    // 14.6 Spill log read exemption
+    {
+      const spillPath = path.join(os.homedir(), ".chouchoupaw", "logs", "guard_read_file_12345.log");
+      assert.equal(isSpillLogRead("read_file", { path: spillPath }, workspaceDir), true);
+      assert.equal(isSpillLogRead("read_file", { path: path.join(workspaceDir, "src/alpha.js") }, workspaceDir), false);
+      assert.equal(isSpillLogRead("search_files", { path: spillPath }, workspaceDir), false);
+    }
   }
 } finally {
   resetResponseGuardState(Date.now());

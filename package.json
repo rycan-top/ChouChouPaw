@@ -1,6 +1,6 @@
 {
   "name": "chouchoupaw",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Cross-platform (macOS & Windows) ChouChouPaw (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
   "license": "MIT",
   "repository": {

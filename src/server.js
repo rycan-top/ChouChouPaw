@@ -50,12 +50,16 @@ import {
 import { currentCaller } from "./caller_context.js";
 import {
   EXPLORATION_TOOLS,
+  MUTATING_TOOLS,
   PROGRESS_TOOLS,
   checkFanoutBudget,
   coalesceInFlightRequest,
   computeArgsFingerprint,
   degradeForFanoutExhausted,
+  invalidateCommandCacheForPath,
   isExplorationGuardEnabled,
+  isSpillLogRead,
+  reconcileFileReadLedgerAfterTruncation,
   recordExplorationUsage,
   recordFanoutUsage,
   recordPostStubCallIfRecent,
@@ -219,12 +223,14 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         }
         const isHandoffSummarySave = name === "conv_organize" && String(toolArgs?.summary || "").trim().length >= 40;
         const govClientKey = resolveGovernanceClientKey();
-        const isExplorationCall = EXPLORATION_TOOLS.has(name) && !extra?.__inPipeline;
+        const activeWs = readWorkspaceStateSync()?.activeWorkspace || "";
+        const isSpillLog = isSpillLogRead(name, toolArgs, activeWs);
+        const isExplorationCall = EXPLORATION_TOOLS.has(name) && !extra?.__inPipeline && !isSpillLog;
         const govEnabled = isExplorationGuardEnabled();
         if (isExplorationCall && govEnabled) {
           recordPostStubCallIfRecent({ clientKey: govClientKey, toolName: name });
         }
-        const argsFp = isExplorationCall && govEnabled ? computeArgsFingerprint(name, toolArgs) : "";
+        const argsFp = isExplorationCall && govEnabled ? computeArgsFingerprint(name, toolArgs, activeWs) : "";
         const skipCoalesce = Boolean(toolArgs?.force_reread || toolArgs?.force_rerun || extra?.__inPipeline);
 
         let rawResult;
@@ -246,6 +252,16 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           rawResult = await cb(toolArgs, extra);
         }
 
+        const readLedgerMeta = rawResult?.__readLedgerMeta || null;
+        if (rawResult && typeof rawResult === "object" && "__readLedgerMeta" in rawResult) {
+          delete rawResult.__readLedgerMeta;
+        }
+        const preGuardTextLen =
+          Array.isArray(rawResult?.content) && rawResult.content[0]?.type === "text"
+            ? String(rawResult.content[0].text || "").length
+            : 0;
+        let fanoutDegraded = false;
+
         // Design C: Fan-out 60s shared budget pool check for exploration tools
         if (isExplorationCall && govEnabled && !rawResult?.isError && Array.isArray(rawResult?.content) && rawResult.content[0]?.type === "text") {
           const fanout = checkFanoutBudget(govClientKey);
@@ -254,6 +270,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
             if (origText.length > 600 && !origText.startsWith("[已读过") && !origText.startsWith("[已搜过") && !origText.startsWith("[在途合并")) {
               const degraded = degradeForFanoutExhausted(origText, name, { maxChars: 600, spillFn: spillOversizedOutput });
               rawResult = { ...rawResult, content: [{ ...rawResult.content[0], text: degraded }, ...rawResult.content.slice(1)] };
+              fanoutDegraded = true;
               setCallGovernanceMeta(govClientKey, {
                 stub_reason: "fanout_pool_degraded",
                 dedup_saved_chars: Math.max(0, origText.length - degraded.length),
@@ -286,13 +303,33 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
           stepBudgetChars: extra?.__stepBudgetChars ?? null,
         });
 
+        // Reconcile file-read ledger if outer response_guard or fanout degradation truncated visible lines
+        if (readLedgerMeta && !result?.isError) {
+          try {
+            const finalText =
+              Array.isArray(result?.content) && result.content[0]?.type === "text"
+                ? String(result.content[0].text || "")
+                : "";
+            if (fanoutDegraded || (preGuardTextLen > 0 && finalText.length < preGuardTextLen) || /\[MCP-Guard\]|\[扇出降级\]/.test(finalText)) {
+              reconcileFileReadLedgerAfterTruncation({
+                clientKey: govClientKey,
+                fullPath: readLedgerMeta.fullPath,
+                recordedRanges: readLedgerMeta.recordedRanges,
+                exactKey: readLedgerMeta.exactKey,
+                finalText,
+                wasDegraded: fanoutDegraded,
+              });
+            }
+          } catch {}
+        }
+
         // Design B & C: Record exploration usage / fanout usage, and refill on progress tools
         try {
           const outChars = Array.isArray(result?.content)
             ? result.content.reduce((acc, p) => acc + (typeof p?.text === "string" ? p.text.length : 0), 0)
             : 0;
           if (!extra?.__suppressBudgetRecord && !result?.isError) {
-            if (EXPLORATION_TOOLS.has(name) || ((name === "batch_invoke" || name === "do_all_process") && !toolArgs?.confirm_repeat)) {
+            if (!isSpillLog && (EXPLORATION_TOOLS.has(name) || ((name === "batch_invoke" || name === "do_all_process") && !toolArgs?.confirm_repeat))) {
               const subSteps = name === "batch_read_files" && Array.isArray(toolArgs?.files)
                 ? toolArgs.files.length
                 : (Array.isArray(toolArgs?.calls) ? toolArgs.calls.length : (Array.isArray(toolArgs?.steps) ? toolArgs.steps.length : 1));
@@ -302,6 +339,22 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
               }
             } else if (PROGRESS_TOOLS.has(name)) {
               recordProgressRefill({ clientKey: govClientKey, kind: "edit" });
+            }
+          }
+          // Invalidate cached command conclusions when a mutating tool changes workspace files
+          if (!result?.isError && MUTATING_TOOLS.has(name)) {
+            const firstOut = String(result?.content?.[0]?.text || "");
+            const isReadOnlyShellHit =
+              name === "run_shell" &&
+              (firstOut.startsWith("[缓存结论") || firstOut.startsWith("[已安装且代码未变") || firstOut.startsWith("[已读过"));
+            if (!isReadOnlyShellHit) {
+              const targets = new Set(extractArgPaths(toolArgs));
+              if (typeof toolArgs?.cwd === "string" && toolArgs.cwd.trim()) targets.add(toolArgs.cwd.trim());
+              if (targets.size === 0 && activeWs) targets.add(activeWs);
+              for (const t of targets) {
+                const resolvedTarget = path.isAbsolute(t) ? t : path.resolve(activeWs || process.cwd(), t);
+                invalidateCommandCacheForPath(resolvedTarget);
+              }
             }
           }
         } catch {}

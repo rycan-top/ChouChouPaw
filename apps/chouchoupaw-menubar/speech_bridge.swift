@@ -312,11 +312,13 @@ final class SpeechBridgeManager {
 
                 if let result {
                     let transcript = result.bestTranscription.formattedString
+                    var emitPartialText: String? = nil
                     if !transcript.isEmpty {
                         self.consecutiveRotateErrors = 0
                         // Apple on-device dictation can reset formattedString after a pause inside the same task.
                         // Commit the previous segment before replacing so earlier spoken text is never lost.
-                        if !self.isStopping && !result.isFinal && SpeechBridgeManager.isLikelySegmentReset(previous: self.lastTranscript, next: transcript) {
+                        let isReset = SpeechBridgeManager.isLikelySegmentReset(previous: self.lastTranscript, next: transcript)
+                        if isReset && !self.lastTranscript.isEmpty {
                             let committed = self.lastTranscript
                             self.emit([
                                 "type": "final",
@@ -324,8 +326,18 @@ final class SpeechBridgeManager {
                                 "reason": "segment_commit",
                                 "keepAlive": true,
                             ])
+                            self.lastTranscript = transcript
+                            emitPartialText = transcript
+                        } else {
+                            let prevNorm = SpeechBridgeManager.stripEdgePunctuation(self.lastTranscript)
+                            let curNorm = SpeechBridgeManager.stripEdgePunctuation(transcript)
+                            // Monotonic non-regression: never let a shorter ASR fluctuation overwrite lastTranscript.
+                            let isShrink = !prevNorm.isEmpty && (curNorm.count < prevNorm.count || (curNorm == prevNorm && transcript.count < self.lastTranscript.count))
+                            if !isShrink {
+                                self.lastTranscript = transcript
+                                emitPartialText = transcript
+                            }
                         }
-                        self.lastTranscript = transcript
                         self.hasHeardSpeech = true
                         if !self.isStopping && !self.keepAliveMode {
                             self.scheduleSilenceTimer(seq: seq, timeout: self.silenceTimeoutSec)
@@ -333,7 +345,7 @@ final class SpeechBridgeManager {
                     }
 
                     if result.isFinal {
-                        let finalText = transcript.isEmpty ? self.lastTranscript : transcript
+                        let finalText = self.lastTranscript.isEmpty ? transcript : self.lastTranscript
                         if self.keepAliveMode && !self.isStopping {
                             if !finalText.isEmpty {
                                 self.emit([
@@ -350,10 +362,10 @@ final class SpeechBridgeManager {
                         let reason = self.isStopping ? self.pendingStopReason : "recognizer_final"
                         self.finishWithFinal(text: finalText, reason: reason)
                         return
-                    } else if !self.isStopping && !transcript.isEmpty {
+                    } else if !self.isStopping, let partialOut = emitPartialText, !partialOut.isEmpty {
                         self.emit([
                             "type": "partial",
-                            "text": transcript,
+                            "text": partialOut,
                         ])
                     }
                 }
@@ -598,7 +610,7 @@ final class SpeechBridgeManager {
     private static func isLikelySegmentReset(previous: String, next: String) -> Bool {
         let prev = stripEdgePunctuation(previous)
         let cur = stripEdgePunctuation(next)
-        guard prev.count >= 4, !cur.isEmpty else { return false }
+        guard !prev.isEmpty, !cur.isEmpty else { return false }
         if cur.hasPrefix(prev) || prev.hasPrefix(cur) { return false }
         if cur.contains(prev) || prev.contains(cur) { return false }
         let prevChars = Array(prev)
@@ -609,6 +621,9 @@ final class SpeechBridgeManager {
             commonPrefix += 1
         }
         let lcs = longestCommonSubstringInfo(prevChars, curChars)
+        if prevChars.count < 4 {
+            return lcs.length == 0
+        }
         // If ASR revised the beginning of the same utterance (e.g. "为什么是" -> "这是为什么"),
         // most of the shorter string still matches near the start of `prev` -> NOT a segment reset.
         if lcs.length >= 2 && lcs.startA < 4 && Double(lcs.length) >= Double(limit) * 0.45 {

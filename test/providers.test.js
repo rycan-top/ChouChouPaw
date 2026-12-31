@@ -279,7 +279,7 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
     assert.ok(!clientSrc.includes("!calOpen"), "collapsed card branch must not reference deleted calOpen variable");
     assert.ok(!clientSrc.includes("危险操作"), "edit modal must not render '危险操作' banner/title");
     assert.ok(!clientSrc.includes("prov-edit-sec is-danger"), "edit modal must not wrap buttons in red danger box");
-    assert.ok(clientSrc.includes('data-prov-card-del-acct=') && clientSrc.includes('data-prov-hide=') && !clientSrc.includes('清除账号与凭证'), "card ⋯ menu must host per-account delete + hide, no duplicate clear-account button");
+    assert.ok(clientSrc.includes('data-prov-open-edit=') && clientSrc.includes('data-prov-hide=') && clientSrc.includes('data-prov-del-acct=') && !clientSrc.includes('清除账号与凭证'), "card ⋯ menu must stay minimal (edit + hide), delete hosted in edit modal, no duplicate clear-account button");
     assert.ok(clientSrc.includes('data-prov-open-edit="') && clientSrc.includes('class="prov-acct-pill is-active is-clickable"'), "active account pill must be a clickable button that opens edit modal");
     assert.equal(clientSrc.includes('id="provEditRenameAcctInput"'), false, "slim edit modal must not include manual account rename input");
     assert.equal(clientSrc.includes('id="provEditNewAcctLabel"'), false, "slim edit modal must not include manual new account name input");

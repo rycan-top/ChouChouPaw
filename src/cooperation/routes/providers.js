@@ -20,7 +20,6 @@ import {
   importDiscoveredKeyConfigs,
 } from "../account_discovery.js";
 import { getSetting, setSetting } from "../db.js";
-import { notify } from "../../platform.js";
 import { loadQuotaNotifyConfig } from "../quota.js";
 import { processProviderQuotaAlerts } from "../quota_alerts.js";
 import { clearDetectAgentsCache } from "../../tools/local_agents.js";
@@ -36,7 +35,7 @@ async function evaluateProviderAlertIfEnabled(provider, account, snapshot) {
       config: loadQuotaNotifyConfig(),
       getSettingFn: getSetting,
       setSettingFn: setSetting,
-      notifyFn: notify,
+      notifyFn: null,
     });
   } catch (err) {
     console.warn("[quota-alerts] provider evaluation failed:", err?.message || err);

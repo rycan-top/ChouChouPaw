@@ -25,9 +25,9 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/ChouChouPaw/main/scripts/
 
 | 版本 | 体积 | 直接下载链接 | 说明 |
 | --- | ---: | --- | --- |
-| **轻量版（Universal Lite）** | **约 13 MB** | [点击下载 ChouChouPaw-1.7.1-universal-lite.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.1-universal-lite.dmg) | Apple Silicon / Intel 通用；推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
-| **独立版（Apple Silicon）** | **约 39 MB** | [点击下载 ChouChouPaw-1.7.1-arm64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
-| **独立版（Intel）** | **约 40 MB** | [点击下载 ChouChouPaw-1.7.1-x86_64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.1-x86_64-standalone.dmg) | Intel Mac 专用，内置 Node.js 22 运行时 |
+| **轻量版（Universal Lite）** | **约 13 MB** | [点击下载 ChouChouPaw-1.7.2-universal-lite.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.2-universal-lite.dmg) | Apple Silicon / Intel 通用；推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
+| **独立版（Apple Silicon）** | **约 39 MB** | [点击下载 ChouChouPaw-1.7.2-arm64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.2-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **独立版（Intel）** | **约 40 MB** | [点击下载 ChouChouPaw-1.7.2-x86_64-standalone.dmg](https://github.com/rycan-top/ChouChouPaw/releases/latest/download/ChouChouPaw-1.7.2-x86_64-standalone.dmg) | Intel Mac 专用，内置 Node.js 22 运行时 |
 
 > *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/ChouChouPaw.app"` 即可直接双击启动（无需进入系统设置）。*
 

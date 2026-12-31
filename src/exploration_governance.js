@@ -31,6 +31,7 @@ import { homeDir, resolveGit } from "./platform.js";
 const execFileAsync = promisify(execFile);
 
 export const LEDGER_TTL_MS = 30 * 60 * 1000;
+export const NON_GIT_CMD_CACHE_TTL_MS = 10 * 1000;
 export const FANOUT_WINDOW_MS = 60 * 1000;
 export const WRITE_BATCH_CONFIRM_TTL_MS = 5 * 60 * 1000;
 export const LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -338,7 +339,7 @@ export function stableStringify(value) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(",")}}`;
 }
 
-export function computeArgsFingerprint(toolName, args) {
+export function computeArgsFingerprint(toolName, args, workspaceDir = "") {
   const normalized = {};
   if (args && typeof args === "object") {
     for (const [k, v] of Object.entries(args)) {
@@ -346,11 +347,29 @@ export function computeArgsFingerprint(toolName, args) {
       if (v !== undefined) normalized[k] = v;
     }
   }
+  const wsPart = workspaceDir ? `|ws:${path.resolve(String(workspaceDir))}` : "";
   return crypto
     .createHash("sha256")
-    .update(`${String(toolName || "")}:${stableStringify(normalized)}`, "utf8")
+    .update(`${String(toolName || "")}:${stableStringify(normalized)}${wsPart}`, "utf8")
     .digest("hex")
     .slice(0, 16);
+}
+
+export function isSpillLogRead(toolName, toolArgs, activeWorkspace = "") {
+  if (toolName !== "read_file") return false;
+  const rawPath = String(toolArgs?.path || "").trim();
+  if (!rawPath) return false;
+  const logsDir = path.resolve(path.join(homeDir(), ".chouchoupaw", "logs"));
+  let resolved;
+  try {
+    resolved = path.isAbsolute(rawPath)
+      ? path.resolve(rawPath)
+      : path.resolve(activeWorkspace || process.cwd(), rawPath);
+  } catch {
+    resolved = rawPath;
+  }
+  if (resolved === logsDir || resolved.startsWith(`${logsDir}${path.sep}`)) return true;
+  return /[\\/]\.chouchoupaw[\\/]logs[\\/]/.test(resolved);
 }
 
 export function resolveGovernanceClientKey(explicitClientId = "") {
@@ -866,6 +885,85 @@ export function recordFileReadLedger({
       ).run(cKey, cKey, Number(cntRow.cnt) - MAX_LEDGER_FILES_PER_CLIENT);
     }
   } catch {}
+}
+
+function subtractIntervalFromList(intervals, cutStart, cutEnd) {
+  if (!Array.isArray(intervals) || cutStart > cutEnd) return intervals || [];
+  const next = [];
+  for (const iv of intervals) {
+    const s = Number(iv.start);
+    const e = Number(iv.end);
+    if (e < cutStart || s > cutEnd) {
+      next.push(iv);
+      continue;
+    }
+    if (s < cutStart) {
+      next.push({ ...iv, start: s, end: cutStart - 1 });
+    }
+    if (e > cutEnd) {
+      next.push({ ...iv, start: cutEnd + 1, end: e });
+    }
+  }
+  return next;
+}
+
+/**
+ * Reconcile file read ledger after outer guard / fanout truncation so lines
+ * that were stripped before reaching the model are NOT marked as already read.
+ */
+export function reconcileFileReadLedgerAfterTruncation({
+  clientKey = resolveGovernanceClientKey(),
+  fullPath,
+  recordedRanges = [],
+  exactKey = "",
+  finalText = "",
+  wasDegraded = false,
+  nowMs = Date.now(),
+}) {
+  if (!fullPath) return { adjusted: false };
+  const db = getGovDb();
+  const cKey = String(clientKey);
+  const resolved = path.resolve(fullPath);
+  const existing = db
+    .prepare("SELECT * FROM gov_file_ledger WHERE client_key = ? AND full_path = ?")
+    .get(cKey, resolved);
+  if (!existing) return { adjusted: false };
+
+  let intervals = safeParseJson(existing.intervals_json, []);
+  const exactObj = safeParseJson(existing.exact_json, {});
+  if (exactKey && Object.prototype.hasOwnProperty.call(exactObj, exactKey)) {
+    delete exactObj[exactKey];
+  }
+
+  let maxVisibleLine = 0;
+  if (!wasDegraded && typeof finalText === "string" && finalText.length > 0) {
+    const re = /(?:^|\n)(\d+):/g;
+    let m;
+    while ((m = re.exec(finalText)) !== null) {
+      const ln = Number(m[1]);
+      if (Number.isFinite(ln) && ln > maxVisibleLine) maxVisibleLine = ln;
+    }
+  }
+
+  let trimmed = false;
+  for (const r of Array.isArray(recordedRanges) ? recordedRanges : []) {
+    const rStart = Number(r?.start);
+    const rEnd = Number(r?.end);
+    if (!Number.isFinite(rStart) || !Number.isFinite(rEnd) || rStart > rEnd) continue;
+    const cutStart = maxVisibleLine >= rStart ? maxVisibleLine + 1 : rStart;
+    if (cutStart <= rEnd) {
+      intervals = subtractIntervalFromList(intervals, cutStart, rEnd);
+      trimmed = true;
+    }
+  }
+
+  db.prepare(
+    `UPDATE gov_file_ledger
+     SET intervals_json = ?, exact_json = ?, updated_at_ms = ?
+     WHERE client_key = ? AND full_path = ?`,
+  ).run(JSON.stringify(intervals), JSON.stringify(exactObj), Math.round(nowMs), cKey, resolved);
+
+  return { adjusted: trimmed || Boolean(exactKey), maxVisibleLine, remainingIntervals: intervals };
 }
 
 // ===== Design A: Search Ledger (SQLite-backed) =====
@@ -1543,6 +1641,15 @@ export function degradeForFanoutExhausted(rawText, toolName, { maxChars = 600, s
   return `${head}\n...[已降级省去 ${text.length - bodyCap} 字]${pathNote}${notice}`;
 }
 
+function safeCloneResult(val) {
+  if (!val || typeof val !== "object") return val;
+  try {
+    return structuredClone(val);
+  } catch {
+    return Array.isArray(val) ? [...val] : { ...val };
+  }
+}
+
 export async function coalesceInFlightRequest({
   clientKey = resolveGovernanceClientKey(),
   toolName,
@@ -1570,7 +1677,7 @@ export async function coalesceInFlightRequest({
   entry.promise = promise;
   inFlightRequests.set(key, entry);
   const result = await promise;
-  return { coalesced: false, result, mergedWaiters: entry.waiters };
+  return { coalesced: false, result: safeCloneResult(result), mergedWaiters: entry.waiters };
 }
 
 // ===== Design D: Structured Failure & Pending-Approval Summaries + Log Retention =====
@@ -1705,11 +1812,12 @@ export async function computeWorkspaceCodeFingerprint(cwd) {
       }
     }
     if (head || statusLines.length) {
-      return crypto
+      const h = crypto
         .createHash("sha256")
         .update(`${head}|${dirtyStats.join("|")}`, "utf8")
         .digest("hex")
         .slice(0, 16);
+      return `git:${h}`;
     }
   } catch {}
   try {
@@ -1720,7 +1828,8 @@ export async function computeWorkspaceCodeFingerprint(cwd) {
       const st = await fsp.stat(path.join(resolved, ent.name)).catch(() => null);
       if (st) parts.push(`${ent.name}:${st.mtimeMs}:${st.size}`);
     }
-    return crypto.createHash("sha256").update(parts.join("|"), "utf8").digest("hex").slice(0, 16);
+    const h = crypto.createHash("sha256").update(parts.join("|"), "utf8").digest("hex").slice(0, 16);
+    return `fs:${h}`;
   } catch {
     return null;
   }
@@ -1736,7 +1845,8 @@ export async function lookupCommandCache({ command, cwd, forceRerun = false, now
   if (!fp) return { hit: false };
   const cacheKey = `${resolvedCwd}|${cls.normalized}`;
   const rec = getGovDb().prepare("SELECT * FROM gov_cmd_cache WHERE cache_key = ?").get(cacheKey);
-  if (!rec || rec.fingerprint !== fp || nowMs - Number(rec.ts_ms) > LEDGER_TTL_MS) {
+  const ttlMs = fp.startsWith("fs:") ? NON_GIT_CMD_CACHE_TTL_MS : LEDGER_TTL_MS;
+  if (!rec || rec.fingerprint !== fp || nowMs - Number(rec.ts_ms) > ttlMs) {
     return { hit: false, cacheKey, fingerprint: fp, sideEffect: cls.sideEffect };
   }
   const recOk = Boolean(rec.ok);
@@ -1787,6 +1897,37 @@ export async function recordCommandCache({ command, cwd, ok, outputText, nowMs =
       ).run(Number(cntRow.cnt) - MAX_CMD_CACHE_ENTRIES);
     }
   } catch {}
+}
+
+/**
+ * Invalidate cached command results whose cwd overlaps with a mutated file/directory path.
+ */
+export function invalidateCommandCacheForPath(targetPathOrCwd = "") {
+  try {
+    const db = getGovDb();
+    if (!targetPathOrCwd || targetPathOrCwd === "*") {
+      const info = db.prepare("DELETE FROM gov_cmd_cache").run();
+      return Number(info?.changes || 0);
+    }
+    const resolved = path.resolve(String(targetPathOrCwd));
+    const rows = db.prepare("SELECT cache_key, cwd FROM gov_cmd_cache").all();
+    let deleted = 0;
+    const delStmt = db.prepare("DELETE FROM gov_cmd_cache WHERE cache_key = ?");
+    for (const row of rows) {
+      const cwd = path.resolve(String(row.cwd || ""));
+      if (
+        resolved === cwd ||
+        resolved.startsWith(`${cwd}${path.sep}`) ||
+        cwd.startsWith(`${resolved}${path.sep}`)
+      ) {
+        delStmt.run(row.cache_key);
+        deleted += 1;
+      }
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 // ===== Segment State, Checkpoint Persistence & Ledger Pre-warm =====

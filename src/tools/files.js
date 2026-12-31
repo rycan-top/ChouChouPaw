@@ -749,8 +749,10 @@ export function registerFileTools(server) {
         const effectiveWholeCap = Math.min(tierCaps.whole, stageCap, stepCap);
 
         const finishRead = (outText, { untruncatedRange = false, cacheStart = start, cacheEnd = end, cachedIntervals = null } = {}) => {
+          const recordedRanges = [];
           if (Array.isArray(cachedIntervals) && cachedIntervals.length > 0) {
             for (const iv of cachedIntervals) {
+              recordedRanges.push({ start: iv.start, end: iv.end });
               recordFileReadLedger({
                 clientKey: callerKey,
                 fullPath,
@@ -768,6 +770,9 @@ export function registerFileTools(server) {
               });
             }
           } else {
+            if (untruncatedRange && !filter && cacheStart <= cacheEnd) {
+              recordedRanges.push({ start: cacheStart, end: cacheEnd });
+            }
             recordFileReadLedger({
               clientKey: callerKey,
               fullPath,
@@ -784,7 +789,13 @@ export function registerFileTools(server) {
               nowMs,
             });
           }
-          return textResult(outText);
+          const res = textResult(outText);
+          res.__readLedgerMeta = {
+            fullPath,
+            recordedRanges,
+            exactKey: `${cacheStart}|${cacheEnd}|${tail_lines || ""}|${filter || ""}|${context_lines ?? 2}`,
+          };
+          return res;
         };
 
         if (filter) {

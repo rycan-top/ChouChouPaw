@@ -262,7 +262,7 @@ function createComposerStateHelpers() {
   function isLikelyVoiceSegmentReset(prevRaw, nextRaw) {
     const prev = normalizeForDedup(prevRaw);
     const next = normalizeForDedup(nextRaw);
-    if (prev.length < 4 || !next) return false;
+    if (!prev || !next) return false;
     if (next.startsWith(prev) || prev.startsWith(next)) return false;
     if (next.includes(prev) || prev.includes(next)) return false;
     let common = 0;
@@ -271,6 +271,11 @@ function createComposerStateHelpers() {
     // In-place ASR revision (e.g. "为什么是" -> "这是为什么") shares a major contiguous
     // core near the start of `prev` and must replace rather than commit+duplicate.
     const lcs = longestCommonSubstringInfo(prev, next);
+    if (prev.length < 4) {
+      // Short utterance followed by completely unrelated text is a new segment —
+      // commit the short utterance instead of overwriting/deleting it.
+      return lcs.length === 0;
+    }
     if (lcs.length >= 2 && lcs.startA < 4 && lcs.length >= lim * 0.45) {
       return false;
     }
@@ -430,11 +435,34 @@ function createComposerStateHelpers() {
 
         phase = "listening";
         const nextText = String(text || "");
-        if (anchor.activeText && isLikelyVoiceSegmentReset(anchor.activeText, nextText)) {
-          const prevDeduped = dedupeVoiceOverlap(anchor.committedText, anchor.activeText);
-          if (prevDeduped) anchor.committedText += prevDeduped;
+        if (!nextText.trim()) {
+          return { applied: false, reason: "empty_partial" };
         }
-        anchor.activeText = dedupeVoiceOverlap(anchor.committedText, nextText);
+        const prevActive = anchor.activeText;
+        if (prevActive) {
+          const dedupedNext = dedupeVoiceOverlap(anchor.committedText, nextText);
+          if (!dedupedNext.trim()) {
+            return { applied: false, reason: "no_shrink_empty_dedup" };
+          }
+          if (isLikelyVoiceSegmentReset(prevActive, dedupedNext)) {
+            const prevDeduped = dedupeVoiceOverlap(anchor.committedText, prevActive);
+            if (prevDeduped) anchor.committedText += prevDeduped;
+            anchor.activeText = dedupeVoiceOverlap(anchor.committedText, nextText);
+          } else {
+            const normPrev = normalizeForDedup(prevActive);
+            const normNext = normalizeForDedup(dedupedNext);
+            // Monotonic non-regression: never shrink or roll back already-transcribed text.
+            if (normPrev && normNext.length < normPrev.length) {
+              return { applied: false, reason: "no_shrink_partial" };
+            }
+            if (normPrev && normNext === normPrev && dedupedNext.length < prevActive.length) {
+              return { applied: false, reason: "no_shrink_partial" };
+            }
+            anchor.activeText = dedupedNext;
+          }
+        } else {
+          anchor.activeText = dedupeVoiceOverlap(anchor.committedText, nextText);
+        }
         const out = computeOutput();
         return { applied: true, value: out.value, caret: out.caret };
       },
@@ -476,8 +504,8 @@ function createComposerStateHelpers() {
         }
 
         const incoming = String(text || "");
-        const rawSegment = incoming || anchor.activeText;
-        if (!rawSegment) {
+        const prevActive = anchor.activeText;
+        if (!incoming && !prevActive) {
           anchor.activeText = "";
           if (shouldEnd) {
             phase = "idle";
@@ -487,22 +515,41 @@ function createComposerStateHelpers() {
           return { applied: false, reason: "empty_final", ended: shouldEnd };
         }
 
-        const normSeg = normalizeForDedup(rawSegment);
-        const normCommitted = normalizeForDedup(anchor.committedText);
-        if (!anchor.activeText && normSeg && normCommitted && normCommitted.endsWith(normSeg)) {
-          if (shouldEnd) {
-            phase = "idle";
-            activeSessionId = 0;
-            anchor = null;
+        if (prevActive && incoming) {
+          const dedupedPrev = dedupeVoiceOverlap(anchor.committedText, prevActive);
+          const dedupedInc = dedupeVoiceOverlap(anchor.committedText, incoming);
+          if (dedupedPrev && dedupedInc && isLikelyVoiceSegmentReset(dedupedPrev, dedupedInc)) {
+            anchor.committedText += dedupedPrev;
+            const second = dedupeVoiceOverlap(anchor.committedText, incoming);
+            if (second) anchor.committedText += second;
+          } else {
+            const normPrev = normalizeForDedup(dedupedPrev);
+            const normInc = normalizeForDedup(dedupedInc);
+            // Monotonic non-regression: never let a shorter/truncated final roll back activeText.
+            const chosen = (!dedupedInc || (normPrev && normInc.length < normPrev.length) || (normPrev && normInc === normPrev && dedupedInc.length < dedupedPrev.length))
+              ? dedupedPrev
+              : dedupedInc;
+            if (chosen) anchor.committedText += chosen;
           }
-          return { applied: false, reason: "duplicate_final_text", ended: shouldEnd };
+          anchor.activeText = "";
+        } else {
+          const rawSegment = incoming || prevActive;
+          const normSeg = normalizeForDedup(rawSegment);
+          const normCommitted = normalizeForDedup(anchor.committedText);
+          if (!prevActive && normSeg && normCommitted && normCommitted.endsWith(normSeg)) {
+            if (shouldEnd) {
+              phase = "idle";
+              activeSessionId = 0;
+              anchor = null;
+            }
+            return { applied: false, reason: "duplicate_final_text", ended: shouldEnd };
+          }
+          const deduped = dedupeVoiceOverlap(anchor.committedText, rawSegment);
+          if (deduped) {
+            anchor.committedText += deduped;
+          }
+          anchor.activeText = "";
         }
-
-        const deduped = dedupeVoiceOverlap(anchor.committedText, rawSegment);
-        if (deduped) {
-          anchor.committedText += deduped;
-        }
-        anchor.activeText = "";
         const out = computeOutput();
         if (shouldEnd) {
           phase = "idle";

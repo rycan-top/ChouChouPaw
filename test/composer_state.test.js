@@ -392,6 +392,35 @@ const KNOWN_MENTIONS = [
     assert.equal(fin.applied, true);
     assert.equal(fin.value, "这是为什么");
   }
+
+  // 7d. Strict monotonic non-regression: empty partial, shorter ASR fluctuation,
+  //     shorter final, and short-utterance reset must NEVER delete or roll back text
+  {
+    const vc4 = createVoiceComposerController();
+    const { sessionId: sid4 } = vc4.beginSession({ currentValue: "", selectionStart: 0, selectionEnd: 0 });
+    vc4.onState("listening", { sessionId: sid4 });
+
+    // Short utterance followed by unrelated utterance must commit rather than overwrite
+    assert.equal(vc4.onPartial("你好", { sessionId: sid4 }).value, "你好");
+    const afterShortReset = vc4.onPartial("帮我查一下今天北京的天气", { sessionId: sid4 });
+    assert.equal(afterShortReset.applied, true);
+    assert.equal(afterShortReset.value, "你好帮我查一下今天北京的天气");
+
+    // Empty partial must never wipe active text
+    assert.equal(vc4.onPartial("", { sessionId: sid4 }).applied, false);
+    assert.equal(vc4.onPartial("   ", { sessionId: sid4 }).applied, false);
+
+    // Shorter ASR regression (prefix or substring shrink) must be ignored
+    const shrunk = vc4.onPartial("帮我查一下今天", { sessionId: sid4 });
+    assert.equal(shrunk.applied, false);
+    assert.equal(shrunk.reason, "no_shrink_partial");
+
+    // Shorter final on stop must preserve the longer active text
+    const finShort = vc4.onFinal("帮我查一下", { sessionId: sid4, keepAlive: false });
+    assert.equal(finShort.applied, true);
+    assert.equal(finShort.value, "你好帮我查一下今天北京的天气");
+    assert.equal(finShort.ended, true);
+  }
 }
 
 // =========================================================================

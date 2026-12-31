@@ -2077,10 +2077,24 @@ button.mcp-layer-chip:focus-visible {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-.unified-composer-footer.is-voice-recording > .unified-composer-footer-left > #btnQueueVoice,
-.unified-composer-footer.is-voice-recording > .unified-composer-footer-left > label.btn.xs,
-.unified-composer-footer.is-voice-recording > .unified-composer-footer-left > #queueImageCountHint {
+.unified-composer-footer.is-voice-recording {
+  flex-wrap: nowrap !important;
+}
+
+.unified-composer-footer.is-voice-recording > .unified-composer-footer-left {
+  width: 100%;
+  flex: 1 1 100%;
+}
+
+.unified-composer-footer.is-voice-recording > .unified-composer-footer-left > :not(#queueVoiceInlineBar),
+.unified-composer-footer.is-voice-recording > .unified-composer-footer-right {
   display: none !important;
+}
+
+.unified-composer-footer.is-voice-recording #queueVoiceInlineBar {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
 }
 
 .unified-composer-footer-left {
@@ -4422,21 +4436,30 @@ a.ent-badge-link:hover .ent-badge-arrow {
 }
 /* Manage Models Drawer (mounted on document.body portal above sticky topbar) */
 .prov-masonry-2col.is-ring-grid {
-  align-items: stretch;
+  align-items: start;
 }
 .prov-ring-item.is-zero .prov-ring-txt {
   fill: var(--q-danger, #dc2626);
   font-weight: 700;
 }
 .prov-vendor-dialog-fixed {
-  height: min(560px, 82vh);
+  height: auto;
+  max-height: min(560px, 82vh);
   display: flex;
   flex-direction: column;
 }
 .prov-vendor-dialog-fixed .prov-add-body {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
+}
+.prov-vendor-region-seg .style-seg-btn.active {
+  background: #7c3aed;
+  color: #ffffff;
+}
+:root[data-theme="dark"] .prov-vendor-region-seg .style-seg-btn.active {
+  background: #8b5cf6;
+  color: #ffffff;
 }
 .prov-l1-product-list {
   display: flex;

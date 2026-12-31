@@ -235,14 +235,16 @@ try {
   assert.equal(parsedNoDenom.freeTier.hasDenominator, false);
   assert.equal(parsedNoDenom.freeTier.weightedRemainingPct, null, "Must never fabricate percentage when denominator is missing");
 
-  // Frontend UI checks for drawer, percentages, status colors, and button split
-  assert.ok(PROV_JS.includes("provRenderDetailDrawerOnly"), "Card click must open right-side detail drawer without rebuilding list");
-  assert.ok(PROV_JS.includes('id="provDetailDrawerLayer"'), "Detail drawer must mount in its own portal layer");
-  assert.ok(PROV_JS.includes('id="provDetectNewAccountsBtn"') && PROV_JS.includes("检测新账号"), "Home toolbar must have '检测新账号' button");
-  assert.ok(PROV_JS.includes("刷新额度"), "Refresh copy must use '刷新额度'");
+  // Frontend UI checks for inline dropdown expansion, percentages, status colors, and button split
+  assert.ok(PROV_JS.includes("provExpandedOverrides.set(pid, true)") && PROV_JS.includes("[data-prov-collapse-head]"), "Card click must expand/collapse inline in place without opening a drawer");
+  assert.ok(!PROV_JS.includes("provDetailDrawerPid = pid;"), "Card click must not open right-side detail drawer");
+  assert.ok(!PROV_JS.includes('id="provDetectNewAccountsBtn"'), "Home toolbar must stay clean without '检测新账号' button");
+  assert.ok(PROV_JS.includes("立即刷新全部模型额度"), "Refresh copy must use original '立即刷新全部模型额度'");
   assert.ok(PROV_JS.includes("is-danger is-zero"), "0% remaining must apply bold red zero class");
   assert.ok(PROV_JS.includes("无总量分母"), "Missing denominator must be labeled honestly on cards");
-  assert.ok(hudCss.includes(".prov-detail-drawer") && hudCss.includes(".prov-ring-item.is-zero"), "CSS must style detail drawer and 0% bold red");
+  assert.ok(!PROV_JS.includes("prov-ring-bal prov-ring-credits"), "Non-currency bailian-api free tier card must render percentage ring instead of raw token count");
+  assert.ok(!PROV_JS.includes('剩 \' + esc(provFormatTokensCompact(rowFreeTier.totalRemainingTokens))'), "Table view free tier must render percentage instead of raw token count");
+  assert.ok(hudCss.includes(".prov-masonry-2col.is-ring-grid {\n  align-items: start;\n}") && hudCss.includes(".prov-ring-item.is-zero"), "CSS must keep ring grid inline-aligned and style 0% bold red");
 
   console.log("PASS: account_quota_scheme.test.js (all 6 scheme sections & acceptance checks verified)");
 } finally {

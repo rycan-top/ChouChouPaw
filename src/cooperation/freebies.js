@@ -35,6 +35,9 @@ export const FREEBIE_URLS = {
   gamerPowerJson: "https://www.gamerpower.com/api/giveaways?sort-by=date",
   appinnRss: "https://www.appinn.com/feed/",
   smzdmRss: "https://feed.smzdm.com/",
+  ithomeRss: "https://www.ithome.com/rss/",
+  dealnewsRss: "https://www.dealnews.com/?rss=1",
+  toys9to5Rss: "https://9to5toys.com/feed/",
   slickdealsRss:
     "https://slickdeals.net/newsearch.php?mode=frontpage&searcharea=deals&searchin=first&rss=1",
   dealabsRss: "https://www.dealabs.com/rss/hot",
@@ -257,7 +260,10 @@ const DIGITAL_GLOBAL_RE =
   /(software|app\b|game|steam|epic|gog\b|itch\.io|cloud|vps|hosting|domain|vpn|ai\b|api|llm|ebook|course|udemy|subscription|saas|license|github|jetbrains|microsoft|google|adobe|music|spotify|youtube|netflix|digital|pc\b|mac\b|ios|android|ps5|xbox|switch)/i;
 
 const LIFE_DEAL_SIGNAL_RE =
-  /(史低|历史低价|神券|国补|消费券|立减|满减|银行|云闪付|支付宝|外卖|美团|饿了么|京东|天猫|盒马|话费|宽带|会员|咖啡|奶茶|打车|出行|包邮|到手|折合|补贴)/i;
+  /(史低|历史低价|神券|国补|消费券|立减|满减|银行|云闪付|支付宝|外卖|美团|饿了么|京东|天猫|盒马|话费|宽带|会员|咖啡|奶茶|打车|出行|包邮|到手|折合|补贴|优惠|打折|特价|羊毛|拼车|权益|返现)/i;
+
+const ITHOME_LIFE_DEAL_RE =
+  /(到手|史低|历史低价|神券|国补|消费券|立减|满减|补贴|特价|直降|折合|包邮|优惠券|话费|宽带|开抢|首销|首发价|活动价|秒杀)/i;
 
 const CATEGORY_RULES = [
   {
@@ -1108,49 +1114,96 @@ async function fetchAppinnSoftware({ fetchFn, nowMs, cfg }) {
     .filter(Boolean);
 }
 
-async function fetchSmzdmLife({ fetchFn, nowMs, cfg }) {
-  const targetUrl = cfg.rsshub_base ? `${cfg.rsshub_base}/smzdm/ranking/pinlei/11/h24` : FREEBIE_URLS.smzdmRss;
-  const res = await safeFetch(targetUrl, {
+async function fetchV2exLifeDeals({ fetchFn, nowMs, cfg }) {
+  const res = await safeFetch(FREEBIE_URLS.v2exDealsJson, {
     fetchFn,
-    headers: { "User-Agent": RSS_UA, Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8" },
+    headers: { Accept: "application/json" },
   });
-  const xml = await res.text();
-  return parseRssItems(xml, 24)
-    .map((it) =>
+  const list = await res.json();
+  return (Array.isArray(list) ? list.slice(0, 30) : [])
+    .map((t) =>
       evaluateFreebieCandidate(
-        { ...it, source_label: cfg.rsshub_base ? "什么值得买 (RSSHub)" : "什么值得买" },
+        {
+          title: t?.title,
+          url: t?.url || (t?.id ? `https://www.v2ex.com/t/${t.id}` : ""),
+          summary: stripTags(t?.content || "").slice(0, 220),
+          published_at: t?.created ? new Date(Number(t.created) * 1000).toISOString() : undefined,
+          source_label: "V2EX · 生活羊毛",
+          metrics: { comments: Number(t?.replies || 0) },
+        },
         { nowMs, channel: "life_deals", customKeywords: cfg.custom_keywords, profile: cfg.profile },
       ),
     )
     .filter(Boolean);
 }
 
-async function fetchSlickdealsDigital({ fetchFn, nowMs, cfg }) {
-  const res = await safeFetch(FREEBIE_URLS.slickdealsRss, {
+async function fetchSmzdmLife({ fetchFn, nowMs, cfg }) {
+  const rssHeaders = {
+    "User-Agent": RSS_UA,
+    Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+  };
+  if (cfg.rsshub_base) {
+    try {
+      const res = await safeFetch(`${cfg.rsshub_base}/smzdm/ranking/pinlei/11/h24`, {
+        fetchFn,
+        headers: rssHeaders,
+      });
+      const xml = await res.text();
+      const items = parseRssItems(xml, 24)
+        .map((it) =>
+          evaluateFreebieCandidate(
+            { ...it, source_label: "什么值得买 (RSSHub)" },
+            { nowMs, channel: "life_deals", customKeywords: cfg.custom_keywords, profile: cfg.profile },
+          ),
+        )
+        .filter(Boolean);
+      if (items.length > 0) return items;
+    } catch {
+      // Fallback to IT之家好价 RSS below when RSSHub is unreachable.
+    }
+  }
+  const res = await safeFetch(FREEBIE_URLS.ithomeRss, {
+    fetchFn,
+    headers: rssHeaders,
+  });
+  const xml = await res.text();
+  return parseRssItems(xml, 50)
+    .filter((it) => ITHOME_LIFE_DEAL_RE.test(`${it.title || ""} ${it.summary || ""}`))
+    .map((it) =>
+      evaluateFreebieCandidate(
+        { ...it, source_label: "IT之家 · 好价" },
+        { nowMs, channel: "life_deals", customKeywords: cfg.custom_keywords, profile: cfg.profile },
+      ),
+    )
+    .filter(Boolean);
+}
+
+async function fetchDealNewsDigital({ fetchFn, nowMs, cfg }) {
+  const res = await safeFetch(FREEBIE_URLS.dealnewsRss, {
     fetchFn,
     headers: { "User-Agent": RSS_UA, Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8" },
   });
   const xml = await res.text();
-  return parseRssItems(xml, 20)
+  return parseRssItems(xml, 35)
     .map((it) =>
       evaluateFreebieCandidate(
-        { ...it, sub_group: "global_digital", source_label: "Slickdeals (数字)" },
+        { ...it, sub_group: "global_digital", source_label: "DealNews (数字)" },
         { nowMs, channel: "global_deals", customKeywords: cfg.custom_keywords, profile: cfg.profile },
       ),
     )
     .filter(Boolean);
 }
 
-async function fetchDealabsDigital({ fetchFn, nowMs, cfg }) {
-  const res = await safeFetch(FREEBIE_URLS.dealabsRss, {
+async function fetch9to5ToysDigital({ fetchFn, nowMs, cfg }) {
+  const res = await safeFetch(FREEBIE_URLS.toys9to5Rss, {
     fetchFn,
     headers: { "User-Agent": RSS_UA, Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8" },
   });
   const xml = await res.text();
-  return parseRssItems(xml, 20)
+  return parseRssItems(xml, 35)
     .map((it) =>
       evaluateFreebieCandidate(
-        { ...it, sub_group: "global_digital", source_label: "Dealabs · Pepper" },
+        { ...it, sub_group: "global_digital", source_label: "9to5Toys (数字)" },
         { nowMs, channel: "global_deals", customKeywords: cfg.custom_keywords, profile: cfg.profile },
       ),
     )
@@ -1186,9 +1239,10 @@ export const FREEBIE_SOURCES = [
   { key: "freebie_epic_games", label: "Epic 喜加一", channel: "software_game", fn: fetchEpicFreeGames },
   { key: "freebie_gamerpower", label: "GamerPower 限免", channel: "software_game", fn: fetchGamerPower },
   { key: "freebie_appinn", label: "小众软件限免", channel: "software_game", fn: fetchAppinnSoftware },
-  { key: "freebie_smzdm", label: "什么值得买", channel: "life_deals", fn: fetchSmzdmLife },
-  { key: "freebie_slickdeals", label: "Slickdeals 数字", channel: "global_deals", fn: fetchSlickdealsDigital },
-  { key: "freebie_dealabs", label: "Dealabs Pepper", channel: "global_deals", fn: fetchDealabsDigital },
+  { key: "freebie_v2ex_life", label: "V2EX 生活羊毛", channel: "life_deals", fn: fetchV2exLifeDeals },
+  { key: "freebie_smzdm", label: "IT之家好价 / 什么值得买", channel: "life_deals", fn: fetchSmzdmLife },
+  { key: "freebie_dealnews", label: "DealNews 数字", channel: "global_deals", fn: fetchDealNewsDigital },
+  { key: "freebie_9to5toys", label: "9to5Toys 数字", channel: "global_deals", fn: fetch9to5ToysDigital },
 ];
 
 /**

@@ -3432,23 +3432,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       compareHtml = "";
     }
 
-    // Desktop push is decided server-side by the quota alert engine
-    // (tier crossing / cooldown / re-arm, persisted). Only if server
-    // delivery failed do we fall back to the native app notification
-    // bridge, so the user never gets the same alert twice.
-    if (Array.isArray(data.quota_notifications) && data.quota_notifications.length
-      && window.webkit?.messageHandlers?.notifyLowQuota) {
-      const deliveries = Array.isArray(data.quota_notification_deliveries)
-        ? data.quota_notification_deliveries
-        : [];
-      data.quota_notifications.forEach((note, idx) => {
-        if (!deliveries[idx]?.ok) {
-          try {
-            window.webkit.messageHandlers.notifyLowQuota.postMessage({ title: note.title, body: note.body });
-          } catch {}
-        }
-      });
-    }
+    // Low-quota alerts are surfaced in-app only; do not push macOS system notifications here.
 
     // 2. Section 1: Antigravity Live / Archived Dual-Window Pools (with 待唤醒 pill + collapsible 子模型明细)
     const agySectionMeta = acct.is_live
@@ -3802,7 +3786,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       '<div class="quota-alert-card" style="display:flex;flex-direction:column;gap:10px;">' +
         '<div class="quota-alert-row">' +
           '<div style="min-width:0;flex:1;">' +
-            '<div class="quota-card-title" style="font-size:13px;">低额度桌面通知告警</div>' +
+            '<div class="quota-card-title" style="font-size:13px;">低额度告警</div>' +
             '<div class="card-meta">按模型独立选择监控窗口与阈值（同步自额度页）</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
@@ -4519,7 +4503,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           '</div>' +
         '</div>' +
         '<div class="quota-mgr-group quota-mgr-alert-group">' + rowsHtml + '</div>' +
-        '<div class="card-meta quota-mgr-alert-hint">跌破阈值时推送桌面通知，仅对当前账号生效。</div>';
+        '<div class="card-meta quota-mgr-alert-hint">跌破阈值时在面板内高亮提醒，仅对当前账号生效。</div>';
 
       box.querySelector("#btnBuiltinAcctAlertTest")?.addEventListener("click", () => sendTestQuotaAlert(dispName));
       box.querySelectorAll("[data-acct-alert-on]").forEach((inp) => {
