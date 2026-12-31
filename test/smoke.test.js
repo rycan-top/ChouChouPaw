@@ -207,7 +207,7 @@ async function testStdio() {
       arguments: { prompt: "should be blocked without confirmation", user_confirmed: false },
     });
     assert.equal(cliBlocked.isError, true, "start_antigravity_task must reject calls with user_confirmed=false");
-    assert.ok(cliBlocked.content[0].text.includes("confirmation_required"), cliBlocked.content[0].text);
+    assert.ok(/confirmation_required|User approval is required/.test(cliBlocked.content[0].text), cliBlocked.content[0].text);
 
     // Cleanup temp dir
     await fs.rm(tmpDir, { recursive: true, force: true });

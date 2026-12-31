@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { appendTransportAuditEvent, queryAuditLog } from "../src/audit.js";
 import { runWithCaller } from "../src/caller_context.js";
@@ -543,7 +544,7 @@ try {
       // Dual-process test: child process writes to same SQLite DB; parent observes continuous metering & stub
       const childScript = `
         import fs from "node:fs";
-        import { recordFileReadLedger, recordExplorationUsage } from ${JSON.stringify(path.resolve("src/exploration_governance.js"))};
+        import { recordFileReadLedger, recordExplorationUsage } from ${JSON.stringify(pathToFileURL(path.resolve("src/exploration_governance.js")).href)};
         const st = fs.statSync(${JSON.stringify(fileA)});
         const now = ${tNow + 6000};
         recordFileReadLedger({
