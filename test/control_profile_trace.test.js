@@ -163,9 +163,8 @@ try {
     });
     assert.equal(pipeWriteBlocked.isError, true, "write step inside do_all_process must be pause-blocked");
     const pipeBlockedJson = JSON.parse(pipeWriteBlocked.content[0].text);
-    assert.equal(pipeBlockedJson.results[0].ok, true);
-    assert.equal(pipeBlockedJson.results[1].ok, false);
-    assert.ok(pipeBlockedJson.results[1].output.includes("control_paused"));
+    assert.equal(pipeBlockedJson.ok, false, "do_all_process as a whole must be pause-blocked");
+    assert.ok(!fs.existsSync(path.join(tmpDir, "blocked2.txt")), "no step may execute while paused");
   } finally {
     await pausedClient.close();
     setControlPaused(false, "", ctrlPath);

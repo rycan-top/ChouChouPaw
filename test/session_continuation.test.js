@@ -258,5 +258,5 @@ try {
   console.log("session_continuation.test.js: all checks passed!");
 } finally {
   closeGovernanceDb();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows EBUSY: DB handle may still be closing */ }
 }

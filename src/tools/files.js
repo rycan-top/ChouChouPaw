@@ -2106,7 +2106,7 @@ export function registerFileTools(server) {
 
         const byFile = new Map();
         for (const line of hitLines) {
-          const m = line.match(/^([^:]+):(\d+):(.*)$/);
+          const m = line.match(/^(.+?):(\d+):(.*)$/);
           if (!m) continue;
           const abs = path.isAbsolute(m[1]) ? m[1] : path.resolve(ws, m[1]);
           if (isNoisyAssetPath(abs)) continue;

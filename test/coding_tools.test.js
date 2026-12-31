@@ -273,8 +273,8 @@ try {
   });
   assert.equal(pipeDisabled.isError, true);
   const pipeDisJson = JSON.parse(pipeDisabled.content[0].text);
-  assert.equal(pipeDisJson.executed_steps, 1);
-  assert.equal(pipeDisJson.stopped_early, true);
+  assert.equal(pipeDisJson.executed_steps, 0, "preflight must reject before executing any step");
+  assert.equal(pipeDisJson.preflight_failed, true);
 
   // Reject recursive do_all_process
   const pipeRecur = await client.callTool({
