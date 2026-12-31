@@ -38,7 +38,7 @@ const {
 } = await import("../src/cooperation/account_discovery.js");
 const { CLIENT_SCRIPT_PART: PROV_JS } = await import("../src/cooperation/web_client_providers.js");
 const routesSrc = fs.readFileSync(new URL("../src/cooperation/routes/providers.js", import.meta.url), "utf8");
-const hudCss = fs.readFileSync(new URL("../src/cooperation/hud/hud.css", import.meta.url), "utf8");
+const hudCss = fs.readFileSync(new URL("../src/cooperation/hud/hud.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 try {
   // Valid JS syntax check
