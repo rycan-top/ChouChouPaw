@@ -243,7 +243,37 @@ function fireDesktopNotification(title, message, sound = "Tink") {
   sendNotification(title, message, { sound }).catch(() => {});
 }
 
-export async function parseTranscriptSummary(conversationId, { baselineStepCount = 0, brainRoot = BRAIN_ROOT, tailChars = 6000 } = {}) {
+export function hashResponseContent(text) {
+  const normalized = String(text || "").trim();
+  if (!normalized) return null;
+  return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
+}
+
+function extractStepTimestampMs(step) {
+  if (!step || typeof step !== "object") return null;
+  const candidates = [step.completed_at, step.updated_at, step.timestamp, step.created_at, step.time, step.ts];
+  for (const val of candidates) {
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val > 1e12 ? val : val * 1000;
+    }
+    if (typeof val === "string" && val.trim()) {
+      const ms = Date.parse(val);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  return null;
+}
+
+export async function parseTranscriptSummary(
+  conversationId,
+  {
+    baselineStepCount = 0,
+    baselineFinalResponseHash = null,
+    submittedAt = null,
+    brainRoot = BRAIN_ROOT,
+    tailChars = 6000,
+  } = {},
+) {
   if (!conversationId || !GUID_RE.test(conversationId)) return null;
   const transcriptPath = path.join(brainRoot, conversationId, ".system_generated", "logs", "transcript.jsonl");
   let raw = "";
@@ -265,50 +295,103 @@ export async function parseTranscriptSummary(conversationId, { baselineStepCount
       // ignore partial trailing line while streaming
     }
   }
-  const relevant = steps.slice(Math.max(0, baselineStepCount));
+
+  const isZeroBasedIndex = steps.length > 0 && steps[0]?.step_index === 0;
+  let lastFinalResponseAll = null;
+  for (const s of steps) {
+    if (s.type === "PLANNER_RESPONSE" && (!Array.isArray(s.tool_calls) || s.tool_calls.length === 0)) {
+      if (typeof s.content === "string" && s.content.trim()) {
+        lastFinalResponseAll = s.content;
+      }
+    }
+  }
+  const lastFinalResponseHash = hashResponseContent(lastFinalResponseAll);
+  const allLastStep = steps[steps.length - 1] || null;
+  const lastTurnQuotaExhausted = Boolean(
+    (allLastStep &&
+      (allLastStep.status === "ERROR" || allLastStep.status === "FAILED") &&
+      detectQuotaExhaustedText(allLastStep.error || allLastStep.content)) ||
+      (allLastStep &&
+        allLastStep.type === "PLANNER_RESPONSE" &&
+        (!Array.isArray(allLastStep.tool_calls) || allLastStep.tool_calls.length === 0) &&
+        typeof allLastStep.content === "string" &&
+        detectQuotaExhaustedText(allLastStep.content)),
+  );
+
+  const safeBaseline = Math.max(0, baselineStepCount);
+  const relevant = steps.slice(safeBaseline);
+  const submittedAtMs = submittedAt ? Date.parse(submittedAt) : NaN;
+
   let inputTokens = 0;
   let cacheReadTokens = 0;
   let outputTokens = 0;
   let lastModel = null;
   let finalResponse = null;
   let finalStepStatus = null;
+  let responseStepIndex = null;
+  let responseIsQuotaError = false;
+  let hasValidNewFinal = false;
+  let staleFinalRejected = false;
+  let executed = false;
   let errorText = null;
   const recentTools = [];
 
-  for (const s of relevant) {
+  for (let idx = 0; idx < relevant.length; idx++) {
+    const s = relevant[idx];
+    const ordinal = safeBaseline + idx + 1;
+    const stepIndex = typeof s.step_index === "number" ? s.step_index : ordinal;
+    const stepTimeMs = extractStepTimestampMs(s);
+    const timeOk = !Number.isFinite(submittedAtMs) || stepTimeMs === null || stepTimeMs > submittedAtMs;
+
     if (typeof s.input_tokens === "number") inputTokens += s.input_tokens;
     if (typeof s.cache_read_tokens === "number") cacheReadTokens += s.cache_read_tokens;
     if (typeof s.output_tokens === "number") outputTokens += s.output_tokens;
     if (s.model) lastModel = s.model;
-    if (Array.isArray(s.tool_calls)) {
+
+    if (Array.isArray(s.tool_calls) && s.tool_calls.length > 0) {
+      if (timeOk) executed = true;
       for (const tc of s.tool_calls) {
         if (tc?.name) recentTools.push(tc.name);
       }
+    } else if ((s.type === "TOOL_CALL" || s.type === "TOOL_RESULT") && timeOk) {
+      executed = true;
     }
+
     if (s.type === "PLANNER_RESPONSE" && (!Array.isArray(s.tool_calls) || s.tool_calls.length === 0)) {
       if (typeof s.content === "string" && s.content.trim()) {
-        finalResponse = s.content;
-        finalStepStatus = s.status || null;
+        const contentHash = hashResponseContent(s.content);
+        const stepIndexOk =
+          ordinal > safeBaseline &&
+          (isZeroBasedIndex || typeof s.step_index !== "number" || s.step_index > safeBaseline);
+        const hashOk = !baselineFinalResponseHash || contentHash !== baselineFinalResponseHash;
+
+        if (stepIndexOk && timeOk && hashOk) {
+          finalResponse = s.content;
+          finalStepStatus = s.status || null;
+          responseStepIndex = stepIndex;
+          responseIsQuotaError = detectQuotaExhaustedText(s.content);
+          hasValidNewFinal = s.status === "DONE" && !responseIsQuotaError;
+        } else {
+          staleFinalRejected = true;
+        }
       }
     }
     if (s.status === "ERROR" || s.status === "FAILED") {
-      errorText = s.error || s.content || `Step ${s.step_index} ${s.status}`;
+      errorText = s.error || s.content || `Step ${stepIndex} ${s.status}`;
+    } else if (typeof s.error === "string" && s.error.trim()) {
+      errorText = s.error.trim();
     }
   }
 
   const lastStep = relevant[relevant.length - 1] || steps[steps.length - 1] || null;
+  const lastStepError =
+    lastStep && (lastStep.status === "ERROR" || lastStep.status === "FAILED")
+      ? lastStep.error || lastStep.content || null
+      : null;
   const hasPendingToolCall = Boolean(
-    lastStep && lastStep.type === "PLANNER_RESPONSE" && Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0,
+    lastStep && relevant.length > 0 && lastStep.type === "PLANNER_RESPONSE" && Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0,
   );
-  const hasNewFinal = Boolean(
-    lastStep &&
-      relevant.length > 0 &&
-      lastStep.type === "PLANNER_RESPONSE" &&
-      (!Array.isArray(lastStep.tool_calls) || lastStep.tool_calls.length === 0) &&
-      lastStep.status === "DONE" &&
-      typeof lastStep.content === "string" &&
-      lastStep.content.trim().length > 0,
-  );
+  const hasNewFinal = Boolean(relevant.length > 0 && hasValidNewFinal && !hasPendingToolCall);
 
   return {
     transcript_path: transcriptPath,
@@ -316,8 +399,11 @@ export async function parseTranscriptSummary(conversationId, { baselineStepCount
     new_steps: relevant.length,
     last_step_index: lastStep?.step_index ?? null,
     last_step_type: lastStep?.type ?? null,
-    last_step_status: lastStep?.status ?? null,
+    last_step_status: relevant.length > 0 ? lastStep?.status ?? null : null,
+    last_step_error: lastStepError,
     last_updated_at: mtimeMs ? new Date(mtimeMs).toISOString() : null,
+    last_final_response_hash: lastFinalResponseHash,
+    last_turn_quota_exhausted: lastTurnQuotaExhausted,
     model: lastModel,
     usage: {
       input_tokens: inputTokens,
@@ -325,8 +411,12 @@ export async function parseTranscriptSummary(conversationId, { baselineStepCount
       output_tokens: outputTokens,
     },
     recent_tools: recentTools.slice(-12),
+    executed,
     has_pending_tool_call: hasPendingToolCall,
     has_new_final: hasNewFinal,
+    stale_final_rejected: staleFinalRejected,
+    response_step_index: responseStepIndex,
+    response_is_quota_error: responseIsQuotaError,
     final_step_status: finalStepStatus,
     response: finalResponse ? truncateText(finalResponse, tailChars) : null,
     response_full_length: finalResponse ? finalResponse.length : 0,
@@ -339,6 +429,75 @@ export async function parseTranscriptSummary(conversationId, { baselineStepCount
     error: errorText,
     quota_exhausted: detectQuotaExhaustedText(`${errorText || ""}\n${finalResponse || ""}`),
   };
+}
+
+async function captureStableTranscriptBaseline(
+  conversationId,
+  { brainRoot = BRAIN_ROOT, maxAttempts = 5, intervalMs = 150, sleepFn = sleep } = {},
+) {
+  if (!conversationId || !GUID_RE.test(conversationId)) return null;
+  let prev = await parseTranscriptSummary(conversationId, { baselineStepCount: 0, brainRoot });
+  for (let i = 1; i < maxAttempts; i++) {
+    if (intervalMs > 0) await sleepFn(intervalMs);
+    const curr = await parseTranscriptSummary(conversationId, { baselineStepCount: 0, brainRoot });
+    const prevSteps = prev?.total_steps ?? 0;
+    const currSteps = curr?.total_steps ?? 0;
+    const prevHash = prev?.last_final_response_hash ?? null;
+    const currHash = curr?.last_final_response_hash ?? null;
+    prev = curr;
+    if (prevSteps === currSteps && prevHash === currHash) {
+      return curr;
+    }
+  }
+  return prev;
+}
+
+async function findLatestTaskForConversation(conversationId, tasksRoot = DESKTOP_TASKS_ROOT) {
+  if (!conversationId) return null;
+  let entries;
+  try {
+    entries = await fsp.readdir(tasksRoot, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const dirs = entries
+    .filter((e) => e.isDirectory() && e.name.startsWith("desk_"))
+    .map((e) => e.name)
+    .sort()
+    .reverse();
+
+  let bestMeta = null;
+  let bestTime = -1;
+  for (const name of dirs) {
+    try {
+      const meta = await readTaskMeta(path.join(tasksRoot, name));
+      if (meta?.conversation_id !== conversationId) continue;
+      const t = Date.parse(meta.finished_at || meta.started_at || "") || 0;
+      if (!bestMeta || t > bestTime) {
+        bestMeta = meta;
+        bestTime = t;
+      }
+    } catch {
+      // skip unreadable task meta
+    }
+  }
+  return bestMeta;
+}
+
+async function assertConversationNotQuotaExhausted(conversationId, { tasksRoot = DESKTOP_TASKS_ROOT, brainRoot = BRAIN_ROOT } = {}) {
+  if (!conversationId) return;
+  const latestMeta = await findLatestTaskForConversation(conversationId, tasksRoot);
+  if (latestMeta?.quota_exhausted === true || latestMeta?.failure_reason === "quota_exhausted") {
+    throw new Error(
+      `Target conversation ${conversationId} is quota-exhausted (last task ${latestMeta.task_id}). Refusing to append to an exhausted conversation; please start a new conversation instead.`,
+    );
+  }
+  const preTranscript = await parseTranscriptSummary(conversationId, { baselineStepCount: 0, brainRoot });
+  if (preTranscript?.last_turn_quota_exhausted) {
+    throw new Error(
+      `Target conversation ${conversationId} ended with a quota-exhausted error in transcript. Refusing to append to an exhausted conversation; please start a new conversation instead.`,
+    );
+  }
 }
 
 async function readTaskMeta(taskDir) {
@@ -499,6 +658,12 @@ export async function runStartDesktopTask(
   const getPort = deps.readDevToolsPort || readDevToolsPort;
   const getPages = deps.listDesktopPages || listDesktopPages;
   const connectCdp = deps.connectCdp || ((url) => DesktopCdpSession.connect(url));
+  const sleepFn = deps.sleep || sleep;
+
+  // P1-1: Pre-check target conversation before connecting/submitting when explicitly appending
+  if (conversation_id) {
+    await assertConversationNotQuotaExhausted(conversation_id, { tasksRoot, brainRoot });
+  }
 
   let effectiveWorkspace = null;
   try {
@@ -569,10 +734,24 @@ export async function runStartDesktopTask(
       throw new Error("Antigravity Desktop composer input ([data-testid='agent-input-box']) is not ready.");
     }
 
+    // P1-1: If appending to current open conversation (new_conversation === false), pre-check quota status
+    const targetCidForBaseline = conversation_id || baseline.conversation_id || null;
+    if (!conversation_id && new_conversation === false && targetCidForBaseline) {
+      await assertConversationNotQuotaExhausted(targetCidForBaseline, { tasksRoot, brainRoot });
+    }
+
+    // P0-2: Wait for transcript to stabilize before capturing baseline (steps + final response hash + conversation ID)
     const preTranscript = baseline.conversation_id
-      ? await parseTranscriptSummary(baseline.conversation_id, { baselineStepCount: 0, brainRoot })
+      ? await captureStableTranscriptBaseline(baseline.conversation_id, {
+          brainRoot,
+          intervalMs: deps.baselinePollIntervalMs ?? 150,
+          sleepFn,
+        })
       : null;
-    const baselineStepCount = preTranscript?.total_steps || 0;
+    let baselineConversationId = baseline.conversation_id || null;
+    let baselineStepCount = preTranscript?.total_steps || 0;
+    let baselineFinalResponseHash = preTranscript?.last_final_response_hash || null;
+    let baselineResponseCount = baseline.response_count || 0;
 
     const now = new Date();
     const stamp = now.toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
@@ -626,9 +805,10 @@ export async function runStartDesktopTask(
     });
 
     await session.send("Input.insertText", { text: fullPrompt });
-    await sleep(150);
+    await sleepFn(150);
 
     // 4. Click enabled send button (or dispatch Enter fallback)
+    const submittedAt = new Date().toISOString();
     let submitted = null;
     for (let i = 0; i < 8; i++) {
       submitted = await session.evalJson(`(() => {
@@ -667,6 +847,14 @@ export async function runStartDesktopTask(
       }
     }
 
+    // P0-2: If baseline conversation differs from resolved task conversation, reset baseline instead of carrying over old counts
+    if (resolvedCid && baselineConversationId && resolvedCid !== baselineConversationId) {
+      baselineConversationId = resolvedCid;
+      baselineStepCount = 0;
+      baselineFinalResponseHash = null;
+      baselineResponseCount = 0;
+    }
+
     const meta = {
       task_id: taskId,
       kind: "desktop",
@@ -676,16 +864,21 @@ export async function runStartDesktopTask(
       target_id: target.id || null,
       target_title: target.title || null,
       submitted_via: submitted.via,
+      submitted_at: submittedAt,
       images_count: staged.files.length,
       images_attached_via: attachRes.via,
       images: staged.files.map((f) => f.path),
       has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
+      baseline_conversation_id: baselineConversationId,
       baseline_step_count: baselineStepCount,
-      baseline_response_count: baseline.response_count || 0,
+      baseline_final_response_hash: baselineFinalResponseHash,
+      baseline_response_count: baselineResponseCount,
       notify: Boolean(notify),
       notified: false,
       prompt: fullPrompt,
       status: "running",
+      quota_exhausted: false,
+      failure_reason: null,
       started_at: now.toISOString(),
       finished_at: null,
     };
@@ -716,6 +909,8 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
   const getPages = deps.listDesktopPages || listDesktopPages;
   const connectCdp = deps.connectCdp || ((url) => DesktopCdpSession.connect(url));
 
+  const notifyFn = deps.sendNotification || fireDesktopNotification;
+
   let taskDir = null;
   let meta = null;
   if (!conversation_id || (task_id && task_id !== "latest")) {
@@ -729,10 +924,18 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
     throw new Error(`Desktop task not found: ${task_id}`);
   }
 
+  // P0-2: Reset baseline if baseline_conversation_id mismatches actual task conversation
+  const baselineCidMismatch = Boolean(cid && meta?.baseline_conversation_id && cid !== meta.baseline_conversation_id);
+  const effectiveBaselineStepCount = baselineCidMismatch ? 0 : (meta?.baseline_step_count || 0);
+  const effectiveBaselineHash = baselineCidMismatch ? null : (meta?.baseline_final_response_hash || null);
+  const effectiveBaselineResponseCount = baselineCidMismatch ? 0 : (meta?.baseline_response_count || 0);
+
   // 1. Read official transcript.jsonl summary
   const transcript = cid
     ? await parseTranscriptSummary(cid, {
-        baselineStepCount: meta?.baseline_step_count || 0,
+        baselineStepCount: effectiveBaselineStepCount,
+        baselineFinalResponseHash: effectiveBaselineHash,
+        submittedAt: meta?.submitted_at || meta?.started_at || null,
         brainRoot,
         tailChars: tail_chars,
       })
@@ -758,38 +961,95 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
     // UI probe is best-effort; transcript still works even if window was minimized/closed
   }
 
-  // 3. Reconcile status
-  let status = meta?.status || "unknown";
+  // 3. Reconcile status (P0-1: compute quota_exhausted BEFORE status; P0-2/P0-3: require valid new response & execution evidence)
   const isGenerating = Boolean(uiProbe?.is_generating);
   const uiHasNewResp = Boolean(
-    uiProbe?.on_target && meta && typeof uiProbe.response_count === "number" && uiProbe.response_count > (meta.baseline_response_count || 0),
+    uiProbe?.on_target && meta && typeof uiProbe.response_count === "number" && uiProbe.response_count > effectiveBaselineResponseCount,
   );
+  const executed = Boolean(transcript?.executed);
+  const rawResponse =
+    transcript?.response || (uiHasNewResp && !transcript?.stale_final_rejected ? uiProbe?.last_response_preview : null) || null;
+  const responseIsQuotaError = Boolean(
+    transcript?.response_is_quota_error || (rawResponse && detectQuotaExhaustedText(rawResponse)),
+  );
+  const quotaExhausted = Boolean(transcript?.quota_exhausted || responseIsQuotaError);
+
+  const lastStepIsError = transcript?.last_step_status === "ERROR" || transcript?.last_step_status === "FAILED";
+  const lastStepIsQuotaError = Boolean(
+    lastStepIsError && detectQuotaExhaustedText(transcript?.last_step_error || transcript?.error || ""),
+  );
+  const uiResponseMatchesBaseline = Boolean(
+    !transcript?.has_new_final &&
+      uiHasNewResp &&
+      effectiveBaselineHash &&
+      uiProbe?.last_response_preview &&
+      hashResponseContent(uiProbe.last_response_preview) === effectiveBaselineHash,
+  );
+  const canCompleteViaUi = Boolean(
+    !isGenerating &&
+      uiHasNewResp &&
+      !transcript?.stale_final_rejected &&
+      !uiResponseMatchesBaseline &&
+      !responseIsQuotaError,
+  );
+  const hasValidFinal = Boolean(transcript?.has_new_final || canCompleteViaUi);
+
+  let status = meta?.status || "unknown";
+  let failureReason = meta?.failure_reason || null;
 
   if (isGenerating || transcript?.has_pending_tool_call || transcript?.last_step_status === "RUNNING") {
     status = "running";
-  } else if (transcript?.last_step_status === "ERROR" || transcript?.last_step_status === "FAILED") {
+    failureReason = null;
+  } else if (quotaExhausted && (!executed || responseIsQuotaError || !hasValidFinal)) {
     status = "failed";
+    failureReason = "quota_exhausted";
+  } else if (lastStepIsError && !(executed && hasValidFinal && quotaExhausted && lastStepIsQuotaError)) {
+    status = "failed";
+    failureReason = quotaExhausted ? "quota_exhausted" : "step_error";
   } else if (transcript?.last_step_status === "CANCELLED") {
     status = "cancelled";
-  } else if (transcript?.has_new_final || (!isGenerating && uiHasNewResp)) {
+    failureReason = null;
+  } else if (hasValidFinal) {
     status = "completed";
+    failureReason = null;
   } else if (meta?.status === "running") {
     status = "running";
+    failureReason = null;
   }
 
-  const quotaExhausted = Boolean(transcript?.quota_exhausted);
-  if (meta && taskDir && status !== meta.status) {
+  const metaChanged = Boolean(
+    meta &&
+      taskDir &&
+      (status !== meta.status ||
+        Boolean(meta.quota_exhausted) !== quotaExhausted ||
+        (meta.failure_reason || null) !== failureReason ||
+        baselineCidMismatch),
+  );
+  if (metaChanged) {
     meta.status = status;
+    meta.quota_exhausted = quotaExhausted;
+    meta.failure_reason = failureReason;
+    if (baselineCidMismatch) {
+      meta.baseline_conversation_id = cid;
+      meta.baseline_step_count = 0;
+      meta.baseline_final_response_hash = null;
+      meta.baseline_response_count = 0;
+    }
     if (status === "completed" || status === "failed" || status === "cancelled") {
       meta.finished_at = meta.finished_at || new Date().toISOString();
       if (meta.notify && !meta.notified) {
         meta.notified = true;
         const proj = meta.workspace_dir ? path.basename(meta.workspace_dir) : "Antigravity";
-        fireDesktopNotification(
-          `Antigravity Desktop ${status === "completed" ? "任务完成" : "任务结束"} (${proj})`,
-          `任务 ${meta.task_id} 状态：${status}`,
-          status === "completed" ? "Tink" : "Pop",
-        );
+        const title =
+          status === "completed"
+            ? `Antigravity Desktop 任务完成 (${proj})`
+            : status === "failed"
+              ? `Antigravity Desktop 任务失败 (${proj})`
+              : `Antigravity Desktop 任务取消 (${proj})`;
+        const body = failureReason
+          ? `任务 ${meta.task_id} 状态：${status}（${failureReason}）`
+          : `任务 ${meta.task_id} 状态：${status}`;
+        notifyFn(title, body, status === "completed" ? "Tink" : "Pop");
       }
     }
     await writeTaskMeta(taskDir, meta);
@@ -799,22 +1059,32 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
   const endMs = meta?.finished_at ? Date.parse(meta.finished_at) : Date.now();
   const elapsedSeconds = Number.isFinite(startMs) ? Number(((endMs - startMs) / 1000).toFixed(1)) : null;
 
-  const fullResponse = transcript?.response || (uiHasNewResp ? uiProbe?.last_response_preview : null) || null;
+  const isQuotaFailed = status === "failed" && failureReason === "quota_exhausted";
+  const finalResponseOut = isQuotaFailed ? null : rawResponse;
+  const finalErrorOut = isQuotaFailed
+    ? transcript?.error || (responseIsQuotaError ? rawResponse : null) || "Quota exhausted before task execution."
+    : transcript?.error || null;
+  const responseStepIndexOut = isQuotaFailed ? null : (transcript?.response_step_index ?? null);
+
   if (status === "running") {
     const newSteps = transcript?.new_steps ?? null;
     const unchanged = typeof since_steps === "number" && typeof newSteps === "number" && newSteps <= since_steps;
-    const preview = fullResponse ? String(fullResponse).slice(-240) : null;
+    const preview = finalResponseOut ? String(finalResponseOut).slice(-240) : null;
     return {
       task_id: meta?.task_id || null,
       status,
       is_generating: isGenerating,
       quota_exhausted: quotaExhausted,
+      executed,
       conversation_id: cid,
       elapsed_seconds: elapsedSeconds,
+      baseline_step_count: effectiveBaselineStepCount,
       new_steps: newSteps,
+      response_step_index: responseStepIndexOut,
+      failure_reason: failureReason,
       ...(unchanged ? { unchanged: true } : { recent_tools: (transcript?.recent_tools || []).slice(-2) }),
       ...(preview && !unchanged ? { response_preview: preview } : {}),
-      error: transcript?.error || null,
+      error: finalErrorOut,
       ...(uiProbe
         ? {
             ui_state: {
@@ -832,17 +1102,21 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
     status,
     is_generating: isGenerating,
     quota_exhausted: quotaExhausted,
+    executed,
     conversation_id: cid,
     workspace_dir: meta?.workspace_dir || null,
     elapsed_seconds: elapsedSeconds,
     model: transcript?.model || null,
     usage: transcript?.usage || null,
+    baseline_step_count: effectiveBaselineStepCount,
     new_steps: transcript?.new_steps ?? null,
+    response_step_index: responseStepIndexOut,
+    failure_reason: failureReason,
     recent_tools: (transcript?.recent_tools || []).slice(-5),
-    response: fullResponse,
-    ...(transcript?.response_truncated ? { response_truncated: true } : {}),
-    ...(transcript?.full_output_path ? { full_output_path: transcript.full_output_path } : {}),
-    error: transcript?.error || null,
+    response: finalResponseOut,
+    ...(!isQuotaFailed && transcript?.response_truncated ? { response_truncated: true } : {}),
+    ...(!isQuotaFailed && transcript?.full_output_path ? { full_output_path: transcript.full_output_path } : {}),
+    error: finalErrorOut,
   };
 }
 

@@ -196,6 +196,18 @@
   let tunnelLocalSavedAddrs = {};
   let embeddedTsState = null;
   let embeddedTsBusy = false;
+  function notifyEmbeddedTsSync() {
+    try { window.__gcSyncEmbeddedTsUi?.(embeddedTsState, embeddedTsBusy); } catch {}
+  }
+  window.__gcOnEmbeddedTsStateUpdated = (comp, busy) => {
+    if (comp && typeof comp === "object") embeddedTsState = comp;
+    if (typeof busy === "boolean") embeddedTsBusy = busy;
+    const activeEl = document.activeElement;
+    const isTypingTunnel = tunnelUrlEditing && activeEl && activeEl.id === "tunnelFullUrlInput";
+    if (!isTypingTunnel) {
+      renderTunnelSelector();
+    }
+  };
   function getLocalSavedNetAddr(targetKey) {
     if (!targetKey) return "";
     if (tunnelLocalSavedAddrs[targetKey]) return tunnelLocalSavedAddrs[targetKey];
@@ -656,13 +668,16 @@
             (st.version ? '<span class="card-meta" style="margin-left:auto;">v' + esc(st.version) + '</span>' : '') +
           '</div>'
         : "";
-      return (
+      const badgeHtml = isSelectedToolInstalled
+        ? ""
+        : '<span class="ops-net-embedded-badge">推荐</span>';
+      const cardHtml =
         '<div class="ops-net-embedded-card' + (isReady ? ' is-ready' : (isError ? ' is-err' : '')) + '" id="embeddedTailscaleCard">' +
           '<div class="ops-net-embedded-head">' +
             '<div class="ops-net-embedded-title">' +
               '<span class="ink-dot ' + dotCls + '"></span>' +
               '<strong>内嵌公网直连（免装软件）</strong>' +
-              '<span class="ops-net-embedded-badge">推荐</span>' +
+              badgeHtml +
             '</div>' +
             '<label class="ops-net-switch" title="开启后按需下载约 21MB 内嵌组件并获得固定公网地址；关闭立即断开">' +
               '<input type="checkbox" id="chkEmbeddedTsToggle"' + (st.enabled ? ' checked' : '') + (embeddedTsBusy ? ' disabled' : '') + ' />' +
@@ -672,13 +687,23 @@
           bodyHtml +
           coexistNote +
           manageActionsHtml +
-        '</div>'
-      );
+        '</div>';
+      const shouldFold = isSelectedToolInstalled && !st.enabled && !isReady && !isDownloading && !isVerifying && !isWaitingLogin && !isWaitingFunnel && !isProbing;
+      if (shouldFold) {
+        return (
+          '<details class="ops-net-embedded-fold" style="margin-top:10px;">' +
+            '<summary class="card-meta" style="cursor:pointer;user-select:none;padding:4px 2px;">高级选项：内嵌公网直连（免装软件，本机已装 Tailscale 时通常无需开启）</summary>' +
+            '<div style="margin-top:8px;">' + cardHtml + '</div>' +
+          '</details>'
+        );
+      }
+      return cardHtml;
     })();
 
+    const showEmbeddedAbove = selectedTab === "tailscale" && !isSelectedToolInstalled;
     const panelHtml =
       '<div class="ops-net-card ops-net-detail-panel">' +
-        embeddedTsCardHtml +
+        (showEmbeddedAbove ? embeddedTsCardHtml : "") +
         '<div class="ops-net-status-row">' +
           '<span class="ops-net-status-main">' +
             '<span class="ink-dot ' + panelStatusDot + '"></span>' +
@@ -692,6 +717,7 @@
         '</div>' +
         selfHealNoticeHtml +
         panelAddrBlock +
+        (!showEmbeddedAbove ? embeddedTsCardHtml : "") +
       '</div>';
 
 
@@ -841,6 +867,7 @@
       embeddedToggle.addEventListener("change", async () => {
         const wantOn = Boolean(embeddedToggle.checked);
         embeddedTsBusy = true;
+        notifyEmbeddedTsSync();
         renderTunnelSelector();
         try {
           const res = await api("/api/cooperation/components/tailscale-helper/toggle", {
@@ -853,6 +880,7 @@
           toast("操作失败：" + (err?.message || "请重试"));
         } finally {
           embeddedTsBusy = false;
+          notifyEmbeddedTsSync();
           renderTunnelSelector();
         }
       });
@@ -862,6 +890,7 @@
         const res = await api("/api/cooperation/components/tailscale-helper/cancel", { method: "POST" });
         if (res?.component) embeddedTsState = res.component;
         toast("已取消下载");
+        notifyEmbeddedTsSync();
         renderTunnelSelector();
       } catch (err) {
         toast(err?.message || "取消失败");
@@ -871,6 +900,7 @@
       try {
         const res = await api("/api/cooperation/components/tailscale-helper/retry", { method: "POST" });
         if (res?.component) embeddedTsState = res.component;
+        notifyEmbeddedTsSync();
         renderTunnelSelector();
       } catch (err) {
         toast(err?.message || "重试失败");
@@ -903,6 +933,7 @@
       );
       if (!ok) return;
       embeddedTsBusy = true;
+      notifyEmbeddedTsSync();
       renderTunnelSelector();
       try {
         const res = await api("/api/cooperation/components/tailscale-helper/switch-account", { method: "POST" });
@@ -912,6 +943,7 @@
         toast(err?.message || "换账号失败");
       } finally {
         embeddedTsBusy = false;
+        notifyEmbeddedTsSync();
         renderTunnelSelector();
       }
     });
@@ -922,6 +954,7 @@
       );
       if (!ok) return;
       embeddedTsBusy = true;
+      notifyEmbeddedTsSync();
       renderTunnelSelector();
       try {
         const res = await api("/api/cooperation/components/tailscale-helper/remove", {
@@ -934,6 +967,7 @@
         toast(err?.message || "删除失败");
       } finally {
         embeddedTsBusy = false;
+        notifyEmbeddedTsSync();
         renderTunnelSelector();
       }
     });
@@ -1409,7 +1443,10 @@
       ]);
       tunnelState = stRes;
       if (optRes?.options) tunnelOptionsView = optRes;
-      if (compRes?.component) embeddedTsState = compRes.component;
+      if (compRes?.component) {
+        embeddedTsState = compRes.component;
+        notifyEmbeddedTsSync();
+      }
       renderTunnelSelector();
       renderMcpStatusPill();
       // Auto-apply safety net after startup/reinstall: strictly honor the saved active_provider
@@ -2480,10 +2517,22 @@
       }
       const res = await api("/api/cooperation/schema-status");
       if (res?.needs_resync && window.__MCP_ENABLED__ !== false) {
-        const changed = Array.isArray(res.changed_tools) && res.changed_tools.length
-          ? "（变更：" + res.changed_tools.slice(0, 4).join("、") + (res.changed_tools.length > 4 ? " 等" : "") + "）"
-          : "";
-        textEl.textContent = "MCP 工具定义已更新" + changed + "，请在 Gemini.app 重新同步连接器";
+        const parts = [];
+        if (Array.isArray(res.added_tools) && res.added_tools.length) {
+          parts.push("新增 " + res.added_tools.slice(0, 3).join("、"));
+        }
+        if (Array.isArray(res.removed_tools) && res.removed_tools.length) {
+          parts.push("移除 " + res.removed_tools.slice(0, 3).join("、"));
+        }
+        if (Array.isArray(res.modified_tools) && res.modified_tools.length) {
+          parts.push("参数变更 " + res.modified_tools.slice(0, 3).join("、"));
+        }
+        const detail = parts.length
+          ? "（" + parts.join("，") + "）"
+          : (Array.isArray(res.changed_tools) && res.changed_tools.length
+              ? "（" + res.changed_tools.slice(0, 4).join("、") + (res.changed_tools.length > 4 ? " 等" : "") + "）"
+              : "");
+        textEl.textContent = "MCP 工具结构已更新" + detail + "。请在 Gemini 里重新同步连接器后使用新工具；不重连也不影响现有工具。";
         banner.style.display = "flex";
       } else {
         banner.style.display = "none";
@@ -4853,6 +4902,7 @@
       }
     } else if (evtName === "component_updated" && payload?.component === "tailscale-helper") {
       embeddedTsState = payload;
+      notifyEmbeddedTsSync();
       const activeEl = document.activeElement;
       const isTypingTunnel = tunnelUrlEditing && activeEl && activeEl.id === "tunnelFullUrlInput";
       if (!isTypingTunnel) {

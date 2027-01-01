@@ -197,7 +197,19 @@ extension AppDelegate {
         }
     }
 
-    /// Resolve active server root: prefer `~/.chouchoupaw/hot-server` when valid, healthy, and build >= bundled build (decoupled from semver).
+    func shellVersion3(_ raw: String) -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+            .components(separatedBy: "-").first ?? "0.0.0"
+        let parts = clean.split(separator: ".").map { Int($0) ?? 0 }
+        let a = parts.count > 0 ? parts[0] : 0
+        let b = parts.count > 1 ? parts[1] : 0
+        let c = parts.count > 2 ? parts[2] : 0
+        return "\(a).\(b).\(c)"
+    }
+
+    /// Resolve active server root: prefer `~/.chouchoupaw/hot-server` when valid, healthy, targeting the current shell version,
+    /// and either its 4-segment hot version is newer than the shell version or its build timestamp >= bundled build.
     func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotVersion: String, hotBuild: String) {
         let fm = FileManager.default
         let hotRoot = hotServerRootURL()
@@ -212,12 +224,16 @@ extension AppDelegate {
             let hotVer = (obj["version"] as? String) ?? ""
             let hotBuild = (obj["build"] as? String) ?? ""
             let bundledBuild = (Bundle.main.infoDictionary?["GCBundledBuild"] as? String) ?? ""
-            // Decoupled from semver: hot bundles shadow bundled JS whenever their build timestamp
-            // is >= bundled build (YYYYMMDDHHMMSS-<commit> compares lexicographically).
-            let hotIsStale = !bundledBuild.isEmpty && (hotBuild.isEmpty || hotBuild < bundledBuild)
+            let shellVer = appShortVersion()
+            let hotMatchesShell = hotVer.isEmpty || shellVersion3(hotVer) == shellVersion3(shellVer)
+            let hotVersionNewer = !hotVer.isEmpty && compareSemverStrings(hotVer, shellVer) > 0
+            // Prefer hot-server when it matches the current 3-segment shell and either carries a newer
+            // 4-segment hot version (e.g. 1.7.3.1 > 1.7.3) or a build timestamp >= bundled build.
+            let buildIsFresh = bundledBuild.isEmpty || (!hotBuild.isEmpty && hotBuild >= bundledBuild)
+            let hotIsStale = !hotMatchesShell || (!hotVersionNewer && !buildIsFresh)
             if !hotBuild.isEmpty && !hotIsStale {
                 ensureHotNodeModulesSymlink(at: hotRoot)
-                return (hotRoot, hotEntry, true, hotVer.isEmpty ? appShortVersion() : hotVer, hotBuild)
+                return (hotRoot, hotEntry, true, hotVer.isEmpty ? shellVer : hotVer, hotBuild)
             }
         }
         let bundledRoot = embeddedServerRootURL()
@@ -300,10 +316,14 @@ extension AppDelegate {
             var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
             req.setValue("ChouChouPaw-Updater", forHTTPHeaderField: "User-Agent")
             var progressObs: NSKeyValueObservation?
+            var progressTimer: DispatchSourceTimer?
             var lastReportedPct = -1
+            var lastReportedBytes: Int64 = -1
             let task = hotSession.dataTask(with: req) { [weak self] data, response, error in
                 progressObs?.invalidate()
                 progressObs = nil
+                progressTimer?.cancel()
+                progressTimer = nil
                 guard let self else {
                     hotSession.finishTasksAndInvalidate()
                     return
@@ -446,9 +466,52 @@ extension AppDelegate {
                     let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
                     if pct != lastReportedPct {
                         lastReportedPct = pct
-                        self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载热更新 \(pct)%", percent: pct, mode: "hot")
+                        self?.notifyShellUpdateProgress(
+                            stage: "downloading",
+                            message: "正在下载热更新 \(pct)%",
+                            percent: pct,
+                            mode: "hot",
+                            receivedBytes: task.countOfBytesReceived > 0 ? task.countOfBytesReceived : nil,
+                            totalBytes: task.countOfBytesExpectedToReceive > 0 ? task.countOfBytesExpectedToReceive : nil
+                        )
                     }
                 }
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                timer.schedule(deadline: .now() + 0.35, repeating: 0.35)
+                timer.setEventHandler { [weak self, weak task] in
+                    guard let self, let task else { return }
+                    let rec = task.countOfBytesReceived
+                    let exp = task.countOfBytesExpectedToReceive
+                    if exp > 0 {
+                        let pct = max(0, min(99, Int((Double(rec) / Double(exp) * 100.0).rounded())))
+                        if pct != lastReportedPct || rec != lastReportedBytes {
+                            lastReportedPct = pct
+                            lastReportedBytes = rec
+                            self.notifyShellUpdateProgress(
+                                stage: "downloading",
+                                message: "正在下载热更新 \(pct)%",
+                                percent: pct,
+                                mode: "hot",
+                                receivedBytes: rec,
+                                totalBytes: exp
+                            )
+                        }
+                    } else if rec > 0 && rec != lastReportedBytes {
+                        lastReportedBytes = rec
+                        let kb = max(1, Int((Double(rec) / 1024.0).rounded()))
+                        self.notifyShellUpdateProgress(
+                            stage: "downloading",
+                            message: "正在下载热更新…",
+                            percent: nil,
+                            mode: "hot",
+                            receivedBytes: rec,
+                            totalBytes: nil
+                        )
+                        _ = kb
+                    }
+                }
+                timer.resume()
+                progressTimer = timer
             }
             task.resume()
         }

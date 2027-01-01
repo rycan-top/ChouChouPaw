@@ -59,14 +59,24 @@ try {
   const second = await checkRuntimeSchemaChange(stateFile);
   assert.equal(second.needs_resync, false, "unchanged schema stays silent");
 
-  // Simulate previous release having an older read_file hash
+  // Simulate description-only drift -> must auto-acknowledge silently without banner
+  const descOnly = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  descOnly.acknowledged_sha256 = "1111111111111111";
+  descOnly.acknowledged_per_tool.read_file = "deschash";
+  fs.writeFileSync(stateFile, JSON.stringify(descOnly, null, 2), "utf8");
+  const descRes = await checkRuntimeSchemaChange(stateFile);
+  assert.equal(descRes.needs_resync, false, "description-only drift must stay silent");
+  assert.equal(descRes.change_level, "description", "must report description-only change level");
+
+  // Simulate structural drift (tool name / inputSchema changed) -> must flag needs_resync
   const mutated = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-  mutated.acknowledged_sha256 = "0000000000000000";
-  mutated.acknowledged_per_tool.read_file = "oldhash";
+  mutated.acknowledged_structural_sha256 = "0000000000000000";
+  mutated.acknowledged_per_tool_structural.read_file = "oldhash";
   fs.writeFileSync(stateFile, JSON.stringify(mutated, null, 2), "utf8");
 
   const drift = await checkRuntimeSchemaChange(stateFile);
-  assert.equal(drift.needs_resync, true, "changed schema must flag needs_resync");
+  assert.equal(drift.needs_resync, true, "structural schema change must flag needs_resync");
+  assert.equal(drift.change_level, "structural", "must report structural change level");
   assert.ok(drift.changed_tools.includes("read_file"), "must identify exact changed tool");
 
   const acked = await acknowledgeRuntimeSchema(stateFile);

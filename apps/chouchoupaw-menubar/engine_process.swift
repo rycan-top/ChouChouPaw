@@ -555,7 +555,8 @@ extension AppDelegate {
                         ? "内置服务运行中（\(modeLabel)）"
                         : "外部服务已连接 (:\(port))"
                     self.serverReadyLoaded = true
-                    self.webView.load(URLRequest(url: self.cooperationURL))
+                    let req = URLRequest(url: self.cooperationURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15.0)
+                    self.webView.load(req)
                 } else if attemptsRemaining > 0 && !self.isTerminatingApp {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                         self?.pollUntilServerReady(attemptsRemaining: attemptsRemaining - 1)

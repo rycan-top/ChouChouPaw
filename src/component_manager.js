@@ -33,6 +33,7 @@ export const DEFAULT_COMPONENT_MANIFEST_PUBLIC_KEY_B64 =
 
 export const ERROR_CODE_MESSAGES = Object.freeze({
   download_failed: "组件下载失败，检查网络后重试",
+  manifest_not_published: "内嵌组件暂未发布，请优先使用本机 Tailscale 软件",
   checksum_mismatch: "下载的组件校验不通过，已删除，请重试",
   manifest_invalid: "组件清单签名校验未通过，已中止下载",
   manifest_expired: "组件清单已过期，请稍后重试或检查系统时间",
@@ -370,7 +371,11 @@ export class EmbeddedTailscaleManager extends EventEmitter {
           this.fetchImpl(`${url}.sig`, { cache: "no-store", signal }),
         ]);
         if (!manifestRes.ok || !sigRes.ok) {
-          lastError = { code: "download_failed", detail: `HTTP ${manifestRes.status}/${sigRes.status}` };
+          const isNotFound = manifestRes.status === 404 || sigRes.status === 404;
+          lastError = {
+            code: isNotFound ? "manifest_not_published" : "download_failed",
+            detail: `HTTP ${manifestRes.status}/${sigRes.status}`,
+          };
           continue;
         }
         const rawBytes = Buffer.from(await manifestRes.arrayBuffer());
@@ -405,10 +410,16 @@ export class EmbeddedTailscaleManager extends EventEmitter {
       }
     }
     this._appendLog("ERROR", "manifest_fetch_failed", lastError?.detail || "");
+    const errCode = lastError?.code || "download_failed";
+    const detailReason = String(lastError?.detail || "").trim().slice(0, 120);
+    const baseMsg = mapErrorCodeToMessage(errCode);
     return {
       ok: false,
-      code: lastError?.code || "download_failed",
-      message: mapErrorCodeToMessage(lastError?.code || "download_failed"),
+      code: errCode,
+      detail: detailReason,
+      message: detailReason && errCode === "download_failed"
+        ? `内嵌组件下载失败（${detailReason}）`
+        : baseMsg,
     };
   }
 
@@ -556,7 +567,15 @@ export class EmbeddedTailscaleManager extends EventEmitter {
 
     if (!downloadedOk) {
       this._appendLog("ERROR", "download_failed", lastErrDetail);
-      return { ok: false, code: "download_failed", message: mapErrorCodeToMessage("download_failed") };
+      const detailReason = String(lastErrDetail || "").trim().slice(0, 120);
+      return {
+        ok: false,
+        code: "download_failed",
+        detail: detailReason,
+        message: detailReason
+          ? `内嵌组件下载失败（${detailReason}）`
+          : mapErrorCodeToMessage("download_failed"),
+      };
     }
 
     // Verification phase

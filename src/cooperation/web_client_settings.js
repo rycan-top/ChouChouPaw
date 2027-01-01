@@ -47,6 +47,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     try { window.__gcRefreshNavTabs?.(); } catch {}
     const chk = document.getElementById("chkMcpFeatureEnabled");
     if (chk) chk.checked = mcpFeatureEnabled;
+    const chkOnbMcp = document.getElementById("chkOnbMcpFeatureEnabled");
+    if (chkOnbMcp) chkOnbMcp.checked = mcpFeatureEnabled;
     const badge = document.getElementById("mcpFeatureStateBadge");
     if (badge) {
       badge.textContent = mcpFeatureEnabled ? "已开启" : "已关闭";
@@ -757,6 +759,172 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   }
 
+  const chkOnbMcpFeature = document.getElementById("chkOnbMcpFeatureEnabled");
+  if (chkOnbMcpFeature) {
+    chkOnbMcpFeature.addEventListener("change", () => {
+      saveMcpFeatureEnabled(Boolean(chkOnbMcpFeature.checked));
+    });
+  }
+
+  // Embedded Tailscale (built-in public tunnel) switch sync for Settings & Onboarding Step 5
+  const EMBEDDED_TS_DEFAULT_DESC = "开启后按需下载约 21MB 组件，登录一次获得固定公网地址（手机版与远程 MCP 共用）；关闭立即断开。";
+  let embeddedTsSettingsState = null;
+  let embeddedTsSettingsBusy = false;
+
+  function applyEmbeddedTsSettingsUi(st, busy) {
+    if (st && typeof st === "object") embeddedTsSettingsState = st;
+    if (typeof busy === "boolean") embeddedTsSettingsBusy = busy;
+    const cur = embeddedTsSettingsState || {};
+    const enabled = Boolean(cur.enabled);
+    const stateStr = String(cur.state || (cur.installed ? "off_installed" : "off_not_installed"));
+    const pct = Number(cur.download?.percent || 0);
+
+    let descText = EMBEDDED_TS_DEFAULT_DESC;
+    let badgeText = "";
+    let badgeColor = "";
+    let actionLabel = "";
+    let actionKind = "";
+
+    if (stateStr === "downloading") {
+      badgeText = "下载中 " + pct + "%";
+      badgeColor = "var(--warn, #b45309)";
+      descText = "正在下载组件 " + pct + "%（支持断点续传）";
+      actionLabel = "取消下载";
+      actionKind = "cancel";
+    } else if (stateStr === "verifying" || stateStr === "probing" || stateStr === "recovering" || stateStr === "degraded") {
+      badgeText = "处理中";
+      badgeColor = "var(--warn, #b45309)";
+      descText = cur.status_label || "正在启动内嵌公网直连…";
+    } else if (stateStr === "waiting_login") {
+      badgeText = "待登录";
+      badgeColor = "var(--warn, #b45309)";
+      descText = "已打开浏览器，请登录并批准这台电脑";
+      actionLabel = "重新打开登录页";
+      actionKind = "login";
+    } else if (stateStr === "waiting_funnel_enable") {
+      badgeText = "待开启公网";
+      badgeColor = "var(--warn, #b45309)";
+      descText = "还差一步：点右侧按钮在 Tailscale 网页开启公网访问（Funnel），开启后将自动继续";
+      actionLabel = "开启公网访问";
+      actionKind = "funnel";
+    } else if (stateStr === "ready") {
+      badgeText = "已就绪";
+      badgeColor = "var(--ok, #1f7a53)";
+      const addr = cur.mcp_url || cur.public_url || "";
+      descText = addr ? ("已就绪：" + addr) : (cur.status_label || "内嵌公网直连已就绪");
+    } else if (stateStr === "error") {
+      badgeText = "连接出错";
+      badgeColor = "var(--danger, #b91c1c)";
+      descText = cur.error_message || cur.status_label || "连接出错，请重试";
+      actionLabel = "重试";
+      actionKind = "retry";
+    }
+
+    const syncToggle = (id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.checked = enabled;
+      el.disabled = Boolean(embeddedTsSettingsBusy);
+    };
+    syncToggle("chkSettingsEmbeddedTs");
+    syncToggle("chkOnbEmbeddedTs");
+
+    const settingsDesc = document.getElementById("settingsEmbeddedTsDesc");
+    if (settingsDesc) settingsDesc.textContent = descText;
+    const settingsBadge = document.getElementById("settingsEmbeddedTsBadge");
+    if (settingsBadge) {
+      settingsBadge.textContent = badgeText;
+      settingsBadge.style.display = badgeText ? "" : "none";
+      settingsBadge.style.color = badgeColor || "";
+    }
+    const settingsBtn = document.getElementById("btnSettingsEmbeddedTsAction");
+    if (settingsBtn) {
+      settingsBtn.textContent = actionLabel;
+      settingsBtn.dataset.embeddedTsAct = actionKind;
+      settingsBtn.style.display = actionLabel ? "" : "none";
+      settingsBtn.disabled = Boolean(embeddedTsSettingsBusy);
+    }
+
+    const onbDesc = document.getElementById("onbEmbeddedTsDesc");
+    if (onbDesc) onbDesc.textContent = descText;
+    const onbWrap = document.getElementById("onbEmbeddedTsActionWrap");
+    const onbBtn = document.getElementById("btnOnbEmbeddedTsAction");
+    if (onbWrap) onbWrap.style.display = actionLabel ? "" : "none";
+    if (onbBtn) {
+      onbBtn.textContent = actionLabel;
+      onbBtn.dataset.embeddedTsAct = actionKind;
+      onbBtn.disabled = Boolean(embeddedTsSettingsBusy);
+    }
+  }
+  window.__gcSyncEmbeddedTsUi = applyEmbeddedTsSettingsUi;
+
+  async function syncEmbeddedTsSetting() {
+    try {
+      const res = await api("/api/cooperation/components/tailscale-helper/status");
+      if (res?.component) {
+        applyEmbeddedTsSettingsUi(res.component, false);
+        try { window.__gcOnEmbeddedTsStateUpdated?.(res.component, false); } catch {}
+      }
+    } catch {}
+  }
+
+  async function toggleEmbeddedTsFromSettings(wantOn) {
+    applyEmbeddedTsSettingsUi(embeddedTsSettingsState, true);
+    try {
+      const res = await api("/api/cooperation/components/tailscale-helper/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: Boolean(wantOn) }),
+      });
+      const comp = res?.component || embeddedTsSettingsState;
+      applyEmbeddedTsSettingsUi(comp, false);
+      try { window.__gcOnEmbeddedTsStateUpdated?.(comp, false); } catch {}
+      if (!wantOn) toast("✓ 内嵌公网直连已关闭（组件与登录已保留）");
+    } catch (err) {
+      applyEmbeddedTsSettingsUi(embeddedTsSettingsState, false);
+      toast("操作失败：" + (err?.message || "请重试"));
+    }
+  }
+
+  async function handleEmbeddedTsAction(action) {
+    if (!action) return;
+    try {
+      if (action === "cancel") {
+        const res = await api("/api/cooperation/components/tailscale-helper/cancel", { method: "POST" });
+        if (res?.component) {
+          applyEmbeddedTsSettingsUi(res.component, false);
+          try { window.__gcOnEmbeddedTsStateUpdated?.(res.component, false); } catch {}
+        }
+        toast("已取消下载");
+      } else if (action === "retry") {
+        const res = await api("/api/cooperation/components/tailscale-helper/retry", { method: "POST" });
+        if (res?.component) {
+          applyEmbeddedTsSettingsUi(res.component, false);
+          try { window.__gcOnEmbeddedTsStateUpdated?.(res.component, false); } catch {}
+        }
+      } else if (action === "login" || action === "funnel") {
+        await api("/api/cooperation/components/tailscale-helper/open-login", {
+          method: "POST",
+          body: JSON.stringify({ kind: action }),
+        });
+      }
+    } catch (err) {
+      toast(err?.message || "操作失败");
+    }
+  }
+
+  document.getElementById("chkSettingsEmbeddedTs")?.addEventListener("change", (e) => {
+    toggleEmbeddedTsFromSettings(Boolean(e.currentTarget?.checked));
+  });
+  document.getElementById("chkOnbEmbeddedTs")?.addEventListener("change", (e) => {
+    toggleEmbeddedTsFromSettings(Boolean(e.currentTarget?.checked));
+  });
+  document.getElementById("btnSettingsEmbeddedTsAction")?.addEventListener("click", (e) => {
+    handleEmbeddedTsAction(e.currentTarget?.dataset?.embeddedTsAct || "");
+  });
+  document.getElementById("btnOnbEmbeddedTsAction")?.addEventListener("click", (e) => {
+    handleEmbeddedTsAction(e.currentTarget?.dataset?.embeddedTsAct || "");
+  });
+
   // Tool scenario groups are chosen autonomously by the model via
   // switch_tool_profile; HUD displays all tools + group overview read-only.
 
@@ -1286,13 +1454,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const sidebarUpdateRow = document.getElementById("sidebarUpdateRow");
     const sidebarUpdateVer = document.getElementById("sidebarUpdateVer");
     const showUpdateShortcut = Boolean(!suppressDots && (hasShell || hasHot));
-    if (topbarUpdateBtn) topbarUpdateBtn.style.display = showUpdateShortcut ? "inline-flex" : "none";
-    if (sidebarUpdateRow) {
-      sidebarUpdateRow.hidden = !showUpdateShortcut;
-      if (sidebarUpdateVer && showUpdateShortcut) {
+    if (topbarUpdateBtn) {
+      topbarUpdateBtn.style.display = showUpdateShortcut ? "inline-flex" : "none";
+      if (showUpdateShortcut) {
         const vTxt = String(nextAvail?.version || "").replace(/^v/i, "").trim();
-        sidebarUpdateVer.textContent = vTxt ? ("发现 v" + vTxt) : "发现新版本";
+        const tip = vTxt ? ("发现新版本 v" + vTxt + "，点击更新") : "发现新版本，点击更新";
+        topbarUpdateBtn.title = tip;
+        topbarUpdateBtn.setAttribute("aria-label", tip);
       }
+    }
+    if (sidebarUpdateRow) {
+      sidebarUpdateRow.hidden = true;
     }
 
     const cleanVer = String(nextAvail?.version || "").replace(/^v/i, "").trim();
@@ -1494,11 +1666,37 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     hideUpdateStatusPill();
   });
 
-  function showUpdateRestartCountdown({ seconds = 3, finalText = "正在重启…", prefix = "将在 ", suffix = " 秒后自动重启…", mode = "full" } = {}) {
+  let _updateHotReloadFallbackTimer = null;
+
+  function clearHotReloadFallbackTimer() {
+    if (_updateHotReloadFallbackTimer) {
+      clearTimeout(_updateHotReloadFallbackTimer);
+      _updateHotReloadFallbackTimer = null;
+    }
+  }
+
+  function scheduleHotReloadFallback(attemptsLeft = 12) {
+    clearHotReloadFallbackTimer();
+    if (attemptsLeft <= 0) return;
+    _updateHotReloadFallbackTimer = setTimeout(async () => {
+      _updateHotReloadFallbackTimer = null;
+      try {
+        const res = await fetch("/api/cooperation/updates/hot?t=" + Date.now(), { cache: "no-store" });
+        if (res && res.ok) {
+          window.location.reload();
+          return;
+        }
+      } catch {}
+      scheduleHotReloadFallback(attemptsLeft - 1);
+    }, 1000);
+  }
+
+  function showUpdateRestartCountdown({ seconds = 3, finalText = "正在重启…", prefix = "将在 ", suffix = " 秒后自动重启…", mode = "full", autoReloadOnEnd = false } = {}) {
     const pill = document.getElementById("updateRestartPill");
     const labelEl = document.getElementById("updateRestartPillText");
     if (!pill || !labelEl) return;
     closeSettingsModalForUpdate();
+    clearHotReloadFallbackTimer();
     let remain = Math.max(1, Math.round(Number(seconds) || 3));
     showUpdateCapsule({
       stage: "relaunching",
@@ -1515,22 +1713,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         labelEl.textContent = finalText;
         clearInterval(_updateRestartPillTimer);
         _updateRestartPillTimer = null;
+        if (autoReloadOnEnd) {
+          scheduleHotReloadFallback(12);
+        }
       }
     }, 1000);
   }
 
-  function formatBytesMB(bytes) {
+  function formatBytesCompact(bytes) {
     const n = Number(bytes || 0);
     if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + " KB";
     return (n / (1024 * 1024)).toFixed(1) + " MB";
   }
 
   function formatDownloadProgressMeta(recBytes, totBytes, speedText) {
     let sizeMeta = "";
     if (recBytes > 0 && totBytes > 0) {
-      sizeMeta = (recBytes / (1024 * 1024)).toFixed(1) + " / " + (totBytes / (1024 * 1024)).toFixed(1) + " MB";
+      sizeMeta = formatBytesCompact(recBytes) + " / " + formatBytesCompact(totBytes);
     } else if (recBytes > 0) {
-      sizeMeta = formatBytesMB(recBytes);
+      sizeMeta = formatBytesCompact(recBytes);
     }
     return [sizeMeta, speedText].filter(Boolean).join(" · ");
   }
@@ -1554,6 +1756,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         prefix: isHot ? "热更新已就绪 · " : "将在 ",
         suffix: isHot ? " 秒后自动刷新…" : " 秒后自动重启…",
         mode,
+        autoReloadOnEnd: isHot,
       });
     } else if (stage === "downloading") {
       showUpdateCapsule({
@@ -2033,7 +2236,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (!silent) {
       closeSettingsModalForUpdate();
       setUpdateButtonsBusy(true, "下载中…");
-      showUpdateCapsule({ stage: "downloading", text: "正在下载热更新…", percent: 0, mode: "full" });
+      showUpdateCapsule({ stage: "downloading", text: "正在下载热更新…", percent: 0, mode: "compact" });
     } else {
       updateUiPhase = "downloading";
       updateAvailableIndicators(availableUpdateState);
@@ -2070,11 +2273,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         availableUpdateState = null;
         updateAvailableIndicators(null);
         showUpdateRestartCountdown({
-          seconds: Number(applyRes.countdown_seconds) || 3,
+          seconds: Number(applyRes.countdown_seconds) || 1,
           finalText: "正在刷新…",
           prefix: "热更新已就绪 · ",
           suffix: " 秒后自动刷新…",
-          mode: silent ? "compact" : "full",
+          mode: "compact",
+          autoReloadOnEnd: true,
         });
       } else if (!silent && !applyRes?.skipped) {
         showUpdateCapsule({
@@ -2226,15 +2430,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
 
       // 2. Pure hot update (no shell version update available):
-      //    - If this hot update was already paired with a just-completed shell upgrade, sync it silently without reminding twice.
-      //    - Otherwise remind once (banner + dot + topbar/sidebar) and wait for user click.
+      //    - When auto hot-update is enabled (default), silently download & apply hot bundle without requiring a manual click.
+      //    - If silent apply fails or auto hot-update is disabled / non-native browser, fall back to a manual prompt.
       const pendingHot = hasPendingHotUpdate(hotRes);
       if (pendingHot) {
         const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
         const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
-        const shouldSilentSyncAfterShell = consumeSyncHotAfterShell(curShell);
-        if (shouldSilentSyncAfterShell && autoApplyHot && allowAutoHot && canNativeHot) {
-          applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
+        consumeSyncHotAfterShell(curShell);
+        if (autoApplyHot && allowAutoHot && canNativeHot) {
+          applyHotUpdateNow(hotRes, { silent: true }).then((applyRes) => {
+            if (!applyRes?.ok && !applyRes?.skipped) {
+              const hotSig = getHotSig(hotRes);
+              const hotVerDisplay = String(hotRes?.latest_version || "").replace(/^v/i, "").trim();
+              updateAvailableIndicators({
+                kind: "hot",
+                version: hotVerDisplay,
+                shellVersion: curShell,
+                effectiveVersion: curEffective,
+                build: hotSig,
+                notes: String(hotRes?.notes || "").trim(),
+                hotPayload: hotRes,
+              });
+            }
+          }).catch(() => {});
           return {
             ...hotRes,
             ok: true,
@@ -2480,6 +2698,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     updateOnboardingSkipButton();
     const chkOnbDisc = document.getElementById("chkOnbAutoDiscoverAccounts");
     if (chkOnbDisc) chkOnbDisc.checked = Boolean(cachedAutoDiscoverySettings.enabled);
+    const chkOnbMcp = document.getElementById("chkOnbMcpFeatureEnabled");
+    if (chkOnbMcp) chkOnbMcp.checked = Boolean(mcpFeatureEnabled);
+    syncEmbeddedTsSetting();
     setOnboardingStep(step);
     requestNativePermissionsRefresh();
     startOnbExtPolling();
@@ -5804,6 +6025,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }).catch(() => {});
   syncMcpFeatureSetting();
+  syncEmbeddedTsSetting();
   connectSse();
   // Instant 0ms warm hydration so top Quota panel & bottom Providers panel appear together with zero split
   if (!hydrateQuotaFromLocalCache()) {

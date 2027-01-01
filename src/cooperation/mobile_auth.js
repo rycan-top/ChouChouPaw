@@ -22,9 +22,11 @@ import {
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 const PAIR_RATE_WINDOW_MS = 5 * 60 * 1000;
 const PAIR_RATE_MAX_ATTEMPTS = 10;
+const SHORT_CODE_MAX_FAILS = 5;
 
 // In-memory ephemeral pairing codes (never persisted to disk; cleared on restart)
-const activePairTokens = new Map(); // tokenHash -> { createdAt, expiresAt, used }
+const activePairTokens = new Map(); // tokenHash -> { createdAt, expiresAt, used, shortCodeHash }
+const activeShortCodes = new Map(); // shortCodeHash -> { tokenHash, createdAt, expiresAt, used, failedAttempts }
 const pairAttemptBuckets = new Map(); // ipKey -> [timestamps]
 
 export function sha256Hex(raw) {
@@ -41,6 +43,7 @@ export function setMobileRemoteEnabled(enabled) {
   if (!enabled) {
     // Immediately invalidate any outstanding one-time pairing codes
     activePairTokens.clear();
+    activeShortCodes.clear();
   }
   return next === "1";
 }
@@ -51,20 +54,50 @@ function pruneExpiredPairTokens(now = Date.now()) {
       activePairTokens.delete(k);
     }
   }
+  for (const [k, v] of activeShortCodes.entries()) {
+    if (!v || v.used || now >= v.expiresAt || v.failedAttempts >= SHORT_CODE_MAX_FAILS) {
+      if (v?.tokenHash) activePairTokens.delete(v.tokenHash);
+      activeShortCodes.delete(k);
+    }
+  }
 }
 
 export function createPairingCode({ ttlMs = PAIRING_TTL_MS, now = Date.now() } = {}) {
   pruneExpiredPairTokens(now);
   const rawToken = crypto.randomBytes(24).toString("base64url");
   const tokenHash = sha256Hex(rawToken);
+  let shortCode = "";
+  let shortCodeHash = "";
+  for (let i = 0; i < 8; i++) {
+    const candidate = String(crypto.randomInt(100000, 1000000));
+    const h = sha256Hex(`short:${candidate}`);
+    if (!activeShortCodes.has(h)) {
+      shortCode = candidate;
+      shortCodeHash = h;
+      break;
+    }
+  }
+  if (!shortCode) {
+    shortCode = String(crypto.randomInt(100000, 1000000));
+    shortCodeHash = sha256Hex(`short:${shortCode}`);
+  }
   const expiresAt = now + Math.max(10_000, Number(ttlMs) || PAIRING_TTL_MS);
   activePairTokens.set(tokenHash, {
     createdAt: now,
     expiresAt,
     used: false,
+    shortCodeHash,
+  });
+  activeShortCodes.set(shortCodeHash, {
+    tokenHash,
+    createdAt: now,
+    expiresAt,
+    used: false,
+    failedAttempts: 0,
   });
   return {
     token: rawToken,
+    short_code: shortCode,
     created_at: new Date(now).toISOString(),
     expires_at: new Date(expiresAt).toISOString(),
     ttl_ms: expiresAt - now,
@@ -91,6 +124,7 @@ export function checkPairingRateLimit(ipKey = "unknown", now = Date.now()) {
 
 export function resetMobileAuthRuntimeState() {
   activePairTokens.clear();
+  activeShortCodes.clear();
   pairAttemptBuckets.clear();
 }
 
@@ -114,6 +148,7 @@ export function parseDeviceLabelFromUserAgent(ua = "", explicitName = "") {
 
 export function exchangePairingCode({
   pairToken,
+  pairCode,
   deviceName = "",
   userAgent = "",
   ipKey = "unknown",
@@ -132,23 +167,66 @@ export function exchangePairingCode({
       retry_after: rl.retryAfterSec,
     };
   }
-  const raw = String(pairToken || "").trim();
-  if (!raw || raw.length < 16) {
-    return { ok: false, status: 400, code: "PAIR_INVALID", error: "配对码无效，请重新扫码" };
-  }
   pruneExpiredPairTokens(now);
-  const hash = sha256Hex(raw);
-  const entry = activePairTokens.get(hash);
-  if (!entry || entry.used) {
-    return { ok: false, status: 401, code: "PAIR_INVALID_OR_USED", error: "二维码已使用或已失效，请在电脑端重新扫码" };
-  }
-  if (now >= entry.expiresAt) {
+
+  const rawCode = String(pairCode || "").replace(/[\s-]+/g, "").trim();
+  const rawToken = String(pairToken || "").trim();
+  const compactToken = rawToken.replace(/[\s-]+/g, "");
+  const isSixDigitCode = /^\d{6}$/.test(rawCode) || (!rawCode && /^\d{6}$/.test(compactToken));
+  let pairedViaCode = false;
+
+  if (isSixDigitCode) {
+    const digits = /^\d{6}$/.test(rawCode) ? rawCode : compactToken;
+    const scHash = sha256Hex(`short:${digits}`);
+    const scEntry = activeShortCodes.get(scHash);
+    if (!scEntry || scEntry.used) {
+      // Increment failedAttempts on all active short codes to prevent brute-force guessing
+      let invalidated = false;
+      for (const [k, v] of activeShortCodes.entries()) {
+        v.failedAttempts = (v.failedAttempts || 0) + 1;
+        if (v.failedAttempts >= SHORT_CODE_MAX_FAILS) {
+          if (v.tokenHash) activePairTokens.delete(v.tokenHash);
+          activeShortCodes.delete(k);
+          invalidated = true;
+        }
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: invalidated ? "PAIR_CODE_LOCKED" : "PAIR_INVALID_OR_USED",
+        error: invalidated
+          ? "配对码连续输错次数过多，当前配对码已作废，请在电脑端刷新后重试"
+          : "配对码错误或已失效，请核对电脑上的 6 位数字配对码",
+      };
+    }
+    if (now >= scEntry.expiresAt) {
+      if (scEntry.tokenHash) activePairTokens.delete(scEntry.tokenHash);
+      activeShortCodes.delete(scHash);
+      return { ok: false, status: 401, code: "PAIR_EXPIRED", error: "配对码已过期（超过 5 分钟），请在电脑端刷新后重试" };
+    }
+    scEntry.used = true;
+    activeShortCodes.delete(scHash);
+    if (scEntry.tokenHash) activePairTokens.delete(scEntry.tokenHash);
+    pairedViaCode = true;
+  } else {
+    if (!rawToken || rawToken.length < 16) {
+      return { ok: false, status: 400, code: "PAIR_INVALID", error: "配对码无效，请重新扫码或输入 6 位配对码" };
+    }
+    const hash = sha256Hex(rawToken);
+    const entry = activePairTokens.get(hash);
+    if (!entry || entry.used) {
+      return { ok: false, status: 401, code: "PAIR_INVALID_OR_USED", error: "二维码已使用或已失效，请在电脑端重新扫码" };
+    }
+    if (now >= entry.expiresAt) {
+      if (entry.shortCodeHash) activeShortCodes.delete(entry.shortCodeHash);
+      activePairTokens.delete(hash);
+      return { ok: false, status: 401, code: "PAIR_EXPIRED", error: "二维码已过期（超过 5 分钟），请在电脑端刷新后重新扫码" };
+    }
+    // Single-use consumption
+    entry.used = true;
     activePairTokens.delete(hash);
-    return { ok: false, status: 401, code: "PAIR_EXPIRED", error: "二维码已过期（超过 5 分钟），请在电脑端刷新后重新扫码" };
+    if (entry.shortCodeHash) activeShortCodes.delete(entry.shortCodeHash);
   }
-  // Single-use consumption
-  entry.used = true;
-  activePairTokens.delete(hash);
 
   const deviceId = `mob_${crypto.randomBytes(6).toString("hex")}`;
   const bearerToken = `gcm_${crypto.randomBytes(32).toString("base64url")}`;
@@ -165,7 +243,7 @@ export function exchangePairingCode({
     device_name: device.name,
     action: "pair",
     target_id: device.id,
-    summary: "完成扫码配对",
+    summary: pairedViaCode ? "完成 6 位配对码配对" : "完成扫码配对",
   });
   return {
     ok: true,
@@ -186,10 +264,10 @@ export function verifyMobileBearerToken(bearerToken) {
   const hash = sha256Hex(raw);
   const dev = findMobileDeviceByHashDb(hash);
   if (!dev) {
-    return { ok: false, status: 401, code: "TOKEN_REVOKED", error: "该设备授权已失效，请在电脑端重新扫码配对" };
+    return { ok: false, status: 401, code: "TOKEN_REVOKED", error: "这台手机的授权已被电脑停止。如需继续使用，请在电脑上重新配对。" };
   }
   if (dev.revoked_at) {
-    return { ok: false, status: 401, code: "DEVICE_REVOKED", error: "该设备已停止授权，请在电脑端重新扫码配对" };
+    return { ok: false, status: 401, code: "DEVICE_REVOKED", error: "这台手机的授权已被电脑停止。如需继续使用，请在电脑上重新配对。" };
   }
   touchMobileDeviceDb(dev.id);
   return { ok: true, status: 200, device: sanitizeDeviceForView(dev) };

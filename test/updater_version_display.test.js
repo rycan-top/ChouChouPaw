@@ -195,7 +195,45 @@ try {
   assert.ok(popoverSwift.includes("/api/cooperation/updates/status"), "Menubar popover must read cached update status");
   assert.ok(popoverSwift.includes("onCheckUpdates"), "Menubar popover must expose onCheckUpdates callback");
 
-  console.log("updater_version_display.test.js PASS (5/5 checks)");
+  // Case 6: Pure hot updates auto-apply silently by default (with fallback to manual prompt on failure),
+  // same-commit older-timestamp hot builds are suppressed when already bundled,
+  // and Swift shell accepts newer 4-segment hot versions even if local .app bundledBuild has a newer timestamp.
+  assert.ok(
+    html1.includes("if (autoApplyHot && allowAutoHot && canNativeHot)"),
+    "Pure hot updates must silently auto-apply by default without requiring shouldSilentSyncAfterShell",
+  );
+  assert.equal(
+    html1.includes("shouldSilentSyncAfterShell && autoApplyHot"),
+    false,
+    "Pure hot updates must not be gated by shouldSilentSyncAfterShell",
+  );
+
+  // Same-commit hot build with earlier timestamp than locally reinstalled bundledBuild -> no redundant update
+  fs.rmSync(hotMetaPath, { force: true });
+  process.env.CHOUCHOUPAW_SHELL_VERSION = "1.7.3";
+  process.env.CHOUCHOUPAW_BUNDLED_BUILD = "20261231162226-6167e274";
+  process.env.CHOUCHOUPAW_HOT_ACTIVE = "0";
+  process.env.CHOUCHOUPAW_HOT_BUILD = "";
+  mockNetwork({ releaseTag: "1.7.3", hotVersion: "1.7.3.1", hotBuild: "20261231154803-6167e274" });
+  const sameCommitHot = await checkForHotUpdate({ repo: "test/repo", hotMetaPath });
+  assert.equal(sameCommitHot.has_hot_update, false, "Same-commit hot bundle older than bundled_build must not prompt");
+
+  // Different-commit 4-segment hot build with earlier timestamp than locally reinstalled bundledBuild -> still detected
+  mockNetwork({ releaseTag: "1.7.3", hotVersion: "1.7.3.1", hotBuild: "20261231154803-9999aaaa" });
+  const diffCommitHot = await checkForHotUpdate({ repo: "test/repo", hotMetaPath });
+  assert.equal(diffCommitHot.has_hot_update, true, "Different-commit newer 4-segment hot version must still be detected");
+
+  const updaterSwift = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../apps/chouchoupaw-menubar/updater_shell.swift"),
+    "utf8",
+  );
+  assert.ok(updaterSwift.includes("func shellVersion3("), "Swift shell must compare 3-segment shell version for hot-server eligibility");
+  assert.ok(
+    updaterSwift.includes("let hotIsStale = !hotMatchesShell || (!hotVersionNewer && !buildIsFresh)"),
+    "Swift shell must allow newer 4-segment hot version on matching shell even when local bundledBuild timestamp is newer",
+  );
+
+  console.log("updater_version_display.test.js PASS (6/6 checks)");
 } finally {
   restoreEnv();
   try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}

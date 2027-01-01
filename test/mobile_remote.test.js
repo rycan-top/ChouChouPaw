@@ -673,3 +673,67 @@ test("Quota is strictly read-only & secret-free; News syncs read state; unpermit
   assert.equal(adm.json.enabled, true);
   assert.ok(adm.json.device_count >= 1);
 });
+
+test("6-digit short pairing code, brute-force lockout, PNG icons, and 5 news tabs", async () => {
+  resetMobileAuthRuntimeState();
+  setMobileRemoteEnabled(true);
+
+  // 1. PNG icons served cleanly (same source as Mac chouchoupaw-icon.svg)
+  for (const p of ["/m/icon-180.png", "/m/icon-192.png", "/m/icon-512.png", "/m/icon-maskable-192.png", "/m/icon-maskable-512.png"]) {
+    const r = await fetch(`${baseUrl}${p}`);
+    assert.equal(r.status, 200, `${p} must return 200`);
+    assert.equal(r.headers.get("content-type"), "image/png");
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.ok(buf.length > 500, `${p} must be a non-empty PNG`);
+  }
+
+  // 2. HTML includes 5 news tabs, 6-digit code input & event delegation
+  const html = await (await fetch(`${baseUrl}/m`)).text();
+  for (const ntab of ["hot", "freebies", "official", "github", "forum"]) {
+    assert.ok(html.includes(`data-ntab="${ntab}"`), `Missing news tab ${ntab}`);
+  }
+  assert.ok(html.includes("apple-touch-icon") && html.includes("/m/icon-180.png"));
+
+  // 3. 6-digit pairing code succeeds once and cannot be reused
+  const c1 = createPairingCode();
+  assert.match(c1.short_code, /^\d{6}$/);
+  const exOk = await reqJson("/m/api/pair/exchange", {
+    method: "POST",
+    body: { pair_code: c1.short_code },
+  });
+  assert.equal(exOk.status, 200);
+  assert.equal(exOk.json.ok, true);
+  assert.ok(exOk.json.token);
+
+  const exReuse = await reqJson("/m/api/pair/exchange", {
+    method: "POST",
+    body: { pair_code: c1.short_code },
+  });
+  assert.equal(exReuse.status, 401);
+
+  // 4. 5 wrong guesses lock out the active 6-digit code
+  resetMobileAuthRuntimeState();
+  const c2 = createPairingCode();
+  const wrongCode = c2.short_code === "000000" ? "999999" : "000000";
+  let lastRes = null;
+  for (let i = 0; i < 5; i++) {
+    lastRes = await reqJson("/m/api/pair/exchange", {
+      method: "POST",
+      body: { pair_code: wrongCode },
+    });
+    assert.equal(lastRes.status, 401);
+  }
+  assert.equal(lastRes.json.code, "PAIR_CODE_LOCKED");
+  const afterLock = await reqJson("/m/api/pair/exchange", {
+    method: "POST",
+    body: { pair_code: c2.short_code },
+  });
+  assert.equal(afterLock.status, 401, "Locked code must be invalidated even if guessed later");
+
+  // 5. Client error reporting endpoint responds 200
+  const errRep = await reqJson("/m/api/client-error", {
+    method: "POST",
+    body: { version: "1.7.3", message: "test error" },
+  });
+  assert.equal(errRep.status, 200);
+});

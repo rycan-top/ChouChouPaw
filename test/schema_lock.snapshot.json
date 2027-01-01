@@ -1,6 +1,6 @@
 {
   "tool_count": 16,
-  "overall_sha256": "c2e52dbd01c96b7b7a12ad3f651cc961ae8aa355d8b5b221bcbab65b80000dfb",
+  "overall_sha256": "ae66fca2ea0e256a45b539e68007f88f62a925993e9006a7ceea5fc811f928f2",
   "per_tool": {
     "batch_invoke": "d70defd39c85a567",
     "diagnose_changes": "6843cb96e612ead4",
@@ -16,7 +16,26 @@
     "read_file": "3d97107d5d4a5a08",
     "run_shell": "b0cb15c184e0b979",
     "search_files": "bf06249e5fa35d72",
-    "wait_for_task": "b22276803b9525e8",
+    "wait_for_task": "d15a4a8e062ec056",
     "write_file": "585d7796a993b6ca"
+  },
+  "structural_sha256": "877cfaf09e5089760f3d915c9777bdccdc33d6196d515f2fdd6ebd5791f79267",
+  "per_tool_structural": {
+    "batch_invoke": "57f37c801ef1b03d",
+    "diagnose_changes": "a2b40ed40936d32c",
+    "do_all_process": "756490b20cb8f651",
+    "edit_file": "08555761acb31168",
+    "file_outline": "655f35dec831445a",
+    "find_symbol_refs": "fd25739a1480c5ad",
+    "find_tools": "e01ad64b20f567d4",
+    "get_git_review_summary": "685902bcc722409d",
+    "invoke_tool": "449bac8ced84e465",
+    "project_bootstrap": "ccb9d84e64c82e43",
+    "project_tree": "62a575856238bf09",
+    "read_file": "ae648e50e45e388c",
+    "run_shell": "f482b7561e343a27",
+    "search_files": "05c853a41c06d749",
+    "wait_for_task": "7570cd4b6f53a0bf",
+    "write_file": "6b2dc62c6e91e038"
   }
 }

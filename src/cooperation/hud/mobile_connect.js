@@ -178,20 +178,73 @@
     } catch {}
   }
 
-  async function quickEnableTailscale() {
+  let enableBusy = false;
+  let enableStatusMsg = "";
+  let enableErrorMsg = "";
+
+  async function enableChannelInPlace(mode = "auto") {
+    if (enableBusy) return;
+    enableBusy = true;
+    enableErrorMsg = "";
+    enableStatusMsg = mode === "local_tailscale" ? "正在开启本机 Tailscale…" : "正在开启远程通道…";
+    render();
     try {
-      const el = document.getElementById("mobChannelActionBtn");
-      if (el) { el.disabled = true; el.textContent = "正在开启 Tailscale…"; }
-      await fetch("/api/cooperation/components/tailscale-helper/toggle", {
+      const resp = await fetch("/api/cooperation/mobile/channel/enable", {
         method: "POST",
         headers: tokenHeader(),
-        body: JSON.stringify({ enabled: true }),
+        body: JSON.stringify({ mode }),
       });
-      // Open settings network section so user can complete login if needed
+      const data = await resp.json().catch(() => ({}));
+      if (data.channel) {
+        state = Object.assign({}, state || {}, { channel: data.channel });
+      }
+      if (data.ok && data.channel && data.channel.ready) {
+        if (data.pairing) state.pairing = data.pairing;
+        enableStatusMsg = "已开启，扫码配对";
+        enableErrorMsg = "";
+        enableBusy = false;
+        render();
+        if (!state.pairing) await fetchStatus({ withQr: true });
+        return;
+      }
+      enableStatusMsg = "";
+      enableErrorMsg = data.error || "开启失败，请重试或换一种方式。";
+    } catch (err) {
+      enableStatusMsg = "";
+      enableErrorMsg = `开启失败：${err?.message || "网络异常"}。可以重试，或换一种方式。`;
+    } finally {
+      enableBusy = false;
+      render();
+    }
+  }
+
+  function openNetworkSettingsWithGuide() {
+    if (typeof window.__gcOpenSettingsPage === "function") {
+      window.__gcOpenSettingsPage("network");
+    } else {
       const syncBtn = document.getElementById("btnOpenSync");
       if (syncBtn) syncBtn.click();
-      closePopover();
-    } catch {}
+    }
+    closePopover();
+    setTimeout(() => {
+      const netCard =
+        document.getElementById("tunnelCard") ||
+        document.querySelector("[data-settings-section='network']") ||
+        document.getElementById("syncModal");
+      if (netCard) {
+        netCard.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        let banner = document.getElementById("mobNetGuideBanner");
+        if (!banner) {
+          banner = document.createElement("div");
+          banner.id = "mobNetGuideBanner";
+          banner.style.cssText =
+            "margin:0 0 10px;padding:8px 12px;border-radius:8px;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);font-size:12px;font-weight:500;";
+          banner.textContent = "在这里开启后，回到手机连接扫码";
+          netCard.prepend(banner);
+          setTimeout(() => banner?.remove(), 12000);
+        }
+      }
+    }, 120);
   }
 
   function render() {
@@ -215,21 +268,39 @@
         </div>
       `;
     } else if (!channel.ready) {
+      const hasLocalTs = Boolean(channel.local_tailscale_installed);
+      const errText = enableErrorMsg || (channel.embedded_error && !hasLocalTs ? channel.embedded_error : "");
       topBlock = `
         <div class="mob-channel-guide">
-          <div class="mob-qr-placeholder-title">先开启远程通道，再扫码配对</div>
-          <div class="mob-qr-placeholder-sub">手机版复用您当前的远程联网方式，不会偷偷切换配置。检测到当前还没有就绪的 HTTPS 通道：</div>
+          <div class="mob-qr-placeholder-title">还没有可用的远程通道</div>
+          <div class="mob-qr-placeholder-sub">选一种开启，手机才能连上这台电脑：</div>
+          ${enableStatusMsg ? `<div class="mob-qr-copy-hint" style="color:var(--accent,#7c3aed);font-weight:600;">${esc(enableStatusMsg)}</div>` : ""}
+          ${errText ? `<div class="mob-qr-copy-hint" style="color:var(--danger,#dc2626);">${esc(errText)}${hasLocalTs && errText.includes("下载失败") ? " 已检测到本机装有 Tailscale，可以直接用它，不用下载。" : ""}</div>` : ""}
           <div class="mob-guide-actions">
-            <button id="mobChannelActionBtn" class="btn xs primary" type="button">一键开启 Tailscale</button>
-            <button id="mobOpenNetSettingsBtn" class="btn xs" type="button">去网络设置选择</button>
+            ${hasLocalTs
+              ? `<button id="mobChannelLocalTsBtn" class="btn xs primary" type="button" ${enableBusy ? "disabled" : ""}>${enableBusy ? "正在开启…" : "使用本机已装的 Tailscale"}</button>
+                 <button id="mobChannelEmbeddedBtn" class="btn xs" type="button" ${enableBusy ? "disabled" : ""}>内嵌直连（免装软件）</button>`
+              : `<button id="mobChannelEmbeddedBtn" class="btn xs primary" type="button" ${enableBusy ? "disabled" : ""}>${enableBusy ? "正在开启…" : "一键开启内嵌直连（免装软件）"}</button>`
+            }
+            <button id="mobOpenNetSettingsBtn" class="btn xs ghost" type="button">去网络设置</button>
           </div>
         </div>
       `;
     } else if (state.pairing && state.pairing.qr_svg) {
+      const pairCodeFormatted = state.pairing.pair_code
+        ? String(state.pairing.pair_code).replace(/(\d{3})(\d{3})/, "$1 $2")
+        : "";
       topBlock = `
         <div class="mob-qr-box">
+          <div class="mob-qr-channel">当前通道：${esc(channel.provider_label || channel.provider)}（已连接）· 手机扫码即可配对</div>
           <div class="mob-qr-svg">${state.pairing.qr_svg}</div>
-          <div class="mob-qr-tip">手机相机扫码即用，无需下载 App、无需注册账号</div>
+          ${pairCodeFormatted ? `
+            <div class="mob-pair-code-row" style="margin:6px 0 4px;padding:6px 10px;border-radius:8px;background:rgba(128,128,128,0.1);display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;">
+              <span style="opacity:0.75;">主屏幕 6 位配对码</span>
+              <strong style="font-size:16px;letter-spacing:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${esc(pairCodeFormatted)}</strong>
+            </div>
+          ` : ""}
+          <div class="mob-qr-tip">手机相机扫码即用；添加到主屏幕后可在手机端输入上方 6 位配对码</div>
           <div class="mob-qr-meta">
             <span id="mobQrCountdown">有效期 5:00</span>
           </div>
@@ -237,8 +308,8 @@
             <button id="mobBtnRefreshQr" class="btn xs ghost" type="button">刷新二维码</button>
             ${state.pairing.pair_url ? `<button id="mobBtnCopyLink" class="btn xs" type="button">复制配对链接</button>` : ""}
           </div>
-          ${state.pairing.pair_url ? `<div id="mobCopyHint" class="mob-qr-copy-hint">扫码不便时可复制链接发到手机打开；含一次性配对码，请勿外传</div>` : ""}
-          <div class="mob-qr-channel">当前通道：${esc(channel.provider_label || channel.provider)}</div>
+          ${state.pairing.pair_url ? `<div id="mobCopyHint" class="mob-qr-copy-hint">含一次性配对码，请勿外传</div>` : ""}
+          <div class="mob-qr-copy-hint" style="opacity:0.72;margin-top:4px;">手机图标已更新：如主屏幕还是旧图标，删掉旧图标后重新添加到主屏幕。</div>
         </div>
       `;
     } else {
@@ -311,16 +382,12 @@
     if (refBtn) refBtn.addEventListener("click", () => refreshQrOnly());
     const copyBtn = document.getElementById("mobBtnCopyLink");
     if (copyBtn) copyBtn.addEventListener("click", () => copyPairingLink());
-    const tsBtn = document.getElementById("mobChannelActionBtn");
-    if (tsBtn) tsBtn.addEventListener("click", () => quickEnableTailscale());
+    const localTsBtn = document.getElementById("mobChannelLocalTsBtn");
+    if (localTsBtn) localTsBtn.addEventListener("click", () => enableChannelInPlace("local_tailscale"));
+    const embBtn = document.getElementById("mobChannelEmbeddedBtn");
+    if (embBtn) embBtn.addEventListener("click", () => enableChannelInPlace("embedded"));
     const netBtn = document.getElementById("mobOpenNetSettingsBtn");
-    if (netBtn) {
-      netBtn.addEventListener("click", () => {
-        const syncBtn = document.getElementById("btnOpenSync");
-        if (syncBtn) syncBtn.click();
-        closePopover();
-      });
-    }
+    if (netBtn) netBtn.addEventListener("click", () => openNetworkSettingsWithGuide());
     const audBtn = document.getElementById("mobToggleAuditBtn");
     if (audBtn) {
       audBtn.addEventListener("click", () => {

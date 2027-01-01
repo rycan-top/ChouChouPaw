@@ -71,6 +71,12 @@ export function compareShellVersion3(a, b) {
   return compareSemver(parseShellVersion3(a), parseShellVersion3(b));
 }
 
+export function extractBuildCommit(build) {
+  const s = String(build || "").trim();
+  const m = s.match(/-([0-9a-f]{6,40})$/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
 /**
  * Compute the next 4-segment hot-update version (`X.Y.Z.N`) layered on top of a 3-segment shell version.
  * - If `previousHotVersion` shares the same 3-segment shell prefix, increments its 4th segment (`1.7.2.1` -> `1.7.2.2`).
@@ -293,13 +299,21 @@ export function getCachedUpdateStatus({ hotMetaPath, bundleInfoPlistPath } = {})
   const hotBuild = String(hot?.latest_build || "").trim();
   const hotSha = String(hot?.sha256 || "").trim().toLowerCase();
   const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && Boolean(hotSha) && runtime.hot_sha256 === hotSha;
+  const hotCommit = extractBuildCommit(hotBuild);
+  const bundledCommit = extractBuildCommit(runtime.bundled_build);
+  const sameCommitAlreadyBundled =
+    !runtime.hot_active &&
+    Boolean(hotCommit) &&
+    Boolean(bundledCommit) &&
+    hotCommit === bundledCommit &&
+    (!runtime.bundled_build || hotBuild <= runtime.bundled_build);
   const hotSameShell = !hotLatestVer || compareShellVersion3(hotLatestVer, runtime.shell_version) === 0;
   const hotVersionNotDowngrade = !hotLatestVer || compareSemver(hotLatestVer, effectiveVer) >= 0;
   const hotVersionNewer = Boolean(hotLatestVer) && compareSemver(hotLatestVer, effectiveVer) > 0;
   const buildNewer = Boolean(hotBuild) && (
     effectiveBuild ? hotBuild > effectiveBuild : hotBuild !== runtime.hot_build
   );
-  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && hotSameShell && !sameShaAlreadyApplied && (hotVersionNewer || buildNewer) && hotVersionNotDowngrade;
+  const hasHot = !hasShell && Boolean(hot?.has_hot_update) && hotSameShell && !sameShaAlreadyApplied && !sameCommitAlreadyBundled && (hotVersionNewer || buildNewer) && hotVersionNotDowngrade;
 
   const targetShellVer = latestShellVer ? parseShellVersion3(latestShellVer) : (hotShellAhead ? parseShellVersion3(hotLatestVer) : minShell);
   const kind = hasShell ? "shell" : (hasHot ? "hot" : "none");
@@ -708,13 +722,21 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath, bundle
     // If the hot manifest targets a newer 3-segment shell version, treat it as a shell upgrade instead.
     const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
     const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && runtime.hot_sha256 === sha256;
+    const hotCommit = extractBuildCommit(latestBuild);
+    const bundledCommit = extractBuildCommit(runtime.bundled_build);
+    const sameCommitAlreadyBundled =
+      !runtime.hot_active &&
+      Boolean(hotCommit) &&
+      Boolean(bundledCommit) &&
+      hotCommit === bundledCommit &&
+      (!runtime.bundled_build || latestBuild <= runtime.bundled_build);
     const hotSameShell = !latestVersion || compareShellVersion3(latestVersion, runtime.shell_version) === 0;
     const versionNotDowngrade = !latestVersion || compareSemver(latestVersion, runtime.effective_version) >= 0;
     const versionNewer = Boolean(latestVersion) && compareSemver(latestVersion, runtime.effective_version) > 0;
     const buildNewer = Boolean(latestBuild) && (
       effectiveBuild ? latestBuild > effectiveBuild : latestBuild !== runtime.hot_build
     );
-    const hasHotUpdate = !needsShellUpgrade && hotSameShell && !sameShaAlreadyApplied && (versionNewer || buildNewer) && versionNotDowngrade;
+    const hasHotUpdate = !needsShellUpgrade && hotSameShell && !sameShaAlreadyApplied && !sameCommitAlreadyBundled && (versionNewer || buildNewer) && versionNotDowngrade;
 
     const hotResult = {
       ok: true,

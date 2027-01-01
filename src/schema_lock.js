@@ -58,14 +58,27 @@ export async function computeFrozenSchemaFingerprint({ fresh = false } = {}) {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       const perTool = {};
+      const perToolStructural = {};
+      const sortedStructural = sortedTools.map((t) =>
+        canonicalize({
+          name: t.name,
+          inputSchema: t.inputSchema || {},
+        }),
+      );
       for (const t of sortedTools) {
         perTool[t.name] = sha256(JSON.stringify(t)).slice(0, 16);
       }
+      for (const t of sortedStructural) {
+        perToolStructural[t.name] = sha256(JSON.stringify(t)).slice(0, 16);
+      }
       const overall = sha256(JSON.stringify(sortedTools));
+      const structural = sha256(JSON.stringify(sortedStructural));
       return {
         tool_count: sortedTools.length,
         overall_sha256: overall,
         per_tool: perTool,
+        structural_sha256: structural,
+        per_tool_structural: perToolStructural,
       };
     } finally {
       await client.close().catch(() => {});
@@ -109,6 +122,8 @@ export async function checkRuntimeSchemaChange(overridePath) {
     const init = {
       acknowledged_sha256: current.overall_sha256,
       acknowledged_per_tool: current.per_tool,
+      acknowledged_structural_sha256: current.structural_sha256,
+      acknowledged_per_tool_structural: current.per_tool_structural,
       tool_count: current.tool_count,
       updated_at: new Date().toISOString(),
     };
@@ -118,35 +133,116 @@ export async function checkRuntimeSchemaChange(overridePath) {
     return {
       ok: true,
       needs_resync: false,
+      change_level: "none",
       changed_tools: [],
+      added_tools: [],
+      removed_tools: [],
+      modified_tools: [],
       current_sha256: current.overall_sha256,
+      current_structural_sha256: current.structural_sha256,
       tool_count: current.tool_count,
     };
   }
 
-  if (saved.acknowledged_sha256 === current.overall_sha256) {
+  // Upgrade legacy state file that lacks structural baseline without false-alarming
+  if (!saved.acknowledged_structural_sha256) {
+    const upgraded = {
+      ...saved,
+      acknowledged_structural_sha256: current.structural_sha256,
+      acknowledged_per_tool_structural: current.per_tool_structural,
+    };
+    if (saved.acknowledged_sha256 === current.overall_sha256) {
+      try { writeSchemaStateAtomic(statePath, upgraded); } catch {}
+      return {
+        ok: true,
+        needs_resync: false,
+        change_level: "none",
+        changed_tools: [],
+        added_tools: [],
+        removed_tools: [],
+        modified_tools: [],
+        current_sha256: current.overall_sha256,
+        current_structural_sha256: current.structural_sha256,
+        tool_count: current.tool_count,
+      };
+    }
+    saved = upgraded;
+  }
+
+  // Tier 1: Structural change (tool names or inputSchema changed) -> requires reconnect banner
+  if (saved.acknowledged_structural_sha256 !== current.structural_sha256) {
+    const prevStruct = saved.acknowledged_per_tool_structural || {};
+    const curStruct = current.per_tool_structural || {};
+    const allNames = new Set([...Object.keys(prevStruct), ...Object.keys(curStruct)]);
+    const addedTools = [];
+    const removedTools = [];
+    const modifiedTools = [];
+    for (const name of allNames) {
+      if (!(name in prevStruct)) addedTools.push(name);
+      else if (!(name in curStruct)) removedTools.push(name);
+      else if (prevStruct[name] !== curStruct[name]) modifiedTools.push(name);
+    }
+    addedTools.sort();
+    removedTools.sort();
+    modifiedTools.sort();
+    const changedTools = [...new Set([...addedTools, ...removedTools, ...modifiedTools])].sort();
+    return {
+      ok: true,
+      needs_resync: true,
+      change_level: "structural",
+      changed_tools: changedTools,
+      added_tools: addedTools,
+      removed_tools: removedTools,
+      modified_tools: modifiedTools,
+      current_sha256: current.overall_sha256,
+      current_structural_sha256: current.structural_sha256,
+      acknowledged_sha256: saved.acknowledged_sha256,
+      tool_count: current.tool_count,
+    };
+  }
+
+  // Tier 2: Description / annotations only change -> silently auto-acknowledge, no banner
+  if (saved.acknowledged_sha256 !== current.overall_sha256) {
+    const silentNext = {
+      ...saved,
+      acknowledged_sha256: current.overall_sha256,
+      acknowledged_per_tool: current.per_tool,
+      acknowledged_structural_sha256: current.structural_sha256,
+      acknowledged_per_tool_structural: current.per_tool_structural,
+      tool_count: current.tool_count,
+      description_updated_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    try {
+      writeSchemaStateAtomic(statePath, silentNext);
+    } catch {}
     return {
       ok: true,
       needs_resync: false,
+      change_level: "description",
+      description_notice: "工具说明已更新，无需重连。",
+      description_updated_at: silentNext.description_updated_at,
       changed_tools: [],
+      added_tools: [],
+      removed_tools: [],
+      modified_tools: [],
       current_sha256: current.overall_sha256,
+      current_structural_sha256: current.structural_sha256,
       tool_count: current.tool_count,
     };
   }
 
-  const prevTools = saved.acknowledged_per_tool || {};
-  const allNames = new Set([...Object.keys(prevTools), ...Object.keys(current.per_tool)]);
-  const changedTools = [];
-  for (const name of allNames) {
-    if (prevTools[name] !== current.per_tool[name]) changedTools.push(name);
-  }
-  changedTools.sort();
   return {
     ok: true,
-    needs_resync: true,
-    changed_tools: changedTools,
+    needs_resync: false,
+    change_level: "none",
+    ...(saved.description_updated_at ? { description_notice: "工具说明已更新，无需重连。", description_updated_at: saved.description_updated_at } : {}),
+    changed_tools: [],
+    added_tools: [],
+    removed_tools: [],
+    modified_tools: [],
     current_sha256: current.overall_sha256,
-    acknowledged_sha256: saved.acknowledged_sha256,
+    current_structural_sha256: current.structural_sha256,
     tool_count: current.tool_count,
   };
 }
@@ -157,6 +253,8 @@ export async function acknowledgeRuntimeSchema(overridePath) {
   const next = {
     acknowledged_sha256: current.overall_sha256,
     acknowledged_per_tool: current.per_tool,
+    acknowledged_structural_sha256: current.structural_sha256,
+    acknowledged_per_tool_structural: current.per_tool_structural,
     tool_count: current.tool_count,
     updated_at: new Date().toISOString(),
   };
@@ -164,8 +262,13 @@ export async function acknowledgeRuntimeSchema(overridePath) {
   return {
     ok: true,
     needs_resync: false,
+    change_level: "none",
     changed_tools: [],
+    added_tools: [],
+    removed_tools: [],
+    modified_tools: [],
     current_sha256: current.overall_sha256,
+    current_structural_sha256: current.structural_sha256,
     tool_count: current.tool_count,
   };
 }

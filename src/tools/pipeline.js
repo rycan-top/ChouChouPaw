@@ -1122,7 +1122,12 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       timeout_seconds: z.number().min(0.1).max(60).optional().default(15),
       poll_interval_ms: z.number().int().min(50).max(5000).optional().default(1000),
     },
-    { readOnlyHint: true },
+    {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     async ({ task_id, kind = "auto", timeout_seconds = 15, poll_interval_ms = 1000 }, extra) => {
       const callerKey = resolveGovernanceClientKey();
       const spec = resolveWaitTool(kind, task_id);

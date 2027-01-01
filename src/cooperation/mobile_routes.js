@@ -9,6 +9,8 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { getCurrentAppVersion } from "./updater.js";
 import {
   addQueueItem,
   findQueueItemByClientMsgId,
@@ -51,8 +53,50 @@ import {
   renderMobileSw,
 } from "./mobile_ui.js";
 
+const __mobileRoutesDir = path.dirname(fileURLToPath(import.meta.url));
+const MOBILE_ASSETS_DIR = path.join(__mobileRoutesDir, "hud", "assets");
+const MOBILE_PNG_ROUTES = new Map([
+  ["/m/icon-180.png", "mobile-icon-180.png"],
+  ["/m/icon-192.png", "mobile-icon-192.png"],
+  ["/m/icon-512.png", "mobile-icon-512.png"],
+  ["/m/icon-maskable-192.png", "mobile-icon-maskable-192.png"],
+  ["/m/icon-maskable-512.png", "mobile-icon-maskable-512.png"],
+]);
+const AUTO_ARCHIVE_FAILED_MS = 24 * 60 * 60 * 1000;
 const MAX_MOBILE_BODY_BYTES = 16 * 1024 * 1024; // 16 MB for multi-image uploads
 let _lastHolisticQuotaRefreshMs = 0;
+
+function getDesktopSchedulePresets() {
+  try {
+    const raw = getSetting("queue_schedule_presets", "");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed.slice(0, 8);
+    }
+  } catch {}
+  return [
+    { id: "in_15m", label: "15 分钟后", offset_minutes: 15 },
+    { id: "in_1h", label: "1 小时后", offset_minutes: 60 },
+    { id: "tonight_22", label: "今晚 22:00", hour: 22, minute: 0 },
+    { id: "tomorrow_09", label: "明早 09:00", hour: 9, minute: 0, next_day: true },
+  ];
+}
+
+function getDesktopTheme() {
+  const raw = String(getSetting("hud_theme", getSetting("theme", "system")) || "system").toLowerCase();
+  if (raw.includes("dark") || raw === "night") return "dark";
+  if (raw.includes("light") || raw === "day") return "light";
+  return "system";
+}
+
+function isSystemAutoQueueItem(item) {
+  if (!item) return false;
+  const src = String(item.updated_by || item.source || "").toLowerCase();
+  const content = String(item.content || "");
+  if (src === "system" || src === "verify_gate" || src === "auto_repair" || src === "watchdog") return true;
+  if (/^\[?(verify\s*gate|auto[-\s]?repair|系统自动)/i.test(content.trim())) return true;
+  return false;
+}
 
 function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
@@ -163,16 +207,35 @@ function normalizeMobileQueueStatus(item) {
   return "pending";
 }
 
-function sanitizeQueueItemForMobile(item) {
+function sanitizeQueueItemForMobile(item, { autoForward = true } = {}) {
   if (!item) return null;
   const normalizedStatus = normalizeMobileQueueStatus(item);
   const rawFailure = item.failure_reason || item.delivery_error || "";
+  const isSystemTask = isSystemAutoQueueItem(item);
+  const isPaused = Boolean(item.is_paused);
+  let pauseReason = "";
+  let pauseText = "";
+  if (isPaused) {
+    if (!autoForward) {
+      pauseReason = "master_off";
+      pauseText = "已暂停（队列总开关关闭）· 在电脑上开启后自动继续";
+    } else {
+      pauseReason = "item_paused";
+      pauseText = "已暂停 · 点 ▶ 继续";
+    }
+  } else if (normalizedStatus === "pending" && !autoForward && !item.scheduled_at) {
+    pauseReason = "master_off";
+    pauseText = "已暂停（队列总开关关闭）· 在电脑上开启后自动继续";
+  }
   return {
     id: item.id,
     content: item.content || "",
     status: normalizedStatus,
     raw_status: item.status || "pending",
-    is_paused: Boolean(item.is_paused),
+    is_paused: isPaused,
+    pause_reason: pauseReason,
+    pause_text: pauseText,
+    is_system_task: isSystemTask,
     result_summary: item.result_summary || "",
     failure_reason: humanizeFailureReason(rawFailure),
     updated_by: item.updated_by || "User",
@@ -192,11 +255,22 @@ function sanitizeQueueItemForMobile(item) {
   };
 }
 
-function inferBillingType(provider, account, snapshot) {
+function inferBillingInfo(provider, account, snapshot) {
   const pid = String(provider?.id || "").toLowerCase();
   const adapter = String(provider?.adapter || "").toLowerCase();
   const authType = String(account?.authType || "").toLowerCase();
-  const planStr = String(snapshot?.plan || account?.plan || "").toLowerCase();
+  const planStr = String(snapshot?.plan || account?.plan || "").trim();
+  const planLower = planStr.toLowerCase();
+
+  if (/体验|trial|beta|preview/i.test(planLower)) {
+    return { billing_type: "trial", billing_label: "体验版" };
+  }
+  if (/免费|free/i.test(planLower)) {
+    return { billing_type: "free", billing_label: "免费版" };
+  }
+  if (/积分|credit|point/i.test(planLower)) {
+    return { billing_type: "credits", billing_label: "积分" };
+  }
   if (
     pid.includes("-api")
     || pid.endsWith("api")
@@ -205,12 +279,51 @@ function inferBillingType(provider, account, snapshot) {
     || adapter === "openrouter"
     || adapter === "siliconflow"
     || authType === "api_key"
+    || (snapshot?.balance !== undefined && snapshot?.balance !== null && Number.isFinite(Number(snapshot.balance)))
   ) {
-    // Unless explicitly a coding/subscription plan
-    if (/(plan|pro|max|plus|ultra|coding|套餐|订阅)/i.test(planStr)) return "plan";
-    return "api";
+    if (/(plan|pro|max|plus|ultra|coding|套餐|订阅)/i.test(planLower)) {
+      return { billing_type: "plan", billing_label: "套餐订阅" };
+    }
+    return { billing_type: "api", billing_label: "API 按量" };
   }
-  return "plan";
+  if (/(pro|max|plus|ultra|team|enterprise|coding|plan|套餐|订阅|vip|svip|标准版|专业版)/i.test(planLower)) {
+    return { billing_type: "plan", billing_label: "套餐订阅" };
+  }
+  if (pid.includes("muse") || pid.includes("workbuddy")) {
+    return { billing_type: "free", billing_label: "免费版" };
+  }
+  return { billing_type: "plan", billing_label: "套餐订阅" };
+}
+
+function formatResetCountdown(resetAt, explicitLabel = "") {
+  const cleanLabel = String(explicitLabel || "").trim();
+  if (resetAt) {
+    const ms = Date.parse(resetAt);
+    if (Number.isFinite(ms)) {
+      const diff = ms - Date.now();
+      if (diff <= 0) return "即将重置";
+      const totalMin = Math.floor(diff / 60000);
+      const days = Math.floor(totalMin / (24 * 60));
+      const hours = Math.floor((totalMin % (24 * 60)) / 60);
+      const mins = totalMin % 60;
+      if (days > 0) return `${days}天${hours}小时后重置`;
+      if (hours > 0) return `${hours}小时${mins}分钟后重置`;
+      return `${Math.max(1, mins)}分钟后重置`;
+    }
+  }
+  // Only return explicitLabel if it actually describes reset timing (not a pool name)
+  if (cleanLabel && /(重置|刷新|reset|后|明天|今日|月|周|日|\d+\s*[hdm天时分])/i.test(cleanLabel)) {
+    return cleanLabel;
+  }
+  return "";
+}
+
+function formatCurrencySymbol(currency = "") {
+  const c = String(currency || "").trim().toUpperCase();
+  if (c === "CNY" || c === "RMB" || c === "¥" || c === "￥") return "¥";
+  if (c === "USD" || c === "$") return "$";
+  if (c === "EUR" || c === "€") return "€";
+  return c ? `${c} ` : "¥";
 }
 
 function computeQuotaTrend(history = []) {
@@ -229,64 +342,91 @@ function computeQuotaTrend(history = []) {
   return { direction: "down", delta_pct: delta, label: `较上次恢复 ${Math.abs(delta)}%` };
 }
 
-function extractPrimaryMetrics(snapshot, unifiedRec) {
-  const windows = Array.isArray(snapshot?.windows) && snapshot.windows.length
+function extractPrimaryMetrics(snapshot, unifiedRec, providerId = "") {
+  const rawWindows = Array.isArray(snapshot?.windows) && snapshot.windows.length
     ? snapshot.windows
     : (Array.isArray(unifiedRec?.windows) ? unifiedRec.windows : []);
+
+  // Prevent Antigravity ledger from mixing onto Gemini App card
+  const pidLower = String(providerId || "").toLowerCase();
+  const isGeminiAppCard = pidLower === "gemini" || pidLower === "gemini-app" || pidLower === "gemini_app";
+  const windows = isGeminiAppCard
+    ? rawWindows.filter((w) => !/antigravity/i.test(String(w?.label || w?.name || "")))
+    : rawWindows;
+
+  const bal = snapshot?.balance ?? unifiedRec?.balance;
+  const hasBalance = bal !== undefined && bal !== null && Number.isFinite(Number(bal));
+  const curSym = formatCurrencySymbol(snapshot?.currency || unifiedRec?.currency || "");
 
   let usedPct = null;
   let remainingText = "";
   let resetAt = "";
   let resetLabel = "";
 
-  if (windows.length > 0) {
-    const w0 = windows[0];
-    if (Number.isFinite(Number(w0.usedPercent))) {
-      usedPct = Math.max(0, Math.min(100, Math.round(Number(w0.usedPercent) * 10) / 10));
+  const normalizedWindows = windows.slice(0, 8).map((w) => {
+    const wUsed = Number.isFinite(Number(w.usedPercent))
+      ? Math.max(0, Math.min(100, Math.round(Number(w.usedPercent) * 10) / 10))
+      : null;
+    const wRemPct = wUsed !== null ? Math.max(0, Math.min(100, Math.round((100 - wUsed) * 10) / 10)) : null;
+    const wResetAt = String(w.resetAt || "");
+    const wResetText = formatResetCountdown(wResetAt, w.resetLabel || "");
+    let wRemText = "";
+    if (Number.isFinite(Number(w.remaining)) && Number.isFinite(Number(w.total)) && Number(w.total) > 0) {
+      wRemText = `剩余 ${w.remaining} / ${w.total}`;
+    } else if (wRemPct !== null) {
+      wRemText = `剩余 ${wRemPct}%`;
     }
-    resetAt = String(w0.resetAt || "");
-    resetLabel = String(w0.resetLabel || w0.label || "");
-    if (Number.isFinite(Number(w0.remaining)) && Number.isFinite(Number(w0.total)) && Number(w0.total) > 0) {
-      remainingText = `剩余 ${w0.remaining} / ${w0.total}`;
-    } else if (usedPct !== null) {
-      remainingText = `剩余 ${Math.max(0, Math.round((100 - usedPct) * 10) / 10)}%`;
-    }
+    return {
+      label: String(w.label || w.name || "额度池"),
+      used_percent: wUsed,
+      remaining_percent: wRemPct,
+      remaining_text: wRemText,
+      reset_at: wResetAt,
+      reset_label: wResetText,
+    };
+  });
+
+  if (hasBalance) {
+    remainingText = `余额 ${curSym}${Number(bal).toFixed(2)}`;
+  } else if (normalizedWindows.length > 0) {
+    const w0 = normalizedWindows[0];
+    usedPct = w0.used_percent;
+    resetAt = w0.reset_at;
+    resetLabel = w0.reset_label;
+    remainingText = w0.remaining_text || "";
   }
 
-  if (usedPct === null && Number.isFinite(Number(snapshot?.usedPercent))) {
+  if (!hasBalance && usedPct === null && Number.isFinite(Number(snapshot?.usedPercent))) {
     usedPct = Math.max(0, Math.min(100, Math.round(Number(snapshot.usedPercent) * 10) / 10));
   }
   if (!remainingText) {
-    const bal = snapshot?.balance ?? unifiedRec?.balance;
-    const cur = snapshot?.currency || unifiedRec?.currency || "";
-    if (bal !== undefined && bal !== null && Number.isFinite(Number(bal))) {
-      remainingText = `余额 ${cur ? `${cur} ` : ""}${Number(bal).toFixed(2)}`;
-    } else if (Number.isFinite(Number(snapshot?.remaining))) {
+    if (Number.isFinite(Number(snapshot?.remaining))) {
       remainingText = `剩余 ${snapshot.remaining}`;
     } else if (usedPct !== null) {
       remainingText = `剩余 ${Math.max(0, Math.round((100 - usedPct) * 10) / 10)}%`;
     } else {
-      remainingText = "暂无实时数据";
+      remainingText = "暂无数据";
     }
   }
 
-  const remainingPct = usedPct !== null ? Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10)) : null;
-  const low = remainingPct !== null && remainingPct <= 20;
+  const remainingPct = !hasBalance && usedPct !== null
+    ? Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10))
+    : null;
+  const low = (remainingPct !== null && remainingPct <= 20) || (hasBalance && Number(bal) <= 5);
+  const finalResetAt = resetAt || String(snapshot?.resetAt || "");
+  const finalResetLabel = resetLabel || formatResetCountdown(finalResetAt, snapshot?.resetLabel || "");
 
   return {
+    is_balance: hasBalance,
+    balance_amount: hasBalance ? Number(bal) : null,
+    balance_currency: hasBalance ? curSym : "",
     used_percent: usedPct,
     remaining_percent: remainingPct,
     remaining_text: remainingText,
-    reset_at: resetAt || String(snapshot?.resetAt || ""),
-    reset_label: resetLabel || String(snapshot?.resetLabel || ""),
+    reset_at: finalResetAt,
+    reset_label: finalResetLabel,
     low,
-    windows: windows.slice(0, 4).map((w) => ({
-      label: String(w.label || "额度窗口"),
-      used_percent: Number.isFinite(Number(w.usedPercent)) ? Math.max(0, Math.min(100, Math.round(Number(w.usedPercent) * 10) / 10)) : null,
-      remaining_percent: Number.isFinite(Number(w.usedPercent)) ? Math.max(0, Math.min(100, Math.round((100 - Number(w.usedPercent)) * 10) / 10)) : null,
-      reset_at: String(w.resetAt || ""),
-      reset_label: String(w.resetLabel || ""),
-    })),
+    windows: hasBalance ? [] : normalizedWindows,
   };
 }
 
@@ -329,16 +469,22 @@ export async function buildMobileQuotaPayload({ refresh = false } = {}) {
         || swMeta?.source === "unofficial"
         || p.unofficial === true,
       );
-      const billingType = inferBillingType(p, a, snap);
-      const metrics = extractPrimaryMetrics(snap, uRec);
+      const billing = inferBillingInfo(p, a, snap);
+      const metrics = extractPrimaryMetrics(snap, uRec, p.id);
       const history = getQuotaHistory(p.id, a.id, 7);
       const trend = computeQuotaTrend(history);
-      const accountLabel = String(
-        snap?.accountLabel
+      const rawAcct = String(
+        snap?.email
+        || snap?.accountEmail
+        || uRec?.email
+        || snap?.accountLabel
         || uRec?.accountLabel
+        || a.email
         || a.label
-        || "主账号",
-      ).slice(0, 60);
+        || "",
+      ).trim();
+      const accountLabel = (rawAcct && rawAcct !== "本机已登录" ? rawAcct : "本机已登录").slice(0, 60);
+      const planName = String(snap?.plan || uRec?.plan || a.plan || "").trim();
 
       // Strictly whitelist safe read-only fields — NEVER include authRef, apiKey, token, cookie, secret
       cards.push({
@@ -346,9 +492,9 @@ export async function buildMobileQuotaPayload({ refresh = false } = {}) {
         provider_name: p.name || p.id,
         account_id: a.id,
         account_label: accountLabel,
-        plan: String(snap?.plan || a.plan || ""),
-        billing_type: billingType,
-        billing_label: billingType === "api" ? "API 按量" : "套餐订阅",
+        plan: planName,
+        billing_type: billing.billing_type,
+        billing_label: billing.billing_label,
         unofficial: isUnofficial,
         ...metrics,
         trend,
@@ -411,6 +557,19 @@ export async function handleMobileRemoteRequest(req, res, pathname, url, { trigg
     return true;
   }
 
+  if (MOBILE_PNG_ROUTES.has(pathname) && req.method === "GET") {
+    const filePath = path.join(MOBILE_ASSETS_DIR, MOBILE_PNG_ROUTES.get(pathname));
+    if (fs.existsSync(filePath)) {
+      const buf = await fsp.readFile(filePath);
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Cache-Control": "public, max-age=86400",
+      });
+      res.end(buf);
+      return true;
+    }
+  }
+
   if (pathname === "/m/icon.svg" && req.method === "GET") {
     res.writeHead(200, {
       "Content-Type": "image/svg+xml; charset=utf-8",
@@ -436,12 +595,13 @@ export async function handleMobileRemoteRequest(req, res, pathname, url, { trigg
     return true;
   }
 
-  // Pairing exchange (single-use 5-min token -> device bearer token)
+  // Pairing exchange (single-use 5-min QR token OR 6-digit pair code -> device bearer token)
   if (pathname === "/m/api/pair/exchange" && req.method === "POST") {
     try {
       const body = await readJsonBody(req, 32 * 1024);
       const result = exchangePairingCode({
         pairToken: body?.pair_token || body?.token || "",
+        pairCode: body?.pair_code || body?.code || "",
         deviceName: body?.device_name || "",
         userAgent: String(req.headers["user-agent"] || ""),
         ipKey: getClientIpKey(req),
@@ -452,6 +612,20 @@ export async function handleMobileRemoteRequest(req, res, pathname, url, { trigg
       sendJson(res, result.status, result);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || "配对请求无效" });
+    }
+    return true;
+  }
+
+  // Client JS error reporting (best-effort, allowed even if unpaired so boot crashes are visible on Mac)
+  if (pathname === "/m/api/client-error" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 16 * 1024);
+      const msg = String(body?.message || "unknown error").slice(0, 300);
+      const stack = String(body?.stack || "").slice(0, 400);
+      console.error(`[mobile-client-error] v=${body?.version || "?"} ${msg}${stack ? ` | ${stack}` : ""}`);
+      sendJson(res, 200, { ok: true });
+    } catch {
+      sendJson(res, 200, { ok: true });
     }
     return true;
   }
@@ -473,10 +647,13 @@ export async function handleMobileRemoteRequest(req, res, pathname, url, { trigg
     sendJson(res, 200, {
       ok: true,
       online: true,
+      app_version: getCurrentAppVersion(),
+      theme: getDesktopTheme(),
       server_time: new Date().toISOString(),
       device,
       default_target: describeDefaultTarget(),
       schedule: getScheduleStatusSummary(),
+      schedule_presets: getDesktopSchedulePresets(),
     });
     return true;
   }
@@ -508,12 +685,37 @@ export async function handleMobileRemoteRequest(req, res, pathname, url, { trigg
 
   // --- Queue list ---
   if (pathname === "/m/api/queue" && req.method === "GET") {
-    const items = listQueueItems().map(sanitizeQueueItemForMobile);
+    const defaultTarget = describeDefaultTarget();
+    const autoForward = defaultTarget.auto_forward;
+    const nowMs = Date.now();
+    const allSanitized = listQueueItems()
+      .map((it) => sanitizeQueueItemForMobile(it, { autoForward }))
+      .filter(Boolean);
+    const items = [];
+    const systemItems = [];
+    let archivedCount = 0;
+    for (const it of allSanitized) {
+      if (it.is_system_task) {
+        const ts = Date.parse(it.updated_at || it.created_at || "");
+        if (it.status === "failed" && Number.isFinite(ts) && nowMs - ts > AUTO_ARCHIVE_FAILED_MS) {
+          archivedCount++;
+          continue;
+        }
+        systemItems.push(it);
+      } else {
+        items.push(it);
+      }
+    }
+    const userPendingCount = items.filter((it) => it.status === "pending" || it.status === "running").length;
     sendJson(res, 200, {
       ok: true,
       items,
-      default_target: describeDefaultTarget(),
+      system_items: systemItems,
+      archived_system_count: archivedCount,
+      user_pending_count: userPendingCount,
+      default_target: defaultTarget,
       schedule: getScheduleStatusSummary(),
+      schedule_presets: getDesktopSchedulePresets(),
       updated_at: new Date().toISOString(),
     });
     return true;

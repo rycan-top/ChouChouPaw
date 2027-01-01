@@ -168,7 +168,9 @@ export function renderCooperationBody() {
             </button>
             <div id="mobileConnectPopover" class="mobile-connect-popover" role="dialog" aria-label="手机连接" hidden></div>
           </div>
-          <button id="btnTopbarUpdate" class="btn xs primary topbar-update-btn" type="button" style="display:none;" title="查看可用更新">↑ 更新</button>
+          <button id="btnTopbarUpdate" class="btn icon-btn topbar-icon-btn topbar-update-btn" type="button" style="display:none;" title="发现新版本，点击更新" aria-label="发现新版本，点击更新">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
           <div class="theme-quick-wrap">
             <button id="btnQuickStyle" class="style-quick-btn" type="button" title="快速切换主题与外观" aria-label="快速切换主题与外观" aria-haspopup="menu" aria-expanded="false">
               <span class="style-quick-dot" aria-hidden="true"></span>
@@ -1045,6 +1047,20 @@ flowchart LR
                 <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台电脑 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
                 <label class="hig-switch" aria-label="启用 MCP Server 扩展">
                   <input id="chkMcpFeatureEnabled" type="checkbox" />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row" id="settingsRowEmbeddedTs">
+              <div class="settings-row-info">
+                <div class="settings-row-label">内嵌公网直连（免装软件） <span class="settings-eff-tag">按需下载</span></div>
+                <div class="settings-row-desc" id="settingsEmbeddedTsDesc">开启后按需下载约 21MB 组件，登录一次获得固定公网地址（手机版与远程 MCP 共用）；关闭立即断开。</div>
+              </div>
+              <div class="settings-row-actions">
+                <span id="settingsEmbeddedTsBadge" class="tag-quiet" style="display:none;"></span>
+                <button id="btnSettingsEmbeddedTsAction" class="btn xs primary" type="button" style="display:none;"></button>
+                <label class="hig-switch" aria-label="内嵌公网直连（免装软件）">
+                  <input id="chkSettingsEmbeddedTs" type="checkbox" />
                   <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
                 </label>
               </div>
@@ -2056,13 +2072,38 @@ flowchart LR
   <div class="onb-panel" data-onb-panel="5">
     <div class="onb-card">
       <div class="onb-card-title">让 AI 工具操作这台电脑（可选，不用可跳过）</div>
-      <div class="onb-card-desc">开启后，Gemini、Muse、agy 等 AI 工具能在这台电脑 上读写文件、跑命令、改代码。只在本机用不需要这步；想让外面的 AI 工具连进来，按下面三步配。</div>
+      <div class="onb-card-desc">开启后，Gemini、Muse、agy 等 AI 工具能在这台电脑上读写文件、跑命令、改代码。只在本机用不需要这步；想让外面的 AI 工具或手机连进来，可以直接打开下面开关。</div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <div>
+          <div class="onb-card-title">启用 MCP Server</div>
+          <div class="onb-card-desc">让 AI 工具（Gemini、Muse 等）能操作这台电脑：读写文件、跑命令。开启后显示「MCP」标签页。</div>
+        </div>
+        <label class="hig-switch" aria-label="启用 MCP Server 扩展">
+          <input id="chkOnbMcpFeatureEnabled" type="checkbox" />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+      <div class="onb-card-row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle, rgba(128,128,128,0.16));">
+        <div style="min-width:0;flex:1;">
+          <div class="onb-card-title">内嵌公网直连（免装软件）</div>
+          <div class="onb-card-desc" id="onbEmbeddedTsDesc">开启后按需下载约 21MB 组件，登录一次获得固定公网地址（手机版与远程 MCP 共用）；关闭立即断开。</div>
+          <div class="onb-actions-row" id="onbEmbeddedTsActionWrap" style="display:none;margin-top:6px;">
+            <button type="button" id="btnOnbEmbeddedTsAction" class="btn xs primary"></button>
+          </div>
+        </div>
+        <label class="hig-switch" aria-label="内嵌公网直连（免装软件）">
+          <input id="chkOnbEmbeddedTs" type="checkbox" />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
     </div>
     <div class="onb-card">
       <div class="onb-card-title">三步接入</div>
       <div class="onb-card-desc">
-        ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 MCP Server」，顶部会出现「MCP」标签页；<br />
-        ② <strong>选连接方式</strong>：到顶部「MCP」标签页的「网络连接」，按「谁要连这台电脑」在下面选一种连接方式并点「应用」，顶部状态条两个绿点即就绪；<br />
+        ① <strong>开启</strong>：直接在上方打开开关（之后也可随时在「设置 → 常规」切换）；<br />
+        ② <strong>选连接方式</strong>：若未用上方内嵌直连，也可到「MCP → 网络连接」选择其他方式并点「应用」，状态条绿点即就绪；<br />
         ③ <strong>发提示词</strong>：在对应连接方式卡片点「让 AI 帮我装」复制专属提示词发给你的 AI 工具照着配。它来连接时会弹授权页，填本机审批密码即可（在 <code>~/.gemini/mac-mcp-secrets.json</code> 的 <code>approvalPassword</code>，固定不变，不要发给任何人）。
       </div>
     </div>
